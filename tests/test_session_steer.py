@@ -1034,7 +1034,11 @@ def test_a_real_busy_pipe_that_frees_in_time_is_sent():
 
     def serve():
         for _ in range(2):   # the squatter's connection, then the real one
-            _winapi.ConnectNamedPipe(handle, _winapi.NULL)
+            try:
+                _winapi.ConnectNamedPipe(handle, _winapi.NULL)
+            except OSError as e:   # the squatter got in first: already connected
+                if e.winerror != 535:   # ERROR_PIPE_CONNECTED
+                    raise
             data = b""
             while True:
                 try:
