@@ -1828,10 +1828,38 @@ know). The evidence is then read into the engine at once by the content
 child's own reader (`package_evidence.index_now`, `knowledge_content.
 Indexer`), its vectors ahead of the background build and going on while the
 pace holds it (`vectors.build_rank`'s `URGENT`, `knowledge.paths.
-is_package_evidence`; `VectorIndex.set_held`), and waited for, every item's
-text and every vector (the item's vectors stream `complete`), at most
-`INDEX_WAIT_SEC` (10 minutes) before the run is in Error (with no
-embedding model the Error says so). Indexed, the package's own record
+is_urgent_evidence`: everything under the evidence folder but the mark
+step's output `mark/`, whose words-only items are background work;
+`VectorIndex.set_held`), served first come, first served by package
+(ranked by the package's first write, `VectorIndex._first_write`, never by
+the newest write: a package's whole set at each stage before a newer
+package's), embedded `vectors.URGENT_THREADS` batches at once with no rest
+while any urgent job is queued and back to `lanes.BUILD_SHARE` the moment
+none is (measured on the real model: a 130-section package in 18.2 s
+before, 2.6 s with four threads), and waited for, every item's text and
+every vector (the item's vectors stream `complete`), judged by progress
+(`package_evidence._wait_for`): it goes on while items are being read or
+completed or the engine commits urgent vectors (`urgent_commits` in
+`/v1/health`'s vector build), and ends in Error when none of that has moved
+for `INDEX_STALL_SEC` (2 minutes); `INDEX_BOUND_SEC` (2 hours) is only a
+backstop against a wait that progresses forever. The Error's reason and
+the wait's record in timing.json (`engine`, `engine_state`, `why`) carry
+the engine's build state: its state, texts waiting, pass, urgent jobs
+queued, the age of its last commit and what its build thread waits on and
+for how long (`VectorIndex.build_health`: `last_commit_age_sec`,
+`waiting_on`, `waiting_sec`, `urgent_waiting`, `watchdog_fires`,
+`stuck_waits`); with no embedding model the Error says so. A watchdog in
+the engine (`VectorIndex.look_for_stall`, every `WATCHDOG_LOOK_SEC`): with
+urgent jobs queued or being embedded and no urgent commit for
+`WATCHDOG_SEC` (90 s), it looks again for evidence items missing vectors
+(`requeue_urgent`, as the start scan does) and logs the build's state; the
+build thread's wait on the embedding thread (`_embedded`) is looked at
+every `EMBED_STUCK_SEC` and logged, and a dead embedding thread is started
+again and the batch given to it again (a slow one is waited for, never
+abandoned). A file gathered again with the same bytes is not written again
+(`package_evidence.write_file`) and a file read again with the same SHA-256
+is only marked indexed, so a rerun keeps every vector of unchanged
+evidence. Indexed, the package's own record
 (`<package id>.evidence` in its folder) names every stored file and every
 record gathered (`gathered`, `records`), which the engine makes its
 reference links (`package_evidence.link`). The sender's answers to a round

@@ -117,9 +117,36 @@ def package_evidence_folder(work: Optional[str], package: str) -> str:
             else f"/packages/{package}/{EVIDENCE}")
 
 
-def is_package_evidence(path: str) -> bool:
-    """Whether the item is in a package's evidence folder."""
+# The mark step's output (`mark/<stored file>.json`) is under the evidence
+# folder but is words only for the run, read back by program: its vectors
+# are background work (`is_urgent_evidence`).
+MARK_OUTPUT = "mark"
+
+
+def _evidence_parts(path: str) -> Optional[tuple[str, list[str]]]:
+    """The package's evidence folder an item is in, and the path segments
+    below it; None for any other item."""
     s = path[1:].split("/")
     if len(s) >= 6 and s[0] == "work" and s[2] == "packages" and s[4] == EVIDENCE:
-        return True
-    return len(s) >= 4 and s[0] == "packages" and s[2] == EVIDENCE
+        return "/" + "/".join(s[:5]), s[5:]
+    if len(s) >= 4 and s[0] == "packages" and s[2] == EVIDENCE:
+        return "/" + "/".join(s[:3]), s[3:]
+    return None
+
+
+def is_package_evidence(path: str) -> bool:
+    """Whether the item is in a package's evidence folder."""
+    return _evidence_parts(path) is not None
+
+
+def is_urgent_evidence(path: str) -> bool:
+    """Whether a package's run waits for the item's vectors: in its
+    evidence folder, but not the mark step's output."""
+    found = _evidence_parts(path)
+    return found is not None and not (len(found[1]) > 1 and found[1][0] == MARK_OUTPUT)
+
+
+def evidence_folder_of(path: str) -> Optional[str]:
+    """The evidence folder (one package's) an item is in, else None."""
+    found = _evidence_parts(path)
+    return found[0] if found else None

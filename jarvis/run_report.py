@@ -143,22 +143,25 @@ def unit(record: dict) -> None:
 
 
 @contextlib.contextmanager
-def wait(kind: str, name: str = "", **detail) -> Iterator[None]:
+def wait(kind: str, name: str = "", **detail) -> Iterator[dict]:
     """One wait inside the step under way, timed and named (`kind`:
     indexing, session_open, embedding ...; `name`, what it waited on),
-    however it ends; the seconds the Mac slept in it as `asleep`."""
+    however it ends; the seconds the Mac slept in it as `asleep`. It yields
+    a dict the wait may fill as it learns things (why it ended, the state
+    of what it waited on), kept in the wait's record."""
+    found: dict = {}
     from jarvis import awake
     clock = awake.Clock()
     outcome = "done"
     try:
-        yield
+        yield found
     except BaseException as e:
         outcome = f"ended: {type(e).__name__}"
         raise
     finally:
         record = {"wait": kind, "name": name, "began": clock.began, "ended": time.time(),
                   "seconds": round(clock.seconds(), 1), "outcome": outcome,
-                  **{k: v for k, v in detail.items() if v is not None}}
+                  **{k: v for k, v in {**detail, **found}.items() if v is not None}}
         slept = clock.slept()
         if slept:
             record["asleep"] = slept
