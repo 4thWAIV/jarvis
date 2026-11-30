@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Mapping, Optional
 from urllib.parse import urlsplit
 
+from teamserver import github_app_keys as keys
 
 if TYPE_CHECKING:
     from teamserver.attachments import AttachmentSettings
@@ -37,6 +38,13 @@ TEST_KEY_DIGEST = "TEST_SESSION_KEY_SHA256"
 ENVIRONMENT_NAME = "RAILWAY_ENVIRONMENT_NAME"
 STAGING = "staging"
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+# The GitHub App. Normally created through the manifest flow and kept
+# encrypted in the database under APP_STORE_KEY; the three APP_ENV names are
+# an operator's override and are used instead of a stored App.
+APP_ENV = ("GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_APP_WEBHOOK_SECRET")
+APP_WEBHOOK_SECRET_PREVIOUS = "GITHUB_APP_WEBHOOK_SECRET_PREVIOUS"
+APP_STORE_KEY = "GITHUB_APP_STORE_KEY"
+APP_STORE_KEY_PREVIOUS = "GITHUB_APP_STORE_KEY_PREVIOUS"
 
 
 class ConfigError(Exception):
@@ -62,6 +70,19 @@ class Config:
     test_session_key_sha256: Optional[str] = None
     # None: the contract's defaults (attachments.DEFAULT_SETTINGS).
     attachment_settings: Optional["AttachmentSettings"] = None
+    # The operator's override of the stored GitHub App (all three or none),
+    # and the keys that seal the stored one. See github_app_store.
+    github_app_id: Optional[int] = None
+    github_app_private_key: Optional[str] = None
+    github_app_webhook_secret: Optional[str] = None
+    github_app_webhook_secret_previous: Optional[str] = None
+    github_app_store_key: Optional[bytes] = None
+    github_app_store_key_previous: Optional[bytes] = None
+
+    @property
+    def github_app_from_environment(self) -> bool:
+        return all((self.github_app_id, self.github_app_private_key,
+                    self.github_app_webhook_secret))
 
     @property
     def secure(self) -> bool:
@@ -115,6 +136,49 @@ def _base_url_problem(value: str, dev_insecure: bool) -> Optional[str]:
     return None
 
 
+def _github_app_settings(get, problems: list[str]):
+    """Validate the GitHub App's variables; problems name the variable only.
+    Returns (app id, store key, previous store key)."""
+    present = [n for n in APP_ENV if get(n)]
+    previous = get(APP_WEBHOOK_SECRET_PREVIOUS)
+    app_id: Optional[int] = None
+    if present and len(present) < len(APP_ENV):
+        for name in APP_ENV:
+            if name not in present:
+                problems.append(f"{name} is missing (the GitHub App override needs "
+                                f"all of {', '.join(APP_ENV)})")
+    elif present:
+        try:
+            app_id = int(get("GITHUB_APP_ID"))
+            if app_id <= 0:
+                raise ValueError
+        except ValueError:
+            problems.append("GITHUB_APP_ID must be a numeric GitHub App ID")
+            app_id = None
+        try:
+            keys.parse_private_key(get("GITHUB_APP_PRIVATE_KEY"))
+        except ValueError:
+            problems.append("GITHUB_APP_PRIVATE_KEY is not a readable RSA private key")
+        for name in ("GITHUB_APP_WEBHOOK_SECRET", APP_WEBHOOK_SECRET_PREVIOUS):
+            if get(name) and len(get(name)) < keys.WEBHOOK_SECRET_MIN:
+                problems.append(f"{name} must be at least "
+                                f"{keys.WEBHOOK_SECRET_MIN} characters")
+    elif previous:
+        problems.append(f"{APP_WEBHOOK_SECRET_PREVIOUS} is set without the "
+                        "GitHub App override")
+    decoded = {}
+    for name in (APP_STORE_KEY, APP_STORE_KEY_PREVIOUS):
+        if get(name):
+            try:
+                decoded[name] = keys.decode_store_key(get(name))
+            except ValueError:
+                problems.append(f"{name} must be {keys.STORE_KEY_BYTES} random "
+                                "bytes, base64url")
+    if get(APP_STORE_KEY_PREVIOUS) and not get(APP_STORE_KEY):
+        problems.append(f"{APP_STORE_KEY_PREVIOUS} is set without {APP_STORE_KEY}")
+    return app_id, decoded.get(APP_STORE_KEY), decoded.get(APP_STORE_KEY_PREVIOUS)
+
+
 def load(env: Mapping[str, str] | None = None) -> Config:
     env = os.environ if env is None else env
     problems: list[str] = []
@@ -163,6 +227,7 @@ def load(env: Mapping[str, str] | None = None) -> Config:
         problems.append(f"{TEST_KEY_DIGEST} is set outside the {STAGING} environment")
     elif test_digest and not _SHA256_HEX.match(test_digest):
         problems.append(f"{TEST_KEY_DIGEST} must be a SHA-256 hex digest")
+    app_id, app_store_key, app_store_key_previous = _github_app_settings(get, problems)
     # Imported here: attachments -> sessions -> team imports this module.
     from teamserver.attachments import AttachmentSettings
     attachment_settings = None
@@ -181,4 +246,10 @@ def load(env: Mapping[str, str] | None = None) -> Config:
         github_web_url=get("GITHUB_WEB_URL") or "https://github.com",
         environment_name=environment, test_session_key_sha256=test_digest,
         attachment_settings=attachment_settings,
+        github_app_id=app_id,
+        github_app_private_key=get("GITHUB_APP_PRIVATE_KEY") or None,
+        github_app_webhook_secret=get("GITHUB_APP_WEBHOOK_SECRET") or None,
+        github_app_webhook_secret_previous=get(APP_WEBHOOK_SECRET_PREVIOUS) or None,
+        github_app_store_key=app_store_key,
+        github_app_store_key_previous=app_store_key_previous,
     )

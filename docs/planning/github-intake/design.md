@@ -102,13 +102,13 @@ The App has no write permission and no Administration permission. It cannot re-r
 
 ### Creating the App
 
-The App is created through GitHub's app manifest flow, so nobody copies a key or secret by hand. The App is owned by the organization (decision `app-owner`). Steps:
+The App is created through GitHub's app manifest flow, so nobody copies a key or secret by hand. The App is owned by the 4thWAIV organization (decision `app-owner`) and is installed on every organization whose repositories are watched: Nuevco, 4thWAIV and denice-aios (see "Installations"). Steps:
 
-1. An administrator presses "Create GitHub App" in Settings, Team and gives the organization's login. JARVIS calls `POST /api/v1/github/app/manifest` and opens the returned address, `<PUBLIC_BASE_URL>/github-app/create/<state>`, in the browser. The call is refused while an App is already registered (`app_exists`), while the operator override below is in use (`app_from_environment`), and when no store key is configured (`store_key_missing`).
-2. That page needs no session; the state, 256 random bits kept as a SHA-256 digest with the administrator's ID and the organization, valid ten minutes, is its credential. It serves a form with one button, "Continue to GitHub", that posts the manifest and the state to `https://github.com/organizations/<org>/settings/apps/new?state=<state>`. The page needs no script, and its Content-Security-Policy allows form posts to GitHub only.
-3. The manifest holds the App's name (the team's name, with the environment in staging, at most 34 characters), its home page (the team server's public address), the webhook address (`<PUBLIC_BASE_URL>/api/v1/github/webhook`, active), `redirect_url` (`<PUBLIC_BASE_URL>/github-app/created`), `setup_url` (`<PUBLIC_BASE_URL>/github-app/installed`), `public: false`, the read-only permissions and the events above. GitHub shows its own page, filled in; the administrator can change the name and presses Create.
+1. An administrator presses "Create GitHub App" in Settings, Team; the owning organization is 4thWAIV. JARVIS calls `POST /api/v1/github/app/manifest` (the body names the owning organization, which Settings fills in as 4thWAIV) and opens the returned address, `<PUBLIC_BASE_URL>/github-app/create/<state>`, in the browser. The call is refused while an App is already registered (`app_exists`), while the operator override below is in use (`app_from_environment`), and when no store key is configured (`store_key_missing`).
+2. That page needs no session; the state, 256 random bits kept as a SHA-256 digest with the administrator's ID and the owning organization, valid ten minutes, is its credential. It serves a form with one button, "Continue to GitHub", that posts the manifest and the state to `https://github.com/organizations/4thWAIV/settings/apps/new?state=<state>`. The page needs no script, and its Content-Security-Policy allows form posts to GitHub only.
+3. The manifest holds the App's name (the team's name, with the environment in staging, at most 34 characters), its home page (the team server's public address), the webhook address (`<PUBLIC_BASE_URL>/api/v1/github/webhook`, active), `redirect_url` (`<PUBLIC_BASE_URL>/github-app/created`), `setup_url` (`<PUBLIC_BASE_URL>/github-app/installed`), `public: true` (the App is installable on any account, not only its owner's; it is listed nowhere, and is installable only through its link), the read-only permissions and the events above. GitHub shows its own page, filled in; the administrator can change the name and presses Create.
 4. GitHub redirects the browser to `/github-app/created?code=...&state=...`. The team server consumes the state once (a second use, an expired or unknown state is refused), exchanges the code with `POST /app-manifests/{code}/conversions` (no credential; the code is single use and lasts an hour), and receives the App's ID, slug, owner, private key and webhook secret. It stores the ID, slug, name, owner, key and webhook secret (the client ID and client secret in the answer are not stored: nothing uses the App's user sign-in), writes an audit entry and shows a page with a link to GitHub's install page for the App.
-5. The administrator installs the App on the organization at `https://github.com/apps/<slug>/installations/new`, linked from Settings, Team, and chooses all repositories or selected ones. GitHub returns to `/github-app/installed`, which only says it is done. The team server finds installations through `GET /app/installations`, never from that redirect.
+5. An administrator who owns each organization installs the App on it at `https://github.com/apps/<slug>/installations/new`, linked from Settings, Team, and chooses all repositories or selected ones. This is done once for each of Nuevco, 4thWAIV and denice-aios. GitHub returns to `/github-app/installed`, which only says it is done. The team server finds installations through `GET /app/installations`, never from that redirect.
 6. The administrator adds watched repositories as described below.
 
 Until the webhook route exists (piece `webhook-intake`) deliveries to the webhook address are refused with 404, which GitHub records as failed deliveries; they are recovered by redelivery once the route exists.
@@ -130,29 +130,40 @@ The private key signs a nine-minute JWT used only to find installations and mint
 
 These names are hosting configuration for the operator, like the existing team server secrets. The choices a person makes about this feature, creating the App and the list of watched repositories, are Settings controls (see below), and JARVIS reads no new environment name.
 
+### Installations
+
+One App, one webhook address. Each organization installs the App separately, and GitHub gives each installation its own ID. Deliveries from every installation arrive at the same webhook address and carry their installation ID. The team server:
+
+- finds installations through `GET /app/installations` (App JWT) and keeps them by account: installation ID, account login and type, whether it covers all repositories or selected ones, the permissions granted, and whether it is suspended;
+- mints an installation token for each installation and keeps it in memory until shortly before it expires; a request for a repository always uses the installation that covers that repository's owner;
+- keeps the rate limit of each installation apart, because each organization installation has its own budget. The status route and the budget alert show them one by one, each named by its organization. A low budget in one organization does not pause the others;
+- ignores a delivery from an installation that has no watched repository, and a delivery for a repository that is not on the list.
+
+Because the App is public, anyone with its link can install it on their own account. That gives them nothing: only repositories an administrator has added are accepted, and an installation the team does not use is never asked for a token.
+
 ### Installing the App on a repository
 
 When an administrator adds `owner/name`:
 
-1. The name is validated by shape and the list is capped (default 50 repositories).
-2. `GET /repos/{owner}/{repo}/installation`, signed with the App JWT, finds the installation. 404 is refused as `app_not_installed`, with the repository's own name in the message so the administrator knows what to install and where.
+1. The name is `owner/name` (for example `Nuevco/denice`), validated by shape, and the list is capped (default 50 repositories).
+2. `GET /repos/{owner}/{repo}/installation`, signed with the App JWT, finds the installation that covers the repository. 404 is refused as `app_not_installed`; the message names the organization that still needs the App installed and gives its install link, so the administrator knows what to install and where.
 3. An installation token is minted and `GET /installation/repositories` must list the repository (an installation limited to selected repositories may not). Otherwise `repo_not_in_installation`.
 4. The installation's granted permissions are compared with the set above. A shortfall (the App's permissions were raised and the owner has not accepted the update) is refused as `permissions_missing`, naming the permissions.
-5. The repository is stored by its numeric GitHub ID, with its current name, the installation ID, who added it and when. The ID survives a rename.
+5. The repository is stored by its numeric GitHub ID, with its current owner and name, the installation ID of its organization, who added it and when. The ID survives a rename.
 6. A backfill reads the recent runs, open pull requests and latest releases, in a bounded number of requests, so state exists before the first webhook.
 
-An administrator can therefore watch only repositories where an owner has already installed the App. The App's installations are the outer limit of the list.
+An administrator can therefore watch only repositories in an organization where an owner has already installed the App. The App's installations are the outer limit of the list.
 
 If the App is later uninstalled, suspended, or the repository is removed from the installation, the `installation` events set the repository's status to `app_removed` or `permissions_missing`. Its state stays, flagged, and agents asking about it receive `repo_unavailable` with the reason, not stale data presented as live. Removing a repository from the list deletes its state and sends a `repo_removed` change to every JARVIS.
 
 ### Rate limit and its visibility
 
-Installation tokens have at least 5,000 requests an hour per installation. The wrapper that makes every App request records `x-ratelimit-limit`, `x-ratelimit-remaining`, `x-ratelimit-reset` and `x-ratelimit-resource` per installation, and counts requests by purpose (backfill, reconcile, mergeable, log, artifact, add check). Conditional requests that return 304 do not count against the primary limit, and the wrapper stores an ETag for every list it polls.
+Installation tokens have at least 5,000 requests an hour per installation, and each organization's installation has its own. The wrapper that makes every App request records `x-ratelimit-limit`, `x-ratelimit-remaining`, `x-ratelimit-reset` and `x-ratelimit-resource` per installation (and for the App's own JWT calls), and counts requests by purpose (backfill, reconcile, mergeable, log, artifact, add check). Conditional requests that return 304 do not count against the primary limit, and the wrapper stores an ETag for every list it polls.
 
-`GET /api/v1/github/status` returns: the remaining budget and reset time per installation, the request counts by purpose in the last hour, the time of the last verified delivery and last reconciliation, the number of refused deliveries (bad signature) in the last hour, and each repository's status. The budget alert:
+`GET /api/v1/github/status` returns: the remaining budget and reset time per installation, each with its organization, the request counts by purpose in the last hour, the time of the last verified delivery and last reconciliation, the number of refused deliveries (bad signature) in the last hour, and each repository's status. The budget alert:
 
-- Below 20 percent remaining, JARVIS's Diagnostics reads degraded with the numbers, and a silent attention item (`github_intake`) is recorded for the administrators' JARVIS.
-- Below 5 percent, background work (sweeps, mergeable refetches) pauses until reset; administrator actions and on-demand log reads continue while any budget remains. When GitHub answers with a limit, the route returns 503 `github_rate_limited` with `Retry-After`, as the member lookup does.
+- Below 20 percent remaining in any installation, JARVIS's Diagnostics reads degraded naming the organization and the numbers, and a silent attention item (`github_intake`) is recorded for the administrators' JARVIS.
+- Below 5 percent, background work (sweeps, mergeable refetches) for that installation's repositories pauses until its reset; administrator actions and on-demand log reads continue while any budget remains. When GitHub answers with a limit, the route returns 503 `github_rate_limited` with `Retry-After`, as the member lookup does.
 - A 403 or 429 with a secondary-limit message honours `Retry-After` before any further request.
 
 Webhook receipt costs no budget. The steady-state cost is a few conditional requests per repository every ten minutes plus on-demand reads.
@@ -208,7 +219,7 @@ Branch names, pull request titles and bodies, commit messages, workflow, job and
 
 Administrators only; other members do not see the section. The list is team data held by the team server beside the member roster, so it follows how the roster is handled: it is not a row of `settings_specs.py`, and it has a Settings control, a brain tool to read it and one to change it.
 
-- **Page.** A "Watched repositories" list in `TeamSection.tsx`: each row shows `owner/name`, status (`active`, `app_removed`, `permissions_missing`, `unreachable`), time of the last delivery and last reconciliation, and a Remove that asks once. Above it, an input for `owner/name` and Add. A refusal appears beside Add in words, from the team server's code (`app_not_installed`, `repo_not_in_installation`, `permissions_missing`, `repo_not_found`, `list_full`, `github_rate_limited`). Non-administrators who can read the list (decision `who-can-read`) see it without the controls. A short line shows the budget when it is below the warning level.
+- **Page.** A "Watched repositories" list in `TeamSection.tsx`: each row shows `owner/name`, status (`active`, `app_removed`, `permissions_missing`, `unreachable`), time of the last delivery and last reconciliation, and a Remove that asks once. Above it, an input for `owner/name` and Add. A refusal appears beside Add in words, from the team server's code (`app_not_installed` with the organization and its install link, `repo_not_in_installation`, `permissions_missing`, `repo_not_found`, `list_full`, `github_rate_limited`). Non-administrators who can read the list (decision `who-can-read`) see it without the controls. A short line shows the budget when it is below the warning level. Above the list, the installations by organization (Nuevco, 4thWAIV, denice-aios, and any other) each with its repositories covered and its budget; an organization with watched repositories or named by an administrator that has no installation shows the install link.
 - **Routes.** JARVIS's `/api/github/repos` (GET, PUT, DELETE) call the team server through `team_api.team_call`, the way the member calls do, and return its refusals as they are.
 - **Brain.** `github_repos` reads the list with status and budget; the acting `change_github_repo` (`add`, `remove`) calls the same function as the route. Both are in `ALLOWED_TOOLS` and in `test_brain_page_parity`. Names of repositories come back in an untrusted block.
 - **Catalogs.** Every word is in both the English and the Spanish catalog, with controls registered as pointer targets and ids in the UI contract.

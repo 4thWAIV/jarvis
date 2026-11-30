@@ -30,6 +30,10 @@ from teamserver import (attachment_storage, attachments, build_info, clock, db a
 from teamserver.config import Config, ConfigError, load
 from teamserver.errors import Problem, forbidden, unauthenticated
 from teamserver.github import GitHub, RealGitHub
+from teamserver.github_app_service import GithubAppService
+from teamserver.github_models import (GithubAppForgotten, GithubAppStart,
+                                      GithubAppStarted, GithubInstallations,
+                                      GithubStatus)
 from teamserver.messaging_models import MESSAGE_REQUEST_MAX_BYTES
 from teamserver.models import (DeviceDecided, DeviceDecision, DeviceExchange,
                                DevicePending, DeviceSession, DeviceStart,
@@ -153,7 +157,8 @@ def device_session_view(token: str, session: dict, team: dict,
 # -- the app -----------------------------------------------------------------
 
 def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
-               limiter: Optional[RateLimiter] = None) -> FastAPI:
+               limiter: Optional[RateLimiter] = None,
+               github_transport=None) -> FastAPI:
     problems: list[str] = []
     if config is None:
         try:
@@ -190,6 +195,9 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
     app.state.config_problems = problems
     app.state.github = github or (RealGitHub(config) if config else None)
     app.state.limiter = limiter or RateLimiter()
+    # The GitHub App (credentials, the manifest flow, its requests);
+    # `github_transport` fakes GitHub's API in tests.
+    app.state.github_app = GithubAppService(config, github_transport) if config else None
     app.state.health = network.HealthMonitor()
     cookie_name = "__Host-ts_session" if (config and config.secure) else "ts_session"
 
@@ -545,6 +553,66 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
         return await network.publish(database(request), p.member, p.team, body,
                                      request.app.state.health)
 
+    # -- the GitHub App ----------------------------------------------------------
+
+    def github_app(request: Request) -> GithubAppService:
+        return request.app.state.github_app
+
+    @app.get("/api/v1/github/status", response_model=GithubStatus, responses=ERRORS)
+    async def github_status(request: Request,
+                            p: sessions.Principal = Depends(principal)):
+        return github_app(request).status()
+
+    @app.post("/api/v1/github/app/manifest", response_model=GithubAppStarted,
+              responses=ERRORS)
+    async def github_app_manifest(request: Request, body: GithubAppStart,
+                                  p: sessions.Principal = Depends(admin)):
+        url, expires = await github_app(request).start(database(request),
+                                                       p.github_id, body.owner)
+        return GithubAppStarted(create_url=url, expires_at=expires)
+
+    @app.get("/api/v1/github/app/installations", response_model=GithubInstallations,
+             responses={**ERRORS, 503: LOOKUP_ERRORS[503]})
+    async def github_app_installations(request: Request,
+                                       p: sessions.Principal = Depends(admin)):
+        return await github_app(request).refresh_installations()
+
+    @app.delete("/api/v1/github/app", response_model=GithubAppForgotten,
+                responses=ERRORS)
+    async def github_app_forget(request: Request,
+                                p: sessions.Principal = Depends(admin)):
+        return GithubAppForgotten(forgotten=await github_app(request).forget(
+            database(request), p.github_id))
+
+    @app.get("/github-app/create/{state}", response_class=HTMLResponse,
+             include_in_schema=False)
+    async def github_app_create_page(request: Request, state: str):
+        request.app.state.limiter.hit("login", request)
+        html = await github_app(request).create_page(database(request), state)
+        if html is None:
+            return HTMLResponse(pages.message(
+                "Link expired", "This link has expired or was already used. Start "
+                "again from JARVIS."), status_code=404)
+        # The page posts a form to GitHub and nowhere else.
+        policy = CSP.replace("form-action 'self'",
+                             f"form-action {config.github_web_url}")
+        return HTMLResponse(html, headers={"Content-Security-Policy": policy})
+
+    @app.get("/github-app/created", response_class=HTMLResponse,
+             include_in_schema=False)
+    async def github_app_created(request: Request, code: Optional[str] = None,
+                                 state: Optional[str] = None):
+        request.app.state.limiter.hit("login", request)
+        return HTMLResponse(await github_app(request).complete(
+            database(request), code, state))
+
+    @app.get("/github-app/installed", response_class=HTMLResponse,
+             include_in_schema=False)
+    async def github_app_installed():
+        return HTMLResponse(pages.message(
+            "GitHub App installed", "The App is installed. Return to JARVIS, "
+            "Settings, Team, to add the repositories to watch."))
+
     def attachment_service(request: Request) -> attachments.AttachmentService:
         return messaging.started(request, "attachments")
 
@@ -577,6 +645,9 @@ async def _init_once(app: FastAPI) -> None:
     st.server_id = await dbmod.init(st.db)
     await team_mod.drain_audit(st.db)
     team = await team_mod.get(st.db)
+    await st.github_app.load(st.db)
+    if st.github_app.state == "ready":
+        st.github_app_refresh = asyncio.create_task(st.github_app.refresh_quietly())
     cfg = st.config
     if team is None and not cfg.bootstrap_configured:
         log.error("no team data and no bootstrap configured: recovery required "

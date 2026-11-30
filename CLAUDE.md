@@ -1103,6 +1103,21 @@ key gets the same 404 as no route, and it is not in `openapi.json`. The key
 itself is only in this Mac's Keychain; rotating or removing it is in
 `docs/team-server.md`.
 
+The team server also holds the credentials of one GitHub App, for reading CI
+and pull request state (design `docs/planning/github-intake/design.md`;
+only the credentials, the request wrapper and `GET /api/v1/github/status`
+are built so far). An administrator creates it through GitHub's app
+manifest flow (`github_manifest.py`, `POST /api/v1/github/app/manifest`);
+it is owned by the 4thWAIV organization, created installable on any
+account (`public: true`, listed nowhere) and installed separately on each
+organization watched, each installation with its own token and its own rate
+limit, kept apart in the status (`github_app.py`). Its private key and
+webhook secret are sealed with AES-256-GCM in the `github_app` document
+under `GITHUB_APP_STORE_KEY` (`github_app_store.py`), never logged or
+returned; `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` and
+`GITHUB_APP_WEBHOOK_SECRET` are an operator's override. Runbook:
+`docs/team-server.md`, "The GitHub App". JARVIS does not use it yet.
+
 ## Messages between people
 There is no switch: messages between people work whenever this JARVIS is
 signed in to a team server that offers `messaging.v1`
