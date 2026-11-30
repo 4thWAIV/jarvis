@@ -3338,10 +3338,10 @@ package's made for no Work item (`data_paths.package_dir()`,
 that also hold records (`Root.shares`: the content child writes and removes
 only its own file items, those with `file`, never a record at a file's
 path; `forget_root` likewise leaves records), a package run's bookkeeping
-in them never indexed (`knowledge_content.run_bookkeeping`:
-`run_report.BOOKKEEPING` directly in a `runs/<run id>/` folder, and the
-role servers' `.jarvis-role/`), one indexed before removed on the next
-scan; data holds the path entry (`file`,
+in them never indexed (the default ignore file's lines for
+`run_report.BOOKKEEPING` directly in a `runs/<run id>/` folder, the
+role servers' `.jarvis-role/` and the step cache; see "Ignore files"
+below), one indexed before removed on the next scan; data holds the path entry (`file`,
 `size`, `mtime`, `inode`, `sha256`), `state` (pending, indexed,
 unreadable with `reason`), `trust` and what the reader found; content the
 text and sections from `content_sections.py` (bundle_readers for PDF,
@@ -3500,6 +3500,47 @@ centre's Folders view ("12 documents · 3 waiting", `folders.ts`
 `folder_document_counts`. The engine off or down is `available` false,
 never an error. Only the count: a folder or data browser is later work.
 Its process, crash and budget tests carry the `knowledge_engine` marker.
+
+### Ignore files
+What is indexed is decided by one reader of our own, `ignore_rules.py`, of
+two files, `.gitignore` and `.deniceignore`, at any level of an indexed
+folder, each applying to its folder and below, as git does, written to
+git's documented pattern rules (no dependency; `tests/test_ignore_rules.py`
+holds them against `git check-ignore --no-index` on a fixture tree).
+`.gitignore` is honoured in every folder, not only in a repository: JARVIS no
+longer asks `git` (`fs_watch.git_ignored` is gone). A `.gitignore` line
+counts as `-all`. A `.deniceignore` line is `.gitattributes`-style, a
+pattern then store switches: `-index` (the file's text is not read at all, so
+not found by words), `-vectors` (read and found by words, never embedded:
+no rows built, existing rows removed in the write that sets it,
+`items.embedded_summary`), `-graph` (no links and no code symbols: the
+linker leaves it out and removes its `mentions`), `-all`, and `+index`,
+`+vectors`, `+graph`, `+all` to bring one back; a bare pattern is `-all`,
+`!pattern` is git's negation. The later and deeper line wins, per store: a
+file in a subfolder beats its parent's, a later line an earlier one, and
+within a folder `.deniceignore` is read after `.gitignore`. `!` never brings
+back a file whose folder is ignored (git's rule); a `+` switch does, and
+the walk enters such a folder only while a `+index` line could reach into it
+(`Ignores.prunes`). A default file ships in the package, `default.deniceignore`,
+read first as if at the top of every root (like git's global excludes): the
+folders once hard-coded as `SKIP_DIRS` (`.git`, `node_modules`, `.venv` and
+the build caches), a run's bookkeeping, `.jarvis-role` and `.step-cache`. It
+is editable, and a folder's own file can change any line in it. What no ignore
+file overrides is `repo_read.sensitive_reason` (keys, `.env`, credentials,
+private folders), applied by `knowledge_content.Skipper` before the rules and
+said so in the default file. JARVIS writes its own folders' `.deniceignore`
+where it makes them and never over a person's: a package run's folder
+(`package_jobs.folder_of`: `*.json`, `*.jsonl` and the built deck's copies of
+the renderer `-all`, so the Markdown and the YAML script and outline are
+kept; `ignore_rules.RUN_FOLDER`), and the voice record and the run streams
+(`knowledge_content.jarvis_roots`: `* -vectors`, kept by words and not
+embedded by meaning; `ignore_rules.BY_WORDS`). A file's `-vectors` and
+`-graph` are its item's `no_vectors` and `no_graph` data
+(`knowledge_content.store_fields`, written by `note` and `extract`). A change
+to an ignore file takes effect on the next scan of that folder: the content
+child's watcher scans the folder when an ignore file in it changes, and
+`Indexer.scan` removes what is newly `-index`, and writes the flags of what
+is newly `-vectors` or `-graph` (`restore_stores`) without reading it again.
 
 ## Self-update
 A checkout whose `origin` is on github.com updates itself from GitHub through
@@ -4678,6 +4719,8 @@ No new npm or Python dependencies. When rendering arbitrary LLM and file content
   indexed in place as engine items: the content child, the FSEvents
   watcher and backup scan, and a file's text and sections through the
   bundle readers (see "The knowledge engine")
+- `ignore_rules.py` / `default.deniceignore` — The one reader of `.gitignore` and
+  `.deniceignore`, per store, and the default file (see "Ignore files")
 - `knowledge/rights.py` — AccessRights at paths and the gate's rules
 - `knowledge_move.py` — Copy, verify and export-sqlite between SQLite and
   the engine (round 3's cut-over kit), and `clear`, which erases a move

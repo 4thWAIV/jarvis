@@ -17,8 +17,10 @@ Which files: a registered folder read under the FILES reader, on this Mac
 and available, under its projects' index scope (`scope_of`: the widest of
 its project links; `off` on every link keeps it out; a folder in no
 project is `docs`), every entry through the folder catalog's rule
-(`repo_read.sensitive_reason`), git-ignored paths and `SKIP_DIRS` passed
-over, and JARVIS's own data folder never read from inside a registered
+(`repo_read.sensitive_reason`), and what the ignore files say (`.gitignore`
+and `.deniceignore`, `ignore_rules`; JARVIS's default one first: the
+folders and run bookkeeping once hard-coded here) passed over or kept from
+some stores, and JARVIS's own data folder never read from inside a registered
 one. A file whose name has no suffix is not indexed: its path would name
 a folder.
 
@@ -60,7 +62,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
-from jarvis import closed_files, content_sections, data_paths, folder_readers, fs_watch, workspace_ref
+from jarvis import closed_files, content_sections, data_paths, folder_readers, fs_watch, ignore_rules, workspace_ref
 from jarvis.brain_notes import BRAIN, BRAIN_NOTES
 from jarvis.knowledge import paths as item_paths
 from jarvis.knowledge.uds import Caller, EngineUDS, Stream, Transaction
@@ -71,8 +73,6 @@ WRITER = Caller("tim")                  # JARVIS indexes his files for him, with
 WATERMARK = "content"
 ROOTS_EVERY_SEC = 60.0
 STATE_EVERY_SEC = 5.0
-SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".mypy_cache",
-                       ".pytest_cache", ".ruff_cache", ".next", ".cache"})
 SKIP_FRESH_SEC = 60.0
 HEADINGS_KEPT = 50
 NOTES_KEPT = 10
@@ -151,6 +151,11 @@ def jarvis_roots() -> list[Root]:
              # the lines of text the page showed.
              Root("/jarvis/voice", str(data_paths.voice_dir()), "text", "own", closed_only=True,
                   summarise=voice_summary)]
+    for r in found:
+        if r.prefix in ("/jarvis/runs", "/jarvis/voice") and os.path.isdir(r.path):
+            # Kept by its words, not embedded by meaning: JARVIS's own
+            # .deniceignore, made where it is missing (a person's is kept).
+            ignore_rules.write_own(Path(r.path), ignore_rules.BY_WORDS)
     return [dataclasses.replace(r, path=os.path.realpath(r.path)) for r in found if os.path.isdir(r.path)]
 
 
@@ -200,54 +205,51 @@ def item_path(root: Root, rel: str) -> Optional[str]:
     return path
 
 
-def skipper(root: Root) -> Callable[[str, bool], bool]:
-    """What the walk passes over in one root: the folder catalog's rule,
-    git-ignored paths, `SKIP_DIRS`, JARVIS's own data inside a registered
-    folder, a package run's bookkeeping under /work and /packages
-    (`run_bookkeeping`), files out of scope or with no item path."""
-    from jarvis import repo_read
-    ignored = fs_watch.git_ignored(root.path)
-    data = os.path.realpath(data_paths.data_dir())
-    inside = os.path.relpath(data, root.path) if root.folder_id and \
-        (data + "/").startswith(root.path.rstrip("/") + "/") else None
+class Skipper:
+    """What the walk passes over in one root, and what each file it keeps
+    is kept for. A call is the `skip` of `fs_watch.scan`: the folder
+    catalog's rule (`repo_read.sensitive_reason`, which no ignore file
+    overrides), JARVIS's own data inside a registered folder, files out of
+    scope or with no item path, and every path the ignore files do not keep
+    for the index (`ignore_rules.Ignores`, the default file first, then
+    each folder's `.gitignore` and `.deniceignore`). `stores` says which of
+    the other stores keep a file (`-vectors`, `-graph`). It reads the ignore
+    files as it walks, so make a new one to read them again."""
 
-    def skip(rel: str, is_dir: bool) -> bool:
+    def __init__(self, root: Root) -> None:
+        self.root = root
+        self.ignores = ignore_rules.for_root(root.path)
+        data = os.path.realpath(data_paths.data_dir())
+        self.inside = os.path.relpath(data, root.path) if root.folder_id and \
+            (data + "/").startswith(root.path.rstrip("/") + "/") else None
+        self.seen: dict[str, ignore_rules.Stores] = {}
+
+    def __call__(self, rel: str, is_dir: bool) -> bool:
+        from jarvis import repo_read
+        root = self.root
         name = rel.rsplit("/", 1)[-1]
         if root.only and rel.split("/", 1)[0] not in root.only:
             return True
-        if is_dir and name in SKIP_DIRS:
-            return True
-        if inside is not None and (rel == inside or rel.startswith(inside + "/")):
-            return True
-        if root.shares and run_bookkeeping(rel, is_dir):
+        if self.inside is not None and (rel == self.inside or rel.startswith(self.inside + "/")):
             return True
         if repo_read.sensitive_reason(Path(rel), named_dotfiles=root.folder_id is not None) is not None:
             return True
-        if ignored(rel, is_dir):
+        if is_dir:
+            return self.ignores.prunes(rel)
+        stores = self.ignores.stores(rel)
+        if not stores.index or not content_sections.in_scope(name, root.scope) or item_path(root, rel) is None:
             return True
-        if not is_dir and (not content_sections.in_scope(name, root.scope) or item_path(root, rel) is None):
-            return True
+        self.seen[rel] = stores
         return False
-    return skip
+
+    def stores(self, rel: str) -> ignore_rules.Stores:
+        """Which stores keep this file now."""
+        held = self.seen.get(rel)
+        return held if held is not None else self.ignores.stores(rel)
 
 
-def run_bookkeeping(rel: str, is_dir: bool) -> bool:
-    """Whether a path in a Work item's or a package's folder is a package
-    run's bookkeeping (run_report.BOOKKEEPING: timing.json, quality.json,
-    swarm.json, run.job, job.log, research-log.jsonl, research-used.json,
-    each directly in a run's folder, `.../runs/<run id>/`), the role
-    servers' configuration folder (run_report.ROLE_CONFIG) or the package's
-    step cache and anything in it (step_cache.CACHE_DIR: copies of what its
-    runs made, indexed where they are restored). Never indexed, so no
-    search returns it; one indexed before leaves on the next scan."""
-    from jarvis import run_report, step_cache
-    parts = rel.split("/")
-    if step_cache.CACHE_DIR in parts:
-        return True
-    if is_dir:
-        return parts[-1] == run_report.ROLE_CONFIG
-    return (len(parts) >= 3 and parts[-3] == "runs"
-            and parts[-1] in run_report.BOOKKEEPING)
+def skipper(root: Root) -> Skipper:
+    return Skipper(root)
 
 
 def wanted(root: Root, rel: str, is_dir: bool = False,
@@ -275,6 +277,14 @@ def read_file(root: Root, rel: str) -> tuple[bytes, os.stat_result]:
             if total > content_sections.FILE_MAX_BYTES:
                 break
         return b"".join(chunks), info
+
+
+def store_fields(stores: ignore_rules.Stores) -> dict:
+    """What an item's data says of the stores that do not keep it: no
+    vectors (found by words, not by meaning) and no graph (no links, no
+    code symbols). The engine reads them (`items.embedded_summary`, the
+    linker); the index itself is the item being there at all."""
+    return {"no_vectors": not stores.vectors, "no_graph": not stores.graph}
 
 
 def _stat_fields(stat: fs_watch.Stat) -> dict:
@@ -359,15 +369,16 @@ class Indexer:
             return False
         if held is not None and _known_stat(held) == stat:
             return held.get("state") == "pending"
+        flags = store_fields(self.skip_of(root).stores(rel))
         if held is None and root.shares and self._record_at(path):
             return False
         own = tx is None
         tx = tx if tx is not None else Transaction()
         if held is None:
             tx.put(path, {"file": rel, "source": root.area, "trust": root.trust, "state": "pending",
-                          **_stat_fields(stat)}, content=None)
+                          **_stat_fields(stat), **flags}, content=None)
         else:
-            tx.merge(path, {**_stat_fields(stat), "state": "pending"})
+            tx.merge(path, {**_stat_fields(stat), "state": "pending", **flags})
         if own:
             self.uds.transaction(WRITER, tx, change="file changed", summary=rel[:200])
         self.counters.noted += 1
@@ -395,12 +406,12 @@ class Indexer:
         over) leave the engine. The files to read are returned."""
         started = time.monotonic()
         held = self.known(root, under)
-        if under and not wanted(root, under, is_dir=True, skip=self.skip_of(root, fresh=True)):
+        skip = self.skip_of(root, fresh=True)
+        if under and not wanted(root, under, is_dir=True, skip=skip):
             self.remove(root, list(held))          # a subtree passed over holds nothing
             return []
         known = {rel: s for rel, s in ((rel, _known_stat(d)) for rel, d in held.items()) if s is not None}
-        found = fs_watch.scan(root.path, known, under=under, skip=self.skip_of(root, fresh=True),
-                              budget_sec=budget_sec)
+        found = fs_watch.scan(root.path, known, under=under, skip=skip, budget_sec=budget_sec)
         todo: list[str] = []
         changed = list(found.added) + list(found.changed)
         for i in range(0, len(changed), WRITE_BATCH):
@@ -414,6 +425,7 @@ class Indexer:
                     todo.append(rel)
             if tx.writes:
                 self.uds.transaction(WRITER, tx, change="files changed", summary=f"{root.prefix} {reason}")
+        self.restore_stores(root, held, skip, set(changed) | set(found.removed))
         if found.complete:
             gone = list(found.removed) + [rel for rel in held if rel not in known]
             self.remove(root, gone)
@@ -424,6 +436,29 @@ class Indexer:
         c.last_scan_at, c.last_scan_reason = time.time(), reason
         c.last_scan_sec = round(time.monotonic() - started, 3)
         return todo
+
+    def restore_stores(self, root: Root, held: dict[str, dict], skip: "Skipper", except_: set) -> int:
+        """A file kept as it was whose ignore files now keep it from the
+        vectors or the graph (or no longer do) says so in its data, at
+        once: the engine takes its vectors or its links away, or builds
+        them. Nothing is read again. The files changed."""
+        todo = []
+        for rel, data in held.items():
+            stores = skip.seen.get(rel)
+            if stores is None or rel in except_:
+                continue
+            flags = store_fields(stores)
+            if any(bool(data.get(k)) != v for k, v in flags.items()):
+                todo.append((rel, flags))
+        for i in range(0, len(todo), WRITE_BATCH):
+            tx = Transaction()
+            for rel, flags in todo[i:i + WRITE_BATCH]:
+                path = item_path(root, rel)
+                if path is not None:
+                    tx.merge(path, flags)
+            if tx.writes:
+                self.uds.transaction(WRITER, tx, change="ignore files changed", summary=root.prefix)
+        return len(todo)
 
     def changed(self, root: Root, rel: str) -> Optional[str]:
         """One path an event named: its path entry now. The relative path
@@ -471,12 +506,13 @@ class Indexer:
         import hashlib
         stat = fs_watch.Stat(info.st_size, info.st_mtime_ns, info.st_ino)
         sha = hashlib.sha256(data).hexdigest()
-        base = {"file": rel, "source": root.area, "trust": root.trust, **_stat_fields(stat), "sha256": sha}
+        flags = store_fields(self.skip_of(root).stores(rel))
+        base = {"file": rel, "source": root.area, "trust": root.trust, **_stat_fields(stat), "sha256": sha, **flags}
         expect = item.version if item is not None else 0
         tx = Transaction()
         if held.get("sha256") == sha and ("format" in held or "reason" in held):
-            tx.merge(path, {**_stat_fields(stat), "state": "unreadable" if held.get("reason") else "indexed"},
-                     expect_version=expect)
+            tx.merge(path, {**_stat_fields(stat), "state": "unreadable" if held.get("reason") else "indexed",
+                            **flags}, expect_version=expect)
             outcome = "unchanged"
         elif info.st_size > content_sections.FILE_MAX_BYTES:
             tx.put(path, {**base, "state": "unreadable", "reason": "too_large"}, content=None,
@@ -727,6 +763,12 @@ class ContentService:
             if not rel or (root.prefix, rel) in seen:
                 continue
             seen.add((root.prefix, rel))
+            if not e.is_dir and rel.rsplit("/", 1)[-1] in ignore_rules.FILES:
+                # An ignore file changed: its folder is scanned again, so
+                # what it now keeps out leaves the stores and what it
+                # brings back comes in.
+                self._want(root, self.indexer.scan(root, under=rel.rpartition("/")[0], reason="ignore file changed"))
+                continue
             if e.is_dir:
                 if e.renamed or e.removed or e.created:
                     self._want(root, self.indexer.scan(root, under=rel, reason="folder moved"))

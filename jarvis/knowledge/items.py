@@ -326,7 +326,10 @@ def words_summary(doc: dict) -> Optional[dict]:
 def embedded_summary(doc: dict) -> Optional[dict]:
     """What an item's vectors are made from: its content's summary
     (`_content`), or a record's words' (`words_summary`); None when it
-    has neither."""
+    has neither, and for an item whose data says `no_vectors` (an ignore
+    file keeps it from the vectors: it is found by words, not by meaning)."""
+    if doc.get("no_vectors") is True:
+        return None
     return doc.get("_content") or words_summary(doc)
 
 
@@ -632,14 +635,19 @@ class Items:
                 if held is not None and held.value is not None:
                     content_ops.append(Op(CONTENT, path.encode(), held.value))
             after = new.get("_content")
-            if before is not None and (after is None or after["sha256"] != before["sha256"]):
+            stale = before is not None and (after is None or after["sha256"] != before["sha256"])
+            # An ignore file now keeps the item from the vectors: the rows it
+            # has go in the same write (`no_vectors`; it is not queued again).
+            stale = stale or (doc is not None and embedded_summary(doc) is not None
+                              and embedded_summary(new) is None)
+            if stale:
                 vector_ops += self._stale_vectors(path)
             # A record's words are embedded as an item's content is: the
             # old vectors go in the same write as a change of its words.
             if is_record(new):
                 new["_words"] = record_words_summary(record_texts(new))
             held_words = words_summary(doc) if doc is not None else None
-            if held_words is not None and held_words != words_summary(new):
+            if not stale and held_words is not None and held_words != words_summary(new):
                 vector_ops += self._stale_vectors(path)
             if len(encoding.canonical(new)) > DOC_MAX_BYTES:
                 raise DocumentError(f"{path}: an item's document is at most {DOC_MAX_BYTES >> 20} MB")
@@ -1061,7 +1069,8 @@ class Items:
         for doc in self._select(preds, prefix, parent, types, lsn, person=person):
             total += 1
             access = self.access(person, doc["_key"])
-            if (doc.get("_content") is not None and access.content) or words_summary(doc) is not None:
+            if embedded_summary(doc) is not None and \
+                    ((doc.get("_content") is not None and access.content) or words_summary(doc) is not None):
                 if self.vectors is not None and self.vectors.item_embedded(doc["_ord"]):
                     embedded += 1
                 else:
@@ -1154,6 +1163,9 @@ class Items:
             doc = held.get(o) or docs.by_ordinal(o, lsn)
             if doc is not None and words_summary(doc) is not None:
                 with_content.add(o)
+        off = docs.answer(Predicate("no_vectors", "=", True), item_kind)    # kept from the vectors by an ignore file
+        if off is not None:
+            with_content -= off[0]
         embedded = 0
         if self.vectors is not None and with_content:
             embedded = sum(1 for o in with_content if self.vectors.item_embedded(o))
