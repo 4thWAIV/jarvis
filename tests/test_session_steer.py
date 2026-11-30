@@ -920,3 +920,144 @@ def test_a_priority_message_asks_claude_code_to_take_it_now(fake_session):
     _wait_for_receipt(received)
     line = json.loads(received[-1].strip().splitlines()[-1])
     assert line["priority"] == "now" and line["message"]["content"] == "stop and use Postgres"
+
+
+class FakePipe:
+    """The pipe client's calls, scripted: a busy pipe that frees after some
+    waits, a write that completes or never does. Records every handle it
+    opened and closed."""
+
+    def __init__(self, waits=(0,), opens=((1, 0),), write="done"):
+        self.waits, self.opens, self.write_result = list(waits), list(opens), write
+        self.opened, self.closed, self.write_ms = [], [], []
+
+    def wait(self, path, ms):
+        return self.waits.pop(0)
+
+    def open(self, path):
+        handle, err = self.opens.pop(0)
+        if handle is not None:
+            self.opened.append(handle)
+        return handle, err
+
+    def write(self, handle, payload, ms):
+        self.write_ms.append(ms)
+        return self.write_result
+
+    def close(self, handle):
+        self.closed.append(handle)
+
+
+PIPE = "\\\\.\\pipe\\LOCAL\\cc-msg-0123456789abcdef0123456789abcdef"
+
+
+def test_a_pipe_send_has_the_socket_sends_deadline():
+    assert session_steer.post_to_session.__defaults__[0] == session_steer.SEND_TIMEOUT_SEC
+
+
+def test_a_pipe_that_takes_the_bytes_is_sent_and_its_handle_closed():
+    pipe = FakePipe()
+    assert session_steer._post_to_pipe(PIPE, b"x", 5.0, client=pipe) == "sent"
+    assert pipe.opened == pipe.closed == [1]
+    assert 0 < pipe.write_ms[0] <= 5000
+
+
+def test_a_busy_pipe_that_frees_in_time_is_sent():
+    pipe = FakePipe(opens=[(None, 231), (2, 0)])   # taken between the wait and the open
+    pipe.waits = [0, 0]
+    assert session_steer._post_to_pipe(PIPE, b"x", 5.0, client=pipe) == "sent"
+    assert pipe.closed == [2]
+
+
+def test_a_pipe_that_stays_busy_fails_when_the_wait_times_out():
+    pipe = FakePipe(waits=[121])
+    out = session_steer._post_to_pipe(PIPE, b"x", 0.2, client=pipe)
+    assert session_steer.outcome_code(out) == "failed"
+    assert session_steer.PIPE_BUSY in out
+
+
+def test_a_pipe_that_accepts_but_never_reads_fails_and_is_closed():
+    pipe = FakePipe(write="timeout")
+    out = session_steer._post_to_pipe(PIPE, b"x", 0.2, client=pipe)
+    assert session_steer.outcome_code(out) == "failed"
+    assert session_steer.PIPE_STALLED in out
+    assert pipe.opened == pipe.closed == [1]
+
+
+def test_a_missing_pipe_is_not_live_and_a_write_error_is_failed_with_its_code():
+    assert session_steer._post_to_pipe(PIPE, b"x", 1.0, client=FakePipe(waits=[2])) == "not_live"
+    out = session_steer._post_to_pipe(PIPE, b"x", 1.0, client=FakePipe(write=232))
+    assert session_steer.outcome_code(out) == "failed" and "232" in out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows named pipes")
+def test_a_real_pipe_that_never_reads_ends_failed_within_the_deadline():
+    """A server that connects and then reads nothing, with a prompt bigger
+    than the pipe's buffer: the write cannot finish, so the send is cancelled
+    at the deadline, not left hanging, and the pipe is free afterwards."""
+    import _winapi
+    import threading
+    import time
+    name = rf"\\.\pipe\LOCAL\jarvis-stall-{os.getpid()}"
+    handle = _winapi.CreateNamedPipe(
+        name, _winapi.PIPE_ACCESS_INBOUND, 0, 1, 512, 512, 0, _winapi.NULL)
+    connected = threading.Event()
+
+    def serve():
+        _winapi.ConnectNamedPipe(handle, _winapi.NULL)
+        connected.set()
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    try:
+        started = time.monotonic()
+        out = session_steer.post_to_session(name, "x" * 200_000, timeout=1.0)
+        took = time.monotonic() - started
+        assert session_steer.outcome_code(out) == "failed", out
+        assert took < 4.0
+        assert connected.wait(5)
+    finally:
+        _winapi.CloseHandle(handle)
+        t.join(5)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows named pipes")
+def test_a_real_busy_pipe_that_frees_in_time_is_sent():
+    """The pipe's one instance is taken by another client when the send
+    starts; it frees within the deadline and the send goes through."""
+    import _winapi
+    import threading
+    import time
+    name = rf"\\.\pipe\LOCAL\jarvis-busy-{os.getpid()}"
+    handle = _winapi.CreateNamedPipe(
+        name, _winapi.PIPE_ACCESS_INBOUND, 0, 1, 65536, 65536, 0, _winapi.NULL)
+    got = []
+
+    def serve():
+        for _ in range(2):   # the squatter's connection, then the real one
+            _winapi.ConnectNamedPipe(handle, _winapi.NULL)
+            data = b""
+            while True:
+                try:
+                    chunk, _ = _winapi.ReadFile(handle, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                data += chunk
+            got.append(data)
+            _winapi.DisconnectNamedPipe(handle)
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    squatter = _winapi.CreateFile(name, _winapi.GENERIC_WRITE, 0, _winapi.NULL,
+                                  _winapi.OPEN_EXISTING, 0, _winapi.NULL)
+    releaser = threading.Timer(0.5, lambda: _winapi.CloseHandle(squatter))
+    releaser.start()
+    try:
+        started = time.monotonic()
+        assert session_steer.post_to_session(name, "carry on", timeout=5.0) == "sent"
+        assert time.monotonic() - started < 5.0
+        t.join(5)
+    finally:
+        releaser.join()
+        _winapi.CloseHandle(handle)
+    assert json.loads(got[1].decode().strip().split("\n")[-1])["message"]["content"] == "carry on"
