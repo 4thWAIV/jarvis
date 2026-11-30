@@ -1027,6 +1027,7 @@ def test_a_real_busy_pipe_that_frees_in_time_is_sent():
     import _winapi
     import threading
     import time
+    import ctypes
     name = rf"\\.\pipe\LOCAL\jarvis-busy-{os.getpid()}"
     handle = _winapi.CreateNamedPipe(
         name, _winapi.PIPE_ACCESS_INBOUND, 0, 1, 65536, 65536, 0, _winapi.NULL)
@@ -1049,7 +1050,7 @@ def test_a_real_busy_pipe_that_frees_in_time_is_sent():
                     break
                 data += chunk
             got.append(data)
-            _winapi.DisconnectNamedPipe(handle)
+            ctypes.WinDLL("kernel32").DisconnectNamedPipe(ctypes.c_void_p(handle))   # _winapi has no such call
     t = threading.Thread(target=serve, daemon=True)
     t.start()
     squatter = _winapi.CreateFile(name, _winapi.GENERIC_WRITE, 0, _winapi.NULL,
