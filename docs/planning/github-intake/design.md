@@ -1,6 +1,6 @@
 # GitHub event intake — design
 
-Status: design only. Nothing in this note is built. It answers issue #194 (GitHub event intake) and is written against the code on `main` at the time of writing.
+Status: the six open decisions are decided (see "Decisions"), and the App is created through GitHub's app manifest flow. Piece `app-credentials` is built with this note; later pieces are design only. It answers issue #194 (GitHub event intake) and is written against the code on `main` at the time of writing.
 
 ## Purpose and acceptance
 
@@ -27,6 +27,7 @@ GitHub ──webhook──▶ team server ──change feed (long poll)──▶
                     MongoDB: watched repos, latest state, change log
 ```
 
+0. Once, an administrator creates the GitHub App from Settings, Team (see "Creating the App") and installs it on the organization.
 1. An administrator adds `owner/name` in Settings, Team. JARVIS sends the add to the team server. The team server checks that the App is installed on that repository with the permissions it needs, stores the repository on the list, and backfills its recent state with a bounded number of App requests.
 2. GitHub posts each event to `POST /api/v1/github/webhook`. The team server checks the signature on the raw bytes, drops duplicates by delivery ID, ignores repositories not on the list, reduces the event into the latest state of one run, job, pull request, check or release, and appends one record to a change log.
 3. Each JARVIS that is signed in to a team server offering `github.v1` loads a snapshot once and then holds a long poll on the change log. A change reaches every JARVIS within one round trip, with no five-second delay.
@@ -37,9 +38,9 @@ What is new on each side:
 
 | Place | New |
 |---|---|
-| Team server routes | `POST /api/v1/github/webhook` (signature, no session); `GET /api/v1/github/repos`; `PUT` and `DELETE /api/v1/github/repos/{owner}/{repo}` (administrator); `GET /api/v1/github/status`; `GET /api/v1/github/snapshot`; `GET /api/v1/github/changes`; on demand `GET /api/v1/github/repos/{owner}/{repo}/jobs/{job_id}/log` and `.../runs/{run_id}/artifacts` |
-| Team server code | `github_app.py` (App JWT, installation tokens, one request wrapper that records rate-limit headers and uses ETags), `github_repos.py`, `github_intake.py` (verify and reduce), `github_changes.py` (change log and long poll), `github_reconcile.py` |
-| Team server collections | `github_repos`, `github_runs` (jobs and steps embedded), `github_pulls`, `github_checks`, `github_releases`, `github_deliveries` (delivery ID, TTL 7 days), `github_changes` (sequence, TTL 1 hour), `github_logs` (cache, see decision `log-storage`), `github_rate` |
+| Team server routes | App registration: `POST /api/v1/github/app/manifest` (administrator), the browser pages `GET /github-app/create/{state}`, `GET /github-app/created` and `GET /github-app/installed`, `GET /api/v1/github/app/installations` and `DELETE /api/v1/github/app` (administrator); `POST /api/v1/github/webhook` (signature, no session); `GET /api/v1/github/repos`; `PUT` and `DELETE /api/v1/github/repos/{owner}/{repo}` (administrator); `GET /api/v1/github/status`; `GET /api/v1/github/snapshot`; `GET /api/v1/github/changes`; on demand `GET /api/v1/github/repos/{owner}/{repo}/jobs/{job_id}/log` and `.../runs/{run_id}/artifacts` |
+| Team server code | `github_app.py` (App JWT, installation tokens, one request wrapper that records rate-limit headers and uses ETags), `github_app_store.py` (encrypted storage of the App's credentials), `github_manifest.py` (the manifest and the registration flow), `github_repos.py`, `github_intake.py` (verify and reduce), `github_changes.py` (change log and long poll), `github_reconcile.py` |
+| Team server collections | `github_app` (the one registered App, credentials encrypted), `github_app_states` (registration states, TTL 10 minutes), `github_repos`, `github_runs` (jobs and steps embedded), `github_pulls`, `github_checks`, `github_releases`, `github_deliveries` (delivery ID, TTL 7 days), `github_changes` (sequence, TTL 1 hour), `github_logs` (failed-job log cache, 7 days). Rate-limit records are held in memory and refilled by the next request. |
 | Models and contract | `team_server/teamserver/github_models.py`, copied with a generated header into `jarvis/github_wire.py` and generated into `frontend/src/githubContract.ts`; `openapi.json` regenerated; `/version` gains the capability `github.v1` |
 | JARVIS | `github_state.py` (cache and feed loop, started and stopped by the team connection as `MessagingRuntime.follow_once` is), `github_api.py` (`/api/github/*` for the page), agent tools in `agent_rights.TOOLS`, brain tools, a Diagnostics check |
 | Agent right | The reading tools join the `research` right. See "What agents can see". |
@@ -74,7 +75,7 @@ The existing node exchange (`POST /api/v1/network/nodes/self`, every five second
 
 `mergeable` and `mergeable_state` are not reliable in a pull request payload (GitHub computes them after the event). The reducer stores them as unknown and queues a conditional `GET /repos/{owner}/{repo}/pulls/{number}`, repeated with a short backoff until GitHub answers with a value.
 
-Required-check results are the checks for the pull request's head SHA that match the repository's required contexts. How the required contexts are read is decision `required-checks-permission`.
+Required-check results follow decision `required-checks-permission`: the App has no Administration permission, so for a pull request the team server reports every check's result for the head SHA plus `mergeable_state` (`clean`, `blocked`, `behind`, and so on). Where a repository uses rulesets and they are readable with the base permissions (to be confirmed live in piece `watched-repositories`), the required checks are marked as such.
 
 ### Retention
 
@@ -82,7 +83,7 @@ The state is bounded and every answer says what it covers (`since`, `truncated`)
 
 ## The GitHub App
 
-One App per environment: staging and production each have their own, because an App has one webhook URL.
+One App per environment: staging and production each have their own, because an App has one webhook URL. Each is created through its own team server, so each has its own credentials.
 
 **Permissions, all read-only.**
 
@@ -94,21 +95,40 @@ One App per environment: staging and production each have their own, because an 
 | Commit statuses: read | status contexts for required checks |
 | Pull requests: read | pull requests, reviews, mergeable state |
 | Contents: read | releases and the `push` event |
-| Administration: read | only if decision `required-checks-permission` chooses classic branch protection |
 
-The App has no write permission. It cannot re-run, cancel, comment or merge. Those are outside this design.
+The App has no write permission and no Administration permission. It cannot re-run, cancel, comment or merge. Those are outside this design.
 
-**Subscribed events.** `workflow_run`, `workflow_job`, `check_run`, `check_suite`, `status`, `pull_request`, `pull_request_review`, `push`, `release`, `repository`, `installation`, `installation_repositories`. `ping` is automatic.
+**Subscribed events.** `workflow_run`, `workflow_job`, `check_run`, `check_suite`, `status`, `pull_request`, `pull_request_review`, `push`, `release`, `repository`. `ping`, `installation` and `installation_repositories` are delivered automatically and are not listed in the manifest.
 
-**Where the secrets live.** In the hosting environment of the team server, the way `GITHUB_CLIENT_SECRET` is held now, and in no file or repository. Three new names in the configuration table of `docs/team-server.md`:
+### Creating the App
 
-- `GITHUB_APP_ID`
-- `GITHUB_APP_PRIVATE_KEY` (the PEM)
-- `GITHUB_APP_WEBHOOK_SECRET`, with `GITHUB_APP_WEBHOOK_SECRET_PREVIOUS` accepted during a rotation so no delivery is refused between the change on GitHub and the redeploy
+The App is created through GitHub's app manifest flow, so nobody copies a key or secret by hand. The App is owned by the organization (decision `app-owner`). Steps:
 
-The feature is optional at the server level. With none of the three set, `/version` omits `github.v1`, the webhook route answers 404, and the rest of the server is unaffected. With some set and some missing or malformed (a secret under 32 bytes, an unreadable key) the server names the variables in `config_invalid` as it does for the OAuth values, never printing a value. The key signs a nine-minute JWT used only to find installations and mint installation tokens; installation tokens last an hour, live in memory and are refreshed before expiry. No token or key is ever sent to a JARVIS, logged, or put in an error body. Rotation steps go in the runbook next to the existing ones.
+1. An administrator presses "Create GitHub App" in Settings, Team and gives the organization's login. JARVIS calls `POST /api/v1/github/app/manifest` and opens the returned address, `<PUBLIC_BASE_URL>/github-app/create/<state>`, in the browser. The call is refused while an App is already registered (`app_exists`), while the operator override below is in use (`app_from_environment`), and when no store key is configured (`store_key_missing`).
+2. That page needs no session; the state, 256 random bits kept as a SHA-256 digest with the administrator's ID and the organization, valid ten minutes, is its credential. It serves a form with one button, "Continue to GitHub", that posts the manifest and the state to `https://github.com/organizations/<org>/settings/apps/new?state=<state>`. The page needs no script, and its Content-Security-Policy allows form posts to GitHub only.
+3. The manifest holds the App's name (the team's name, with the environment in staging, at most 34 characters), its home page (the team server's public address), the webhook address (`<PUBLIC_BASE_URL>/api/v1/github/webhook`, active), `redirect_url` (`<PUBLIC_BASE_URL>/github-app/created`), `setup_url` (`<PUBLIC_BASE_URL>/github-app/installed`), `public: false`, the read-only permissions and the events above. GitHub shows its own page, filled in; the administrator can change the name and presses Create.
+4. GitHub redirects the browser to `/github-app/created?code=...&state=...`. The team server consumes the state once (a second use, an expired or unknown state is refused), exchanges the code with `POST /app-manifests/{code}/conversions` (no credential; the code is single use and lasts an hour), and receives the App's ID, slug, owner, private key and webhook secret. It stores the ID, slug, name, owner, key and webhook secret (the client ID and client secret in the answer are not stored: nothing uses the App's user sign-in), writes an audit entry and shows a page with a link to GitHub's install page for the App.
+5. The administrator installs the App on the organization at `https://github.com/apps/<slug>/installations/new`, linked from Settings, Team, and chooses all repositories or selected ones. GitHub returns to `/github-app/installed`, which only says it is done. The team server finds installations through `GET /app/installations`, never from that redirect.
+6. The administrator adds watched repositories as described below.
 
-These names are hosting configuration for the operator, like the existing team server secrets. The only choice a person makes about this feature, the list of watched repositories, is a Settings control (see below), and JARVIS reads no new environment name.
+Until the webhook route exists (piece `webhook-intake`) deliveries to the webhook address are refused with 404, which GitHub records as failed deliveries; they are recovered by redelivery once the route exists.
+
+`DELETE /api/v1/github/app` (administrator) forgets the stored App's credentials on the team server. It does not delete the App on GitHub. It exists so an App whose credentials can no longer be read (a lost store key) can be created again.
+
+### Where the credentials are kept
+
+The team server cannot set its own hosting environment, and an API token that could would give the service control of its own hosting, so the credentials go in its database, encrypted, in the one document `github_app`.
+
+- **Encryption.** Each secret (the private key, the webhook secret) is sealed with AES-256-GCM from the `cryptography` package the server already uses: a random 96-bit nonce per value, the field name and App ID as associated data, so a value cannot be moved to another field or App. The stored form is `{kid, nonce, ciphertext}`.
+- **The key.** `GITHUB_APP_STORE_KEY`: 32 random bytes, base64url, held in the hosting environment like the other secrets and never in the database, a file or the repository. `kid` is the first eight hex digits of the key's SHA-256, so the server knows which key sealed a value. A database dump or backup alone cannot be read; it needs the environment's key too.
+- **Rotation.** Make a new key. Set `GITHUB_APP_STORE_KEY` to it and `GITHUB_APP_STORE_KEY_PREVIOUS` to the old one, and redeploy. At start the server opens a value sealed under the previous key and seals it again under the current one; `GET /api/v1/github/status` reports `store_key: current` once nothing is left under the old one. Then remove `GITHUB_APP_STORE_KEY_PREVIOUS`. Losing the key leaves the credentials unreadable (status `credentials_unreadable`); the recovery is `DELETE /api/v1/github/app` and creating the App again.
+- **Why this and not another way.** A secret manager or key-management service is not part of the hosting setup, and adding one for two values is more to operate than a key beside the others in the environment. Storing the values in plain text in the database would expose them to anyone with a backup. Keeping the App's own secrets in the environment by hand is the previous design, kept as an override.
+- **Operator override.** `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (the PEM; literal `\n` is accepted) and `GITHUB_APP_WEBHOOK_SECRET`, with `GITHUB_APP_WEBHOOK_SECRET_PREVIOUS` accepted during a rotation, are all optional. When all three are set they are used instead of the stored App and the manifest flow is refused. When some but not all are set, or a value is malformed (the ID is not a number, the key is not a readable RSA private key, a secret is under 32 characters, a store key is not 32 bytes of base64url), the server names the variables in `config_invalid` as it does for the OAuth values and never prints a value.
+- **Neither set.** With no stored App and no override the feature is off: `GET /api/v1/github/status` says `not_configured`, and the rest of the server is unaffected.
+
+The private key signs a nine-minute JWT used only to find installations and mint installation tokens; installation tokens last an hour, live in memory and are refreshed before expiry. No token or key is ever sent to a JARVIS, logged, or put in an error body.
+
+These names are hosting configuration for the operator, like the existing team server secrets. The choices a person makes about this feature, creating the App and the list of watched repositories, are Settings controls (see below), and JARVIS reads no new environment name.
 
 ### Installing the App on a repository
 
@@ -217,33 +237,31 @@ The team server row gains a `github` check (degraded, never worse, as the row is
 
 Each piece is one PR, each based on the one before. Each ships its tests and its documentation changes (`docs/team-server.md`, `CLAUDE.md`, `docs/whats-new.md` where user-facing).
 
-1. **`app-credentials`.** Optional App configuration and its validation; `github_app.py` (JWT, installation tokens, the request wrapper with ETags and rate-limit records); `github_rate`; `GET /api/v1/github/status`; runbook entries including rotation. No capability yet.
+1. **`app-credentials`** (built with this note, team server only). The manifest flow (`POST /api/v1/github/app/manifest`, the create, created and installed pages, `GET /api/v1/github/app/installations`, `DELETE /api/v1/github/app`); the code exchange; encrypted storage with the store key and its rotation; the optional environment override; validation naming variables; `github_app.py` (JWT, installation tokens, the request wrapper with ETags and in-memory rate-limit records and the budget thresholds); `GET /api/v1/github/status`; runbook entries including rotation. No capability yet.
 2. **`watched-repositories`.** `github_repos`, the add check against the App, list, remove, audit entries, `github_models.py`, `openapi.json`, and the generator extended to produce `jarvis/github_wire.py` and `frontend/src/githubContract.ts` (the existing generator and `--check` cover them).
 3. **`webhook-intake`.** The webhook route, signature and duplicate checks, reducers, collections, the change log, snapshot and changes routes, backfill on add, and the `github.v1` capability.
 4. **`reconciliation`.** Redelivery, sweeps, the mergeable queue, stuck-run refetch, the budget thresholds and `github_rate_limited`.
 5. **`jarvis-github-state`.** The JARVIS client, feed loop and in-memory state, `/api/github/*` routes, the Diagnostics checks and the attention item.
-6. **`settings-watched-repositories`.** The Team section list, both catalogs, UI contract ids, `github_repos` and `change_github_repo`, `CLAUDE.md` Settings entry.
+6. **`settings-watched-repositories`.** The Team section's Create GitHub App button, install link and list, both catalogs, UI contract ids, `github_repos` and `change_github_repo`, `CLAUDE.md` Settings entry.
 7. **`agent-reads-and-wait`.** The agent and brain reading tools, `ci_wait` with the timeouts for both agent runtimes, the untrusted wrapping, the `research` right's tool list, the skill section, the acceptance test.
-8. **`logs-and-artifacts`.** On-demand job logs with paging and the cache from decision `log-storage`; the artifact list and, if chosen in `artifact-bytes`, bounded download.
+8. **`logs-and-artifacts`.** On-demand job logs with paging and the failed-job cache from decision `log-storage`; the artifact list and, when an agent need is shown (decision `artifact-bytes`), download of artifacts up to 25 MiB.
 9. **`own-reads-through-intake`** (optional). Package evidence and `self_update.ci_lookup` read watched repositories from the intake.
 
 Pieces 1 to 4 are team server only and deploy without any JARVIS change. Pieces 5 to 7 give the acceptance behaviour.
 
 ## Prerequisites outside the code
 
-- Someone who owns the GitHub account or organisation creates the App (one per environment) with the permissions and events above, generates its private key and webhook secret, and installs it on the repositories to watch. The values go to the hosting environment only. Decision `app-owner` says which account.
-- Before piece 1 is merged, the two uncertain API facts are checked live against a test repository: whether rulesets' required checks are readable with Metadata alone, and the Codex tool timeout.
+- An organization owner, signed in on GitHub, presses Create on GitHub's filled-in page and installs the App, once per environment. Nobody handles a key or secret.
+- The operator sets `GITHUB_APP_STORE_KEY` in each environment's hosting variables before the first creation.
+- Before piece `watched-repositories` is merged, two API facts are checked live against a test repository: whether rulesets' required checks are readable with Metadata alone, and the Codex tool timeout (needed by `agent-reads-and-wait`).
 
-## Open decisions
+## Decisions
 
-**`app-owner`.** The GitHub account that owns the App. Organisation-owned: survives a person leaving, and org owners control installation. Personal: simpler to create now, and ownership has to be transferred later. Recommendation: the organisation.
+All six were put to the owner and approved as recommended.
 
-**`required-checks-permission`.** A pull request's required-check results need the repository's required contexts. Classic branch protection exposes them only to an App with Administration: read, which is a wider read than anything else in this design (it exposes protection and some settings). Without it, rulesets are readable with the base permissions, and for classic protection the design can report `mergeable_state` (`clean`, `blocked`, `behind`, and so on) and every check's result but cannot say which checks are required. Options: grant Administration read and report exactly which required checks passed or failed; or omit it and report all check results plus `mergeable_state`. Recommendation: omit it first; add it later only if `blocked` proves too coarse for agents.
-
-**`who-can-read`.** Whether every team member's JARVIS receives the CI state of every watched repository, including private ones, or only an administrator's. Every member: each member's agents can use it, which is the purpose; commit messages and run names of private repositories reach every member's machine. Administrators only: narrower, but the other members' agents get nothing. Recommendation: every member, since the team is already trusted with the same material and the administrator already chooses what is watched.
-
-**`log-storage`.** Whether the team server stores job logs it fetches. Pass-through: nothing stored; each read of the same log spends App budget. Cache: failed jobs' logs kept for seven days, at most 10 MiB each, so repeated reads cost no budget; logs may contain text a workflow printed and GitHub did not mask. Recommendation: cache failed-job logs only, seven days.
-
-**`artifact-bytes`.** Whether this issue includes downloading artifacts or only listing them. Listing (name, size, expiry): cheap, and covers most agent questions. Download: artifacts can be very large and are a different transfer path. Recommendation: list in this issue; download only for artifacts up to 25 MiB, and only if an agent need is shown.
-
-**`completion-notification`.** Whether, besides the wait, to build a notification: an agent registers a watch and is sent a queued message when it settles. It helps an agent that ends its turn on purpose. It adds a record, a registration tool and a message kind. Recommendation: do not build it now; add it when an agent is shown to need it.
+- **`app-owner`: the organization.** The App survives a person leaving and organization owners control installation. The manifest is posted to the organization's settings page.
+- **`required-checks-permission`: omit Administration read for now.** The App has no Administration permission. Agents get every check's result and `mergeable_state`. The permission is added later only if `blocked` proves too coarse for agents.
+- **`who-can-read`: every member's JARVIS.** The CI state of every watched repository reaches every member's JARVIS and their agents.
+- **`log-storage`: cache failed-job logs only.** Seven days, at most 10 MiB each; other logs are passed through and not stored.
+- **`artifact-bytes`: list, and download only when an agent need is shown.** Listing is in this issue. Download of artifacts up to 25 MiB is built only when an agent need is shown.
+- **`completion-notification`: not now.** No watch registration and no completion message; the wait is the one route.
