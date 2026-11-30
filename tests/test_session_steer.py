@@ -103,10 +103,11 @@ def test_an_empty_prompt_is_refused_before_it_reaches_the_socket(fake_session):
     "//./pipe/LOCAL/cc-msg-0123456789abcdef0123456789abcdef",
     "\\\\.\\PIPE\\LOCAL\\cc-msg-0123456789abcdef0123456789abcdef",
 ])
-def test_a_windows_inbox_pipe_is_refused_without_being_probed_or_opened(pipe, monkeypatch):
+def test_a_windows_inbox_pipe_goes_to_the_pipe_client_never_probed(pipe, monkeypatch):
     """Claude Code's inbox on Windows is a named pipe. Checking it opens it
-    (WinError 231 when all its instances are busy), and JARVIS cannot send
-    to one, so it is refused by its spelling: no existence check, no socket."""
+    (WinError 231 when all its instances are busy), so it is known by its
+    spelling: no existence check, no Unix socket; the lines go to the pipe
+    client, the same lines a socket gets."""
     def no_probe(self, *args, **kwargs):
         raise AssertionError(f"probed {self}")
 
@@ -114,9 +115,58 @@ def test_a_windows_inbox_pipe_is_refused_without_being_probed_or_opened(pipe, mo
         raise AssertionError("a socket was created")
     monkeypatch.setattr(session_steer.Path, "exists", no_probe)
     monkeypatch.setattr(session_steer.socket, "socket", no_socket)
+    monkeypatch.setattr(session_steer.os, "name", "nt")
+    posted = []
+    monkeypatch.setattr(session_steer, "_post_to_pipe",
+                        lambda path, payload, timeout: posted.append((path, payload)) or "sent")
 
-    outcome = session_steer.post_to_session(pipe, "carry on")
-    assert session_steer.outcome_code(outcome) == "failed"
+    assert session_steer.post_to_session(pipe, "carry on") == "sent"
+    (path, payload), = posted
+    assert path == pipe
+    line = json.loads(payload.decode().strip().split("\n")[-1])
+    assert line["message"]["content"] == "carry on"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows named pipes")
+def test_a_real_named_pipe_receives_the_lines():
+    """Against a real pipe served by this process, as Claude Code serves
+    its inbox."""
+    import _winapi
+    import threading
+    name = rf"\\.\pipe\LOCAL\jarvis-test-{os.getpid()}"
+    handle = _winapi.CreateNamedPipe(
+        name, _winapi.PIPE_ACCESS_INBOUND,
+        0,   # PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, all zero
+        1, 65536, 65536, 0, _winapi.NULL)
+    got = []
+
+    def serve():
+        _winapi.ConnectNamedPipe(handle, _winapi.NULL)
+        data = b""
+        while True:
+            try:
+                chunk, _ = _winapi.ReadFile(handle, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            data += chunk
+        got.append(data)
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    try:
+        assert session_steer.post_to_session(name, "carry on") == "sent"
+        t.join(5)
+    finally:
+        _winapi.CloseHandle(handle)
+    line = json.loads(got[0].decode().strip().split("\n")[-1])
+    assert line == {"type": "user", "message": {"role": "user", "content": "carry on"}}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows named pipes")
+def test_a_pipe_nobody_serves_is_not_live():
+    assert session_steer.post_to_session(
+        rf"\\.\pipe\LOCAL\jarvis-nobody-{os.getpid()}", "hi", timeout=0.2) == "not_live"
 
 
 def test_an_auth_token_is_sent_first_when_the_environment_has_one(fake_session, monkeypatch):

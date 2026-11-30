@@ -185,7 +185,8 @@ def test_a_busy_windows_inbox_pipe_never_drops_a_working_session_as_finished(
     whether it existed opened it; when all its instances were busy that
     raised WinError 231, the whole Claude roster went unread for the poll,
     and a session working for over a minute was announced as finished. The
-    session stays working and is not steerable, and nothing is announced."""
+    session stays working, steerable on Windows by the pipe's spelling alone
+    (nothing opens it), and nothing is announced."""
     real = pathlib.Path.exists
 
     def busy_pipe(self, *args, **kwargs):             # as os.stat on a busy pipe fails
@@ -204,7 +205,7 @@ def test_a_busy_windows_inbox_pipe_never_drops_a_working_session_as_finished(
     snap = w.poll_once(now=1000.0 + 45)
 
     (s,) = snap.sessions
-    assert (s.state, s.steerable) == (sw.WORKING, False)
+    assert (s.state, s.steerable) == (sw.WORKING, os.name == "nt")
     assert events == []
 
 

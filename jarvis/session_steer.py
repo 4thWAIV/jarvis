@@ -68,9 +68,17 @@ INTERRUPT_PRIORITY = "now"
 # one exists opens it: os.stat connects as a client and takes one of the
 # pipe's instances, and fails with WinError 231 ("All pipe instances are
 # busy") when they are all taken (measured: a busy pipe made the whole Claude
-# roster unreadable for that poll). JARVIS cannot deliver to a pipe yet, so a
-# pipe is recognised by its spelling alone and never probed.
-PIPE_UNAVAILABLE = "Claude Code's inbox here is a Windows named pipe, which JARVIS cannot send to"
+# roster unreadable for that poll). So a pipe is recognised by its spelling
+# alone and never probed while the roster is read: whether the session is
+# alive is the roster's process check. Only a send opens it
+# (`_post_to_pipe`), waiting its turn for a free instance with
+# WaitNamedPipeW rather than failing at once on a busy one.
+PIPE_BUSY = "Claude Code's inbox pipe stayed busy"
+
+# Win32 error codes the pipe client meets.
+_ERROR_FILE_NOT_FOUND = 2
+_ERROR_SEM_TIMEOUT = 121
+_ERROR_PIPE_BUSY = 231
 
 
 def is_windows_pipe(path: str | None) -> bool:
@@ -83,10 +91,46 @@ def is_windows_pipe(path: str | None) -> bool:
 
 def inbox_available(socket_path: str | None) -> bool:
     """Whether there is an inbox to deliver to at `socket_path`: a Unix socket
-    file that exists. A Windows named pipe is never one (see above)."""
-    if not socket_path or is_windows_pipe(socket_path):
+    file that exists, or a Windows named pipe, taken by its spelling alone
+    (see above; never opened here)."""
+    if not socket_path:
         return False
+    if is_windows_pipe(socket_path):
+        return os.name == "nt"
     return Path(socket_path).exists()
+
+
+def _post_to_pipe(pipe_path: str, payload: bytes, timeout: float) -> str:
+    """Write `payload` to a Windows named pipe as one client: `sent`,
+    `not_live` (no such pipe: the session has gone) or `failed` with why.
+    A busy pipe is waited for up to `timeout` (WaitNamedPipeW), never
+    retried in a loop."""
+    import ctypes
+    path = pipe_path.replace("/", "\\")
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    wait = kernel32.WaitNamedPipeW
+    wait.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+    wait.restype = ctypes.c_int
+    deadline_ms = max(1, int(timeout * 1000))
+    for _ in range(2):   # a free instance can be taken between wait and open
+        if not wait(path, deadline_ms):
+            err = ctypes.get_last_error()
+            if err == _ERROR_FILE_NOT_FOUND:
+                return NOT_LIVE
+            if err == _ERROR_SEM_TIMEOUT:
+                return failed(PIPE_BUSY)
+            return failed(f"the inbox pipe could not be reached: WinError {err}")
+        try:
+            with open(path, "wb", buffering=0) as pipe:
+                pipe.write(payload)
+            return SENT
+        except FileNotFoundError:
+            return NOT_LIVE
+        except OSError as e:
+            if getattr(e, "winerror", None) == _ERROR_PIPE_BUSY:
+                continue
+            return failed(f"the inbox pipe did not take the message: {e}")
+    return failed(PIPE_BUSY)
 
 
 def post_to_session(socket_path: str | None, prompt: str,
@@ -95,12 +139,10 @@ def post_to_session(socket_path: str | None, prompt: str,
 
     A missing socket file and a stale one left by a dead process are both
     `not_live`: from the user's point of view there is nothing to talk to.
-    A Windows named pipe is `failed` with the reason, before it is probed.
+    A Windows named pipe gets the same lines through `_post_to_pipe`.
     """
     if not prompt or not prompt.strip():
         return REFUSED
-    if is_windows_pipe(socket_path):
-        return failed(PIPE_UNAVAILABLE)
     if not inbox_available(socket_path):
         return NOT_LIVE
 
@@ -124,6 +166,9 @@ def post_to_session(socket_path: str | None, prompt: str,
         line["priority"] = INTERRUPT_PRIORITY
     lines.append(json.dumps(line))
     payload = ("\n".join(lines) + "\n").encode()
+
+    if is_windows_pipe(socket_path):
+        return _post_to_pipe(socket_path, payload, timeout)
 
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(timeout)
