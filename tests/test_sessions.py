@@ -13,7 +13,7 @@ import pytest
 
 from jarvis import (brain, brains_config, claude_provider, codex_provider, engine_choice,
                     evidence_types, jarvis_mcp, model_tiers, role_files, role_lookups,
-                    role_mcp, role_prompts, roles, sessions, text_parts)
+                    role_mcp, role_prompts, roles, run_report, sessions, text_parts)
 
 FAKE_CODEX = Path(__file__).parent / "fixtures" / "fake_codex.py"
 
@@ -1635,3 +1635,84 @@ def test_summarization_keeps_one_session_across_its_calls_while_kept(monkeypatch
     kept.close()
     assert made[0].closed == 1
 
+
+
+class _Replies:
+    """A brain whose one session answers each turn with the next reply."""
+
+    def __init__(self, replies):
+        self.replies, self.sent, self.opened = list(replies), [], 0
+        brain_ = self
+
+        class Session:
+            def __init__(self, config, on_event, on_exit):
+                self.on_event = on_event
+
+            async def open(self, instructions):
+                brain_.opened += 1
+
+            async def send(self, text, answer_format=None):
+                from jarvis import brain_provider
+                brain_.sent.append(text)
+                self.on_event(self, brain_provider.TurnEnded(0, 0, reply=brain_.replies.pop(0)))
+
+            async def close(self, timeout=5):
+                pass
+        self.Session = Session
+
+    def session(self, config, on_event, on_exit):
+        return self.Session(config, on_event, on_exit)
+
+
+FORM = {"type": "object", "properties": {"message": {"type": "string"}}}
+
+
+def _long_lived(monkeypatch, tmp_path, replies):
+    from jarvis import brain_provider
+    fake = _Replies(replies)
+    monkeypatch.setattr(brain_provider, "provider", lambda name=None: fake)
+    pick = model_tiers.Pick("claude", "opus", 2, "fixed", ["opus"])
+    chat = sessions.BrainChatSession("tims_reader", "R", tmp_path, pick=pick)
+    return fake, chat
+
+
+@pytest.mark.asyncio
+async def test_a_reply_not_in_its_form_is_corrected_in_the_same_session(monkeypatch, tmp_path):
+    fake, chat = _long_lived(monkeypatch, tmp_path, ["I wrote the files.", '{"message": "done"}'])
+    await chat.open()
+    reply = await chat.ask("write it", 5, answer_format=FORM)
+    assert reply.answer == {"message": "done"}
+    assert fake.opened == 1, "no new session"
+    assert len(fake.sent) == 2 and sessions.FORM_CORRECTION in fake.sent[1]
+    kept = [json.loads(l) for l in (tmp_path / run_report.REJECTED).read_text().splitlines()]
+    assert [(k["role"], k["text"]) for k in kept] == [("tims_reader", "I wrote the files.")]
+
+
+@pytest.mark.asyncio
+async def test_corrections_run_out_and_the_failure_names_the_rejected_file(monkeypatch, tmp_path):
+    fake, chat = _long_lived(monkeypatch, tmp_path, ["one", "two", "three"])
+    await chat.open()
+    with pytest.raises(sessions.NotInForm, match=run_report.REJECTED):
+        await chat.ask("write it", 5, answer_format=FORM)
+    assert len(fake.sent) == 1 + sessions.FORM_CORRECTIONS and fake.opened == 1
+    kept = [json.loads(l)["text"] for l in (tmp_path / run_report.REJECTED).read_text().splitlines()]
+    assert kept == ["one", "two", "three"]
+
+
+def test_the_rejected_replies_file_is_run_bookkeeping():
+    assert run_report.REJECTED in run_report.BOOKKEEPING
+
+
+@pytest.mark.asyncio
+async def test_a_long_lived_claude_turn_is_told_its_reply_is_one_json_object(monkeypatch, tmp_path):
+    """Package 1e99ffdfe127: Tim's reader (fable, effort high) answered a turn
+    given only "(Answer in the schema given with this call.)" with a prose
+    summary, no JSON, in two runs. Its message now says what the reply must
+    be, and where the form is."""
+    fake, chat = _long_lived(monkeypatch, tmp_path, ['{"message": "ok"}'])
+    await chat.open()
+    await chat.ask("Sign off.", 5, answer_format=FORM)
+    sent = fake.sent[0]
+    assert sessions.FORM_RULE in sent and "no code fence" in sent
+    assert sent.rstrip().endswith(json.dumps(FORM))
+    assert sent.index("Sign off.") < sent.index(sessions.FORM_RULE)

@@ -298,7 +298,7 @@ def test_the_reused_gather_step_asks_for_lost_vectors(tmp_path, monkeypatch):
 # ── the role file tools: the package's files, never the run's bookkeeping ─
 
 BOOKKEEPING = ("timing.json", "quality.json", "swarm.json", "run.job", "job.log",
-               "research-log.jsonl", "research-used.json")
+               "research-log.jsonl", "research-used.json", "rejected-replies.jsonl")
 WORKING = ("research.md", "prep.md", "outline.yaml", "script.yaml", "research-searches.md",
            "deck")
 

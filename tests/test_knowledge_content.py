@@ -485,5 +485,6 @@ def test_the_bookkeeping_names_are_the_run_s_own():
     from jarvis import package_jobs, package_swarm, research_log, run_report
     assert run_report.BOOKKEEPING == {run_report.TIMING, run_report.QUALITY, package_swarm.STATE,
                                       package_jobs.RECORD_NAME, package_jobs.LOG,
-                                      research_log.NAME, research_log.USED}
+                                      research_log.NAME, research_log.USED,
+                                      run_report.REJECTED}
     assert not run_report.BOOKKEEPING & set(package_swarm.WORKING)
