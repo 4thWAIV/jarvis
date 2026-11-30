@@ -20,6 +20,7 @@ workflow.yaml research log_searches).
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -28,23 +29,53 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from jarvis import (jarvis_mcp, research_log, role_files, role_lookups, role_search,  # noqa: E402
-                    roles)
+                    roles, schema_check)
 
 ROLE = ""
 LOG: Path | None = None
 FILES = role_files.Files([])
+# The file the session writes each turn's form to, for a long-lived Claude
+# role that answers through ANSWER_TOOL (None: this server has no answer
+# tool, as for a Codex role).
+ANSWER_FORM: Path | None = None
+
+ANSWER_SPEC = {
+    "name": roles.ANSWER_TOOL,
+    "description": ("Give your answer to this turn. Call it once, with the answer itself as "
+                    "the input, in the form the message gave. It is checked against that "
+                    "form; if it is refused, call it again with the problems put right. "
+                    "After it is accepted, end your turn without more words."),
+    "inputSchema": {"type": "object", "additionalProperties": True},
+}
+
+
+def answered(arguments: dict) -> tuple[bool, str]:
+    """The answer tool's call checked against this turn's form (the file the
+    session wrote before it sent the turn): accepted, or the problems."""
+    try:
+        form = json.loads(ANSWER_FORM.read_text(encoding="utf-8")) if ANSWER_FORM else {}
+    except (OSError, ValueError):
+        form = {}
+    found = schema_check.problems(arguments, form) if isinstance(form, dict) else []
+    if found:
+        return False, ("Not accepted: it does not match the form given. "
+                       + "; ".join(found[:20]) + ". Call this tool again with these put right.")
+    return True, "Recorded. End your turn now; write nothing more."
 
 
 def tool_specs(role: str) -> list[dict]:
     """The brain's own specs of exactly this role's tools."""
     wanted = set(roles.role(role).tools)
-    return ([s for s in jarvis_mcp.TOOL_SPECS if s["name"] in wanted]
+    return ([ANSWER_SPEC] if ANSWER_FORM is not None else []) + ([s for s in jarvis_mcp.TOOL_SPECS if s["name"] in wanted]
             + [l.spec for name, l in role_lookups.LOOKUPS.items() if name in wanted]
             + [s for s in role_files.SPECS if s["name"] in wanted]
             + [s for s in role_search.SPECS if s["name"] in wanted])
 
 
 def _answer(tool: str, arguments: dict) -> tuple[bool, str, dict | None]:
+    if tool == roles.ANSWER_TOOL and ANSWER_FORM is not None:
+        ok, text = answered(arguments)
+        return ok, text, None
     if not roles.allows(ROLE, tool):
         return False, f"The {ROLE} role has no tool called {tool!r}.", None
     if tool in role_lookups.LOOKUPS:
@@ -101,18 +132,21 @@ def replay(role: str, tool: str, arguments: dict) -> tuple[bool, str]:
 
 
 def entry(role: str, log: Path | None = None, folders: tuple[Path, ...] = (),
-          shown: tuple[str, ...] | None = None) -> dict:
+          shown: tuple[str, ...] | None = None, answer_form: Path | None = None) -> dict:
     """This server for one role, as an MCP configuration names it: the
     brain's own server's way in (its URL and token file), this role, the
     run's search log it appends to (`log`), the folders its file tools
     read (`folders`, the run folder first) and the names it sees in the run
-    folder (`shown`; None, everything there). The server's address is the
+    folder (`shown`; None, everything there), and the file a turn's form is
+    written to when the role answers through its answer tool
+    (`answer_form`). The server's address is the
     one it recorded, else this process's own (the server itself)."""
     from jarvis import data_paths
     url = server_url()
     return {"command": sys.executable,
             "args": ["-P", "-m", "jarvis.role_mcp", "--role", role,
                      *(["--log", str(log)] if log is not None else []),
+                     *(["--answer-form", str(answer_form)] if answer_form is not None else []),
                      *[arg for folder in folders for arg in ("--read", str(folder))],
                      *([arg for name in shown for arg in ("--show", name)] or ["--show-none"]
                        if shown is not None else [])],
@@ -122,15 +156,16 @@ def entry(role: str, log: Path | None = None, folders: tuple[Path, ...] = (),
 
 
 def main(argv: list[str] | None = None) -> None:
-    global ROLE, LOG
+    global ROLE, LOG, ANSWER_FORM
     parser = argparse.ArgumentParser(prog="python -m jarvis.role_mcp")
     parser.add_argument("--role", required=True, choices=sorted(roles.ROLES))
     parser.add_argument("--log", type=Path)
     parser.add_argument("--read", type=Path, action="append", default=[])
     parser.add_argument("--show", action="append", default=None)
     parser.add_argument("--show-none", action="store_true")
+    parser.add_argument("--answer-form", type=Path)
     args = parser.parse_args(argv)
-    ROLE, LOG = args.role, args.log
+    ROLE, LOG, ANSWER_FORM = args.role, args.log, args.answer_form
     shown = () if args.show_none else (tuple(args.show) if args.show is not None else None)
     files = role_files.Files(args.read, shown)
     FILES.folders, FILES.shown = files.folders, files.shown

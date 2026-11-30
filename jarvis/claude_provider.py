@@ -383,6 +383,11 @@ def context_tokens(usage: dict) -> int:
     return usage.get("input_tokens", 0) + usage.get("cache_read_input_tokens", 0)
 
 
+# The turns a one-shot Claude role may take to give its structured answer.
+ONE_SHOT_MAX_TURNS = 8
+MAX_TURNS_ERROR = "error_max_turns"
+
+
 def role_command(claude: str, c: "BrainConfig", instructions: str) -> list[str]:
     """One role's `claude -p` (sessions.yaml launch_v1, participants.md
     section 0.3): JARVIS's own settings, never the user's (`--restricted`
@@ -411,9 +416,11 @@ def role_command(claude: str, c: "BrainConfig", instructions: str) -> list[str]:
     if release.writes:
         cmd += ["--permission-mode", "acceptEdits"]
     allowed: list[str] = []
-    if launch.mcp_config is not None and release.tools:
+    if launch.mcp_config is not None and (release.tools or launch.answer_form is not None):
         cmd += ["--mcp-config", str(launch.mcp_config)]
         allowed = [roles.tool_name(tool) for tool in release.tools]
+        if launch.answer_form is not None:
+            allowed.append(roles.tool_name(roles.ANSWER_TOOL))
     if allowed:
         cmd += ["--allowedTools", *allowed]
     if c.model:
@@ -425,9 +432,14 @@ def role_command(claude: str, c: "BrainConfig", instructions: str) -> list[str]:
         if launch.answer_format is not None:
             cmd += ["--json-schema", json.dumps(launch.answer_format)]
         if release == roles.LOCKDOWN:
-            # Its answer is the schema's, itself one turn: two in all
-            # (participants.md section 0.1, measured).
-            cmd += ["--max-turns", "2"]
+            # Its answer is the schema's tool call, then the result: two
+            # turns when it matches. A call the schema refuses, or a reply
+            # in prose, is sent back by the CLI for another go, a turn each
+            # (measured on 2.1.333: three turns for one refused call, four
+            # for two), so a cap of two failed a page that needed its retry
+            # (package-a64901a9b0a6's mark step). A call that still ends on
+            # the cap is asked again (sessions.BrainChatSession.ask).
+            cmd += ["--max-turns", str(ONE_SHOT_MAX_TURNS)]
     elif c.resume:
         cmd += ["--resume", c.resume]
     elif launch.session_id:
@@ -454,6 +466,10 @@ class ClaudeSession:
         self.heard_at = time.monotonic()
         # Text blocks of the turn in flight: an API error arrives as one.
         self._assistant_text: list[str] = []
+        # A long-lived role's answer tool calls this turn (tool use id ->
+        # its input) and the input of the one the server accepted.
+        self._answer_calls: dict[str, dict] = {}
+        self._answered: Optional[dict] = None
 
     # ── what it runs ─────────────────────────────────────────────────────
     def command(self, instructions: str) -> list[str]:
@@ -510,15 +526,31 @@ class ClaudeSession:
         self._stderr_task = asyncio.create_task(self._drain_stderr(self.proc))
 
     async def send(self, text: str, answer_format: Optional[dict] = None) -> None:
-        # Claude takes a role's answer format once, for the process
-        # (role_command's --json-schema), never per turn.
+        # Claude takes a one-shot's answer format once, for the process
+        # (role_command's --json-schema). A long-lived role's turn gives
+        # its form to its answer tool's server in a file, which checks the
+        # call against it (role_mcp.py).
         proc = self.proc
         if proc is None or proc.stdin is None:
             raise BrokenPipeError("the claude process is not running")
         self._assistant_text = []
+        self._answer_calls, self._answered = {}, None
+        role = self.config.role
+        if role is not None and role.answer_form is not None:
+            self._write_form(role.answer_form, answer_format)
         line = json.dumps({"type": "user", "message": {"role": "user", "content": text}})
         proc.stdin.write((line + "\n").encode())
         await proc.stdin.drain()
+
+    @staticmethod
+    def _write_form(path: Path, form: Optional[dict]) -> None:
+        """This turn's form for the answer tool's server (`{}` when the turn
+        has none: any object is then taken), in one rename so the server
+        never reads half of it."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(form or {}), encoding="utf-8")
+        tmp.replace(path)
 
     def kill(self) -> None:
         if self.proc is None:
@@ -630,8 +662,20 @@ class ClaudeSession:
                     continue
                 if block.get("type") == "tool_use":
                     self._emit(ToolStarted(str(block.get("name"))))
+                    if block.get("name") == roles.tool_name(roles.ANSWER_TOOL) \
+                            and isinstance(block.get("input"), dict):
+                        self._answer_calls[str(block.get("id"))] = block["input"]
                 elif block.get("type") == "text" and block.get("text"):
                     self._assistant_text.append(str(block["text"]))
+        elif kind == "user":
+            # The server's word on an answer call: only one it accepted
+            # (matching the turn's form) is the turn's answer.
+            content = (ev.get("message") or {}).get("content")
+            for block in content if isinstance(content, list) else []:
+                if (isinstance(block, dict) and block.get("type") == "tool_result"
+                        and str(block.get("tool_use_id")) in self._answer_calls
+                        and not block.get("is_error")):
+                    self._answered = self._answer_calls[str(block["tool_use_id"])]
         elif kind == "rate_limit_event":
             info = dict(ev.get("rate_limit_info") or {})
             status = str(info.get("status") or "")
@@ -669,6 +713,10 @@ class ClaudeSession:
                          else " ".join(self._assistant_text) or f"claude reported {ev.get('subtype')}")
                 log.error(f"brain: turn failed: {error[:300]}")
             reply = ev.get("result") if isinstance(ev.get("result"), str) else None
+            if self._answered is not None:
+                # The tool's accepted call is the answer, whatever else the
+                # turn said, and even a turn that then ran out of turns.
+                error, reply = None, json.dumps(self._answered, ensure_ascii=False)
             self._emit(TurnEnded(context_tokens=context_tokens(usage),
                                  output_tokens=usage.get("output_tokens", 0), error=error,
                                  reply=None if error else reply))
