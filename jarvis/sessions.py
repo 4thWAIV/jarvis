@@ -67,6 +67,14 @@ class SessionFailed(RuntimeError):
     """A session could not give an answer: the step goes to Error with it."""
 
 
+# A reply not in its form is put right in the same session, at most this
+# many times, before the step fails (the owner's rule: correct in place).
+FORM_CORRECTIONS = 2
+FORM_CORRECTION = ("Your last reply did not hold the answer in the form asked for. Do not "
+                   "redo any work and write nothing again: reply now with only the answer, "
+                   "one JSON object in the form given, and nothing else.")
+
+
 class NotInForm(SessionFailed):
     """A session answered, but not in the form its call gave."""
 
@@ -142,6 +150,21 @@ def _tag(tag: str, text: str, **attrs) -> str:
 
 # The approved prompts' own words for an answer in a fixed form.
 SCHEMA_GIVEN = "(Answer in the schema given with this call.)"
+
+# A long-lived Claude turn has no schema "with the call": its form is in the
+# message, so the message says what the reply must be. Found on package-
+# 1e99ffdfe127 (2026-11-30): with only SCHEMA_GIVEN, Tim's reader (fable,
+# effort high) thought for 20,000 tokens and then replied with a prose
+# summary, no JSON, twice in a row.
+FORM_RULE = ("Your reply must be exactly one JSON object that matches this JSON Schema, with "
+             "every key it requires, and nothing else: no words before or after it, no code "
+             "fence. Everything you want to say goes in its fields (what you say in the "
+             "conversation goes in `message`); a summary written outside the object is lost.")
+
+
+def with_form(text: str, form: dict) -> str:
+    """`text` with the form of this turn's answer given in the message."""
+    return f"{text}\n\n{SCHEMA_GIVEN}\n{FORM_RULE}\n{json.dumps(form)}"
 
 
 @dataclass
@@ -407,7 +430,7 @@ class BrainChatSession:
         if answer_format is not None and self.pick.engine == "claude":
             # Claude takes a form per process, not per turn: this turn's is
             # given in the message, and checked here (participants.md 5).
-            text = f"{text}\n\n{SCHEMA_GIVEN}\n{json.dumps(answer_format)}"
+            text = with_form(text, answer_format)
         started = time.monotonic()
         while True:
             began = time.monotonic()
@@ -440,8 +463,54 @@ class BrainChatSession:
         if form is not None and not isinstance(answer, dict):
             if not strict:
                 return Reply(text=said, answer=None)
-            raise NotInForm(f"the {self.role.name} session's answer was not in its form")
+            said, answer = await self._corrected(said, form, timeout, answer_format)
         return Reply(text=said, answer=answer)
+
+    async def _corrected(self, said: str, form: dict, timeout: float,
+                         answer_format: Optional[dict]) -> tuple[str, dict]:
+        """A reply not in its form, put right in the same open session
+        (Tim's rule: a failure that can be corrected in place is corrected,
+        never restarted): every rejected reply is kept in the run's folder
+        (run_report.REJECTED, bookkeeping), and the session is asked, up to
+        FORM_CORRECTIONS times, for only the answer in its form, without
+        redoing its work. A one-shot session holds nothing to correct, so
+        it fails at once; so does one that still misses, naming the file."""
+        rejected = run_report.REJECTED
+        for attempt in range(FORM_CORRECTIONS + 1):
+            self._keep_rejected(said, attempt)
+            if self.one_shot or attempt == FORM_CORRECTIONS:
+                raise NotInForm(
+                    f"the {self.role.name} session's answer was not in its form"
+                    + (f", and still was not after {attempt} correction(s) in the same session"
+                       if attempt else "")
+                    + f"; each rejected reply is in {rejected} in the run's folder")
+            self._on_log(f"{self.role.name}: reply not in its form; asking the same session "
+                         f"to answer in it (correction {attempt + 1} of {FORM_CORRECTIONS})")
+            began = time.monotonic()
+            note = FORM_CORRECTION
+            if answer_format is not None and self.pick.engine == "claude":
+                note = with_form(note, answer_format)
+            try:
+                said = await self._turn(note, timeout, answer_format)
+            except SessionFailed as e:
+                self._record(began, _outcome(e))
+                raise
+            self._record(began, run_report.ANSWERED)
+            answer = json_answer(said)
+            if isinstance(answer, dict):
+                return said, answer
+        raise AssertionError("unreachable")
+
+    def _keep_rejected(self, said: str, attempt: int) -> None:
+        """One line a rejected reply in the run's folder: who, which try,
+        when and the reply word for word. Never raises (a diagnosis aid)."""
+        try:
+            line = json.dumps({"role": self.role.name, "correction": attempt,
+                               "at": time.time(), "text": said}, ensure_ascii=False)
+            with (self.folder / run_report.REJECTED).open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError as e:
+            self._on_log(f"{self.role.name}: could not keep a rejected reply: {e}")
 
     def _record(self, began: float, outcome: str) -> None:
         """This call in the run's report (run_report.call): its role, brain,

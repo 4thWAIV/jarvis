@@ -238,6 +238,24 @@ def _research_and_swarm(doc):
 
 # ── research ──────────────────────────────────────────────────────────────
 
+def test_an_author_that_left_a_file_unwritten_is_asked_in_the_same_session(marked, plan):
+    plan.prep = None
+    folder = Path(marked["folder"])
+    first = plan.answer
+
+    def answer(name, text, form):
+        if "found no prep.md" in text:
+            (folder / ps.PREP_MD).write_text("Does Tim care: yes.")
+            plan.sent.setdefault(name, []).append(text)
+            return {"message": "author writes prep"}
+        return first(name, text, form)
+    plan.answer = answer
+    ps.research(pj.get(marked["id"]))
+    assert (folder / ps.PREP_MD).read_text() == "Does Tim care: yes."
+    assert [o for o in plan.opened if o[0] == "author"] == [("author", None)], "one session"
+    assert any("found no prep.md" in t for t in plan.sent["author"])
+
+
 def test_research_is_the_program_s_searches_then_the_author_s_one_turn(marked, plan):
     ps.research(pj.get(marked["id"]))
     folder = Path(marked["folder"])
@@ -676,3 +694,57 @@ def test_a_revision_s_author_form_names_every_property_as_required():
         asyncio.run(ps.author_writes(Swarm(), Work(), "revise", "", named=[]))
     form = seen["form"]
     assert set(form["required"]) == set(form["properties"]) == {"a", "changed"}
+
+
+@pytest.mark.asyncio
+async def test_tims_reader_answers_in_its_form_on_its_real_prompt_and_form(monkeypatch, tmp_path):
+    """Package 1e99ffdfe127, runs 3 to 5: Tim's reader answered its sign-off turn
+    with a prose reading of the outline, no JSON (fable at high effort, then
+    opus), while the other owners answered in form. Transcripts of the
+    sessions show the first message was whole (its share, the outline, the
+    concern) and its approved prompt asks for a reading "as the user"; the
+    only thing that said the reply is an object was a line pointing at a
+    schema "given with this call", of which a long-lived Claude turn has
+    none. Here the real prompt and the real form go through the swarm turn: a
+    brain that, as the real one did, writes prose until the message says what
+    the reply must be, and once corrected in the same session, answers."""
+    from jarvis import brain_provider
+    form = sessions.owner_form(["cares"], sessions.located(sessions.EDIT))
+    system = ps.system_of("tims_reader")
+    assert "End your turn with your sign-off" in system and "JSON" not in system
+    seen = []
+
+    class Brain:
+        def session(self, config, on_event, on_exit):
+            class S:
+                async def open(self, instructions):
+                    seen.append(("system", instructions))
+
+                async def send(self, text, answer_format=None):
+                    seen.append(("turn", text))
+                    in_form = sessions.FORM_CORRECTION in text
+                    reply = json.dumps({"message": "read as the user", "edits": [],
+                                        "ask_sender": [], "signoff": [
+                                            {"concern": "cares", "state": "resolved",
+                                             "reason": "yes", "left": []}]}) \
+                        if in_form else "I read the outline in order as the user."
+                    on_event(self, brain_provider.TurnEnded(0, 0, reply=reply))
+
+                async def close(self, timeout=5):
+                    pass
+            return S()
+    monkeypatch.setattr(brain_provider, "provider", lambda name=None: Brain())
+    pick = model_tiers.Pick("claude", "opus", 1, "test", ["opus"])
+    chat = sessions.BrainChatSession("tims_reader", system, tmp_path, pick=pick)
+    swarm = sessions.BrainSwarmSession(
+        {"tims_reader": chat},
+        [sessions.Concern("cares", "Does the user care about each part?", "tims_reader")],
+        first={"tims_reader": "What the current user knows:\n<knows/>"})
+    await chat.open()
+    answer = await swarm.answer("tims_reader", 5, "Sign off, by id:\n<concern id=\"cares\"/>", form)
+    assert answer["signoff"][0]["concern"] == "cares"
+    turns = [t for k, t in seen if k == "turn"]
+    assert len(turns) == 2, "corrected in the same session"
+    assert sessions.FORM_RULE in turns[0] and turns[0].rstrip().endswith(json.dumps(form))
+    kept = (tmp_path / "rejected-replies.jsonl").read_text()
+    assert "I read the outline in order as the user." in kept

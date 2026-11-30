@@ -158,6 +158,14 @@ NAMES = (AUTHOR, READER, CONTEXT, STRUCTURE, EDITOR)
 OWNERS = (READER, CONTEXT, STRUCTURE)       # who work on the outline
 FIXERS = OWNERS + (EDITOR,)                 # who work in a fix pass
 ROUNDS_MAX = sessions.ROUNDS_MAX            # fix passes
+FILE_CORRECTIONS = 2    # times the author is asked, in its session, for a file it left unwritten
+
+
+def missing_files_note(left: list[str]) -> str:
+    """The program's words to an author that left a required file unwritten."""
+    return (f"JARVIS found no {' and no '.join(left)} in your folder after your turn. Write "
+            "it now from the work you have already done, without researching again, then "
+            "answer in the form given.")
 # Every role session call is held to the run's own bounds, Settings'
 # run_timeout_sec and run_idle_sec (run_executor.bounds, applied by
 # sessions.BrainChatSession): None names no other wall clock.
@@ -811,6 +819,15 @@ def research(doc: dict) -> None:
             await author.open()
             with clock(RESEARCH):
                 await swarm.answer(AUTHOR, TIMEOUT, run.turn, TALK)
+                # A file it left unwritten is asked for in the same session,
+                # which still holds its research, never a new run.
+                for fix in range(FILE_CORRECTIONS):
+                    left = [p.name for p in (run.research, run.prep) if not p.is_file()]
+                    if not left:
+                        break
+                    _log(f"research: the author wrote no {' and no '.join(left)}; asking the "
+                         f"same session (correction {fix + 1} of {FILE_CORRECTIONS})")
+                    await swarm.answer(AUTHOR, TIMEOUT, missing_files_note(left), TALK)
             given = (getattr(swarm._first, "sizes", None) or {}).get(AUTHOR)
             if given:
                 kept.setdefault("given", {})[AUTHOR] = given

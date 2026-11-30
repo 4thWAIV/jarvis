@@ -36,6 +36,7 @@ __pycache__/
 **/runs/*/job.log
 **/runs/*/research-log.jsonl
 **/runs/*/research-used.json
+**/runs/*/rejected-replies.jsonl
 
 # The role servers' configuration, and a package's step cache (copies of what
 # its runs made, indexed where they are restored).

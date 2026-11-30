@@ -73,8 +73,11 @@ QUALITY = "quality.json"
 # folder (sessions.py). None of it is the package's: the content child
 # never indexes it (knowledge_content.skipper), so no search returns it, and
 # the role file tools never show it (package_swarm.WORKING).
+# Every reply a session gave not in its form, one JSON line each
+# (sessions.BrainChatSession._corrected).
+REJECTED = "rejected-replies.jsonl"
 BOOKKEEPING: frozenset[str] = frozenset({TIMING, QUALITY, "swarm.json", "run.job", "job.log",
-                                         "research-log.jsonl", "research-used.json"})
+                                         "research-log.jsonl", "research-used.json", REJECTED})
 ROLE_CONFIG = ".jarvis-role"
 
 # How each call ended.
