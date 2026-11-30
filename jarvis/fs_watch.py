@@ -18,7 +18,8 @@ Three parts, none of which reads a file's contents:
 - `scan`: the backup scan, a stat-only walk comparing a folder with what
   is known (size, modified time, inode). It never follows a link, takes
   regular files only, always passes over `.git`, and lets the caller skip
-  more (the folder catalog's rule, the index's scope, `git_ignored`).
+  more (the folder catalog's rule, the index's scope, the ignore files:
+  `ignore_rules`).
 - `ScanClock`: when a backup scan is due: at start, after the Mac wakes
   (the wall clock moved on more than `WAKE_GAP_SEC` beyond the monotonic
   clock, which does not advance in sleep) and every `BACKUP_EVERY_SEC`.
@@ -28,9 +29,7 @@ Paths are canonical: roots go through realpath, since FSEvents reports
 in the caller's `on_events` is logged. `on_events` runs on the stream's
 queue, one batch at a time; it must not call `stop` or `restart`.
 
-git is asked through one seam, `RUNNER`, and only where the Command Line
-Tools are installed (`workspace_ref.git_available`). This module imports
-nothing from server.py or the knowledge engine.
+This module imports nothing from server.py or the knowledge engine.
 """
 from __future__ import annotations
 
@@ -39,7 +38,6 @@ import ctypes.util
 import logging
 import os
 import stat as stat_mod
-import subprocess
 import sys
 import threading
 import time
@@ -422,55 +420,6 @@ def scan(root: str, known: Mapping[str, Stat], *, under: str = "",
     result.removed.sort()
     result.seconds = time.monotonic() - began
     return result
-
-
-# ── git-ignored paths ────────────────────────────────────────────────────
-
-GIT_SECONDS = 20.0
-
-
-def _run(args: list[str]) -> Optional[subprocess.CompletedProcess]:
-    from jarvis import workspace_ref
-    if not workspace_ref.git_available():
-        return None
-    try:
-        return subprocess.run(["git", *args], capture_output=True, timeout=GIT_SECONDS)
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-# Every git call goes through this seam; tests replace it. It takes git's
-# arguments (without "git") and gives a CompletedProcess, or None when git
-# cannot run here.
-RUNNER: Callable[[list[str]], Optional[subprocess.CompletedProcess]] = _run
-
-
-def git_ignored(root: str) -> Callable[[str, bool], bool]:
-    """A `skip` for `scan`: the paths git ignores under `root`, from one
-    `git ls-files --others --ignored --exclude-standard --directory` call
-    (an ignored folder is listed once, with a trailing slash). Outside a
-    work tree, or without git, nothing is ignored. `.git` is always
-    skipped."""
-    done = RUNNER(["-C", canonical(root), "ls-files", "--others", "--ignored",
-                   "--exclude-standard", "--directory", "-z"])
-    files: set[str] = set()
-    folders: set[str] = set()
-    if done is not None and done.returncode == 0:
-        for raw in (done.stdout or b"").split(b"\0"):
-            if not raw:
-                continue
-            name = os.fsdecode(raw)
-            (folders if name.endswith("/") else files).add(name.rstrip("/"))
-
-    def ignored(rel: str, is_dir: bool) -> bool:
-        parts = rel.split("/")
-        if ".git" in parts:
-            return True
-        if rel in files or rel in folders:
-            return True
-        return any("/".join(parts[:i]) in folders for i in range(1, len(parts)))
-
-    return ignored
 
 
 # ── when a backup scan is due ────────────────────────────────────────────

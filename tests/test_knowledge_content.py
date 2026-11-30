@@ -381,7 +381,10 @@ def test_voice_files_are_indexed_once_closed_samples_as_summary_fields_only(engi
         "from_at": w + 1, "to_at": w + 2, "samples": 2, "finals": 2, "failures": 1, "causes": {"machineBusy": 1}}
     events = uds.get(TIM, f"/jarvis/voice/{name}.events.jsonl", ALL)
     assert "jabberwock" in events.content["text"]
-    assert _until(lambda: uds.count(TIM, under="/jarvis/voice").embedded == 1)
+    # The voice record's own .deniceignore keeps it by words, not by meaning.
+    assert events.data["no_vectors"] is True
+    time.sleep(0.3)
+    assert uds.count(TIM, under="/jarvis/voice").embedded == 0 and uds.count(TIM, under="/jarvis/voice").waiting == 0
     assert {h.path for h in uds.search(TIM, Query(phrase="jabberwock"))} == {f"/jarvis/voice/{name}.events.jsonl"}
     assert _index_all(indexer, root) == []                # never read again
 

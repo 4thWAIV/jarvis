@@ -70,12 +70,12 @@ def test_an_output_is_kept_with_its_timing_and_restored_where_asked(tmp_path):
 
 
 def test_the_package_s_cache_is_never_indexed():
-    from jarvis import knowledge_content
-    assert knowledge_content.run_bookkeeping("w1/packages/pkg-a/.step-cache", True)
-    assert knowledge_content.run_bookkeeping(
-        "w1/packages/pkg-a/.step-cache/research/ab/abc/files/research.md", False)
-    assert not knowledge_content.run_bookkeeping("w1/packages/pkg-a/evidence/handoff.json",
-                                                 False)
+    from jarvis import ignore_rules
+    ign = ignore_rules.Ignores(lambda rel: None)            # the default .deniceignore
+    assert ign.prunes(f"w1/packages/pkg-a/{step_cache.CACHE_DIR}")
+    assert ign.prunes(f"w1/packages/pkg-a/{step_cache.CACHE_DIR}/research/ab/abc/files")
+    assert ign.stores(f"w1/packages/pkg-a/{step_cache.CACHE_DIR}/research/ab/abc/files/research.md").nothing
+    assert not ign.stores("w1/packages/pkg-a/evidence/handoff.json").nothing
 
 
 def test_each_unit_reused_or_computed_is_in_the_step_s_timing(tmp_path):

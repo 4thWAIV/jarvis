@@ -81,7 +81,7 @@ import time
 from pathlib import Path
 from typing import Awaitable, Callable, Optional, TypeVar
 
-from jarvis import data_paths, env_names, records
+from jarvis import data_paths, env_names, ignore_rules, records
 
 log = logging.getLogger("jarvis.package_jobs")
 
@@ -210,6 +210,7 @@ def folder_of(doc: dict) -> Path:
         base = data_paths.package_dir()
     folder = base / records.segment(doc["package"]) / "runs" / records.segment(doc["run"])
     folder.mkdir(parents=True, exist_ok=True)
+    ignore_rules.write_own(folder, ignore_rules.RUN_FOLDER)     # its program output is not indexed
     return folder
 
 

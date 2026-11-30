@@ -174,6 +174,8 @@ class Linker:
                 doc = self.docs.by_ordinal(o)
                 if doc is None or doc.get("_kind") != kinds.ITEM or not doc.get("_content"):
                     continue
+                if doc.get("no_graph") is True:
+                    continue                      # an ignore file keeps it out of the graph
                 if doc["_key"].startswith(TOPICS + "/"):
                     continue                      # a topic's own words are not a mention of it
                 content = self._content(doc["_key"]) or {}

@@ -1,0 +1,43 @@
+# JARVIS's default .deniceignore: what no indexed folder is read for unless a
+# folder's own .gitignore or .deniceignore says otherwise. It is read first,
+# as if at the top of every indexed folder, so any .gitignore or .deniceignore
+# below it can change a line here (the later and deeper line wins).
+#
+# A line is a pattern (git's .gitignore pattern rules) and store switches:
+#   -index    the file's text is not read, so it is not found by words
+#   -vectors  read and found by words, but not found by meaning
+#   -graph    no links and no code symbols are made from it
+#   -all      every store (a bare pattern means -all)
+# and +index, +vectors, +graph, +all to bring one back.
+#
+# One rule no ignore file overrides, this one included: a key, a .env file, a
+# credential, a private folder such as .ssh or .aws (repo_read.sensitive_reason)
+# is never indexed, and a "+all" line for one is ignored. That rule is code, not
+# a line here, so no file can turn it off.
+
+# Version control, dependencies and build caches.
+.git/
+node_modules/
+.venv/
+venv/
+__pycache__/
+.tox/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.next/
+.cache/
+
+# A package run's bookkeeping, directly in a run's folder (.../runs/<run id>/).
+**/runs/*/timing.json
+**/runs/*/quality.json
+**/runs/*/swarm.json
+**/runs/*/run.job
+**/runs/*/job.log
+**/runs/*/research-log.jsonl
+**/runs/*/research-used.json
+
+# The role servers' configuration, and a package's step cache (copies of what
+# its runs made, indexed where they are restored).
+.jarvis-role/
+.step-cache/
