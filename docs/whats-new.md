@@ -2,6 +2,17 @@
 
 Updated 2026-11-17. This guide describes functionality present in the checkout. The [roadmap](roadmap.md) describes the development direction and successor engines.
 
+## Create the team's GitHub App from Settings
+
+An administrator can now create the team's GitHub App, install it and choose
+the watched repositories from Settings, Team, with no command line. Create
+GitHub App opens GitHub in a new tab where you press Create. After that, an
+Install link for Nuevco, 4thWAIV and denice-aios, and a list of watched
+repositories with Add and Remove, each refusal said in plain words (for
+example that the App still has to be installed on an organization, with its
+link). JARVIS can read all of it and, when you ask, start the creation (it
+gives you the link and opens nothing) or add and remove a repository.
+
 ## A slide's words are as large as the slide allows
 
 Every slide of a deck now draws its words at the largest size at which the

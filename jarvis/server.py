@@ -8741,6 +8741,136 @@ async def tool_change_team_member(args: dict) -> str:
     return f"{done}, sir.\n" + _wrap_untrusted(_TEAM_WRAP_NAME, _person(who))
 
 
+# The GitHub App and the watched repositories (Settings, Team, administrators):
+# the page's block and these tools call the same team_api functions.
+_GITHUB_STATE_WORDS = {
+    "ready": "ready: the App is registered and its credentials can be read",
+    "not_configured": "not created yet; an administrator can create it",
+    "store_key_missing": ("cannot be used: the operator must set GITHUB_APP_STORE_KEY on the "
+                          "team server (docs/team-server.md)"),
+    "credentials_unreadable": ("cannot be used: the team server cannot read the App's stored "
+                               "credentials; the operator's store key was lost or changed"),
+}
+_GITHUB_REPO_STATUS_WORDS = {
+    "active": "active", "app_removed": "the App was removed from it",
+    "permissions_missing": "the App lacks permissions there", "unreachable": "unreachable",
+}
+_GITHUB_ERROR_WORDS = {
+    "app_not_installed": "The App is not installed on that organization yet.",
+    "repo_not_in_installation": "The App is installed there but not on that repository.",
+    "repo_not_found": "GitHub has no such repository.",
+    "permissions_missing": "The App lacks permissions there; its owner has to accept its update.",
+    "list_full": "The watched list is full.",
+    "repo_already_watched": "That repository is already watched.",
+    "repo_not_watched": "That repository is not on the list.",
+    "app_exists": "The App is already created.",
+    "app_from_environment": "The App comes from the team server's own settings, so it cannot be created here.",
+    "store_key_missing": "The operator must set GITHUB_APP_STORE_KEY on the team server first (docs/team-server.md).",
+    "github_rate_limited": "GitHub's request limit was reached; try again shortly.",
+    "github_unavailable": "GitHub could not be reached; try again shortly.",
+    "forbidden": "Only a team administrator can do that.",
+}
+
+
+def _github_refused(what: str, payload) -> str:
+    """A refusal of a GitHub App call in plain words by its code, with the
+    team server's own words (and an install link it gave) inside an untrusted block."""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    code = (error or {}).get("code")
+    words = _GITHUB_ERROR_WORDS.get(code, "The team server refused it.")
+    link = (error or {}).get("install_url")
+    link = link if isinstance(link, str) and link.startswith("https://github.com/") else None
+    org = (error or {}).get("organization")
+    extra = f" Install it on {org}: {link}" if link and org else (f" {link}" if link else "")
+    return f"{what}, sir. {words}{extra}\n" + _wrap_untrusted(_TEAM_WRAP_NAME, _team_refusal(payload))
+
+
+async def tool_github_app_status(args: dict) -> str:
+    """Settings, Team, GitHub App: its state, where it is installed and the
+    links to install it (team_api.github_status_call, the block's own read)."""
+    if not team_client.connection.signed_in():
+        return TEAM_NOT_SIGNED_IN
+    status, got = await team_api.github_status_call()
+    if status != 200:
+        return _github_refused("The GitHub App could not be read", got)
+    app = got.get("app") or {}
+    head = f"The GitHub App is {_GITHUB_STATE_WORDS.get(got.get('state'), 'in an unknown state')}."
+    if got.get("state") == "ready" and app.get("slug"):
+        head += f" Its name on GitHub is {app.get('name') or app['slug']}."
+    lines = []
+    for org in got.get("organizations") or []:
+        inst = org.get("installation")
+        said = ("installed" + (", suspended" if inst.get("suspended") else "")
+                + f", on {'every repository' if inst.get('repository_selection') == 'all' else 'selected repositories'}"
+                if inst else "not installed")
+        lines.append(f"{org['login']}: {said}" + (f" (install: {org['install_url']})"
+                                                  if not inst and org.get("install_url") else ""))
+    return head + ("\n" + _wrap_untrusted(_TEAM_WRAP_NAME, "\n".join(lines)) if lines else "")
+
+
+def _repo_line(r: dict) -> str:
+    return f"{r.get('full_name')}: {_GITHUB_REPO_STATUS_WORDS.get(r.get('status'), 'unknown')}"
+
+
+async def tool_github_repos(args: dict) -> str:
+    """Settings, Team, Watched repositories: the list the team server watches
+    (team_api.github_repos_call, the list's own read)."""
+    if not team_client.connection.signed_in():
+        return TEAM_NOT_SIGNED_IN
+    status, got = await team_api.github_repos_call()
+    if status != 200:
+        return _github_refused("The watched repositories could not be read", got)
+    repos = got.get("repos") or []
+    head = f"{len(repos)} of {int(got.get('limit') or 0)} repositories are watched."
+    return head + ("\n" + _wrap_untrusted(_TEAM_WRAP_NAME, "\n".join(_repo_line(r) for r in repos))
+                   if repos else "")
+
+
+async def tool_start_github_app(args: dict) -> str:
+    """Start creating the GitHub App, as Create GitHub App does: gives him the
+    link to open. It opens no page: he opens the link himself."""
+    if not team_client.connection.signed_in():
+        return TEAM_NOT_SIGNED_IN
+    status, got = await team_api.github_start_call()
+    if status != 200:
+        return _github_refused("The App was not started", got)
+    return ("Started, sir. Give him this link to open himself; it is good for ten minutes and "
+            "GitHub then asks him to press Create. I have opened nothing.\n"
+            + _wrap_untrusted(_TEAM_WRAP_NAME, str(got.get("create_url"))))
+
+
+async def tool_change_github_repo(args: dict) -> str:
+    """Add or remove a watched repository on his word: Add and Remove on the
+    list, through the same team_api calls."""
+    change = str(args.get("change") or "")
+    if change not in ("add", "remove"):
+        return "Add or remove, sir? Nothing was changed."
+    if not team_client.connection.signed_in():
+        return TEAM_NOT_SIGNED_IN
+    name = str(args.get("repo") or "").strip()
+    try:
+        name = team_api.RepoBody(name=name).name
+    except ValidationError:
+        return "Give me the repository as owner/name, sir. Nothing was changed."
+    if change == "add":
+        status, got = await team_api.github_add_repo_call(name)
+        if status != 200:
+            return _github_refused("Nothing was changed", got)
+        return "Now watching it, sir.\n" + _wrap_untrusted(_TEAM_WRAP_NAME, _repo_line(got))
+    status, listed = await team_api.github_repos_call()
+    if status != 200:
+        return _github_refused("Nothing was changed", listed)
+    found = [r for r in listed.get("repos") or []
+             if str(r.get("full_name", "")).lower() == name.lower()]
+    if not found:
+        return ("That repository is not on the watched list; nothing was changed.\n"
+                + _wrap_untrusted(_TEAM_WRAP_NAME, "\n".join(_repo_line(r) for r in listed.get("repos") or [])))
+    status, got = await team_api.github_remove_repo_call(found[0]["repo_id"])
+    if status != 200:
+        return _github_refused("Nothing was changed", got)
+    return "No longer watching it, sir.\n" + _wrap_untrusted(_TEAM_WRAP_NAME, found[0]["full_name"])
+
+
 _PRESENCE_WORDS = {"online": "online", "delayed": "delayed", "offline": "offline"}
 _ACTIVITY_WORDS = {"gui": "on screen", "speech": "by voice", "typed": "typed"}
 
@@ -9145,6 +9275,10 @@ TOOL_HANDLERS.update({
     "team_status": tool_team_status,
     "find_github_user": tool_find_github_user,
     "change_team_member": tool_change_team_member,
+    "github_app_status": tool_github_app_status,
+    "github_repos": tool_github_repos,
+    "start_github_app": tool_start_github_app,
+    "change_github_repo": tool_change_github_repo,
     "team_network": tool_team_network,
     "people": tool_people,
     "people_messages": tool_people_messages,
@@ -9152,11 +9286,13 @@ TOOL_HANDLERS.update({
     "mark_people_message_read": tool_mark_people_message_read,
     "set_people_thread": tool_set_people_thread,
 })
-ACTING_TOOLS.update({"change_team_member", "mark_people_message_read", "set_people_thread",
+ACTING_TOOLS.update({"change_team_member", "start_github_app", "change_github_repo", "mark_people_message_read", "set_people_thread",
                      "change_people_draft"})
 TAINTING_TOOLS.update({
     "team_status": "the team's names, written by its members on GitHub",
     "find_github_user": "a GitHub account's name",
+    "github_app_status": "the names of the organizations and the App, written on GitHub",
+    "github_repos": "the names of repositories, written by the people who own them on GitHub",
     "team_network": "the names of the team's machines and their owners",
     "people": "the team's names, written by its members on GitHub",
     "people_messages": "messages from people on the team",
@@ -9164,6 +9300,8 @@ TAINTING_TOOLS.update({
 })
 TAINT_EXEMPT_TOOLS.update({
     "change_team_member": "it changes one member on the team's roster, it does not read",
+    "start_github_app": "it asks the team server to start creating the App, it does not read",
+    "change_github_repo": "it adds or removes one watched repository, it does not read",
     "mark_people_message_read": "it records that he read a message, it does not read it",
     "set_people_thread": "it moves one conversation on the Queue, it does not read",
     "change_people_draft": "it discards, cancels or retries his own unsent message, it does not read",

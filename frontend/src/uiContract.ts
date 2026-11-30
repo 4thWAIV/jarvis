@@ -146,6 +146,7 @@ export const UI_CONTRACT = {
     "check": "^[A-Za-z0-9._:-]{1,128}$",
     "settingsSection": "^[a-z]{1,32}$",
     "teamMember": "^-?[0-9]{1,20}$",
+    "githubRepo": "^[0-9]{1,20}$",
     "version": "^[0-9a-f]{7,40}$",
     "package": "^[A-Za-z0-9._-]{1,128}$",
     "toHim": "^[0-9]{1,18}$",
@@ -3296,6 +3297,13 @@ export const UI_CONTRACT = {
         "teamRole",
         "teamAdd",
         "teamAddCancel",
+        "githubAppState",
+        "githubAppCreate",
+        "githubInstallNuevco",
+        "githubInstall4thWAIV",
+        "githubInstallDenice",
+        "githubRepoName",
+        "githubRepoAdd",
         "currentVersion",
         "checkUpdates",
         "installUpdate",
@@ -3420,6 +3428,28 @@ export const UI_CONTRACT = {
       "parts": [
         "name",
         "role",
+        "actions"
+      ],
+      "presentations": [
+        {
+          "view": "main.settings",
+          "reveal": {
+            "command": "settings.open",
+            "args": {
+              "section": "team"
+            }
+          }
+        }
+      ],
+      "family": "settings"
+    },
+    {
+      "kind": "githubRepo",
+      "entity": "githubRepo",
+      "label": "A watched GitHub repository in Settings, Team",
+      "parts": [
+        "name",
+        "status",
         "actions"
       ],
       "presentations": [

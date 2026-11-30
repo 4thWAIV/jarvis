@@ -77,6 +77,7 @@
     "check": "^[A-Za-z0-9._:-]{1,128}$",
     "settingsSection": "^[a-z]{1,32}$",
     "teamMember": "^-?[0-9]{1,20}$",
+    "githubRepo": "^[0-9]{1,20}$",
     "version": "^[0-9a-f]{7,40}$",
     "package": "^[A-Za-z0-9._-]{1,128}$",
     "toHim": "^[0-9]{1,18}$",

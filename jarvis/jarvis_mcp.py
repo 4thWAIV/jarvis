@@ -1650,6 +1650,45 @@ TOOL_SPECS = [
         },
     },
     {
+        "name": "github_app_status",
+        "description": (
+            "Settings, Team, GitHub App: whether the team server's GitHub App (how it reads "
+            "CI and pull requests) is created and ready, and for Nuevco, 4thWAIV and "
+            "denice-aios whether it is installed, with the link to install it."),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "github_repos",
+        "description": (
+            "Settings, Team, Watched repositories: the repositories the team server watches "
+            "for CI and pull requests, each with its status."),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "start_github_app",
+        "description": (
+            "Start creating the team's GitHub App, only when the user asks and only as an "
+            "administrator: Create GitHub App. Returns a link for HIM to open (it opens "
+            "nothing on his screen, and GitHub then asks him to press Create). Read "
+            "github_app_status first."),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "change_github_repo",
+        "description": (
+            "Add or remove a watched repository, only when the user asks and only as an "
+            "administrator: `add` a repository as owner/name (the App must be installed on "
+            "its organization; a refusal gives the install link), or `remove` one on the list."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "The repository as owner/name."},
+                "change": {"type": "string", "enum": ["add", "remove"]},
+            },
+            "required": ["repo", "change"],
+        },
+    },
+    {
         "name": "team_network",
         "description": (
             "The Network view: every JARVIS on the team's network, whose it is, whether it is "

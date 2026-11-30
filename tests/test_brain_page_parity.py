@@ -130,12 +130,12 @@ def _walled(text: str) -> None:
 
 # ── registered, gated and partitioned ────────────────────────────────────
 
-NEW_READS = ("team_status", "find_github_user", "team_network", "people", "people_messages",
+NEW_READS = ("team_status", "find_github_user", "github_app_status", "github_repos", "team_network", "people", "people_messages",
              "read_people_thread", "diagnostics", "folder_detail", "folder_candidates",
              "update_status", "attachment_location", "attention_updates", "work_status",
              "knowledge_search", "knowledge_entity", "knowledge_proposals", "work_context",
              "projects", "project_detail", "project_candidates", "project_history", "works", "work_detail")
-NEW_ACTS = ("change_team_member", "mark_people_message_read", "set_people_thread",
+NEW_ACTS = ("change_team_member", "start_github_app", "change_github_repo", "mark_people_message_read", "set_people_thread",
             "change_people_draft",
             "change_folder", "change_folder_candidate", "answer_workflow_decision",
             "dismiss_workflow", "retry_run", "change_queued_message", "install_speech_model", "set_language",
@@ -177,6 +177,8 @@ def test_every_new_tool_is_defined_handled_granted_and_decided(wired):
 
 @pytest.mark.parametrize("tool,args", [
     ("change_team_member", {"person": "mattk", "change": "suspend"}),
+    ("start_github_app", {}),
+    ("change_github_repo", {"repo": "Nuevco/denice", "change": "add"}),
     ("mark_people_message_read", {"message": str(UUID(int=1))}),
     ("set_people_thread", {"thread": str(UUID(int=1)), "change": "dismiss"}),
     ("change_people_draft", {"message": str(UUID(int=1)), "action": "discard"}),
@@ -274,6 +276,8 @@ def test_team_status_for_a_member_does_not_ask_for_the_roster(wired):
 @pytest.mark.parametrize("tool,args", [
     ("team_status", {}), ("team_network", {}), ("find_github_user", {"login": "pepper"}),
     ("change_team_member", {"person": "mattk", "change": "suspend"}),
+    ("github_app_status", {}), ("github_repos", {}), ("start_github_app", {}),
+    ("change_github_repo", {"repo": "Nuevco/denice", "change": "add"}),
 ])
 def test_signed_out_every_team_tool_says_so_and_calls_nothing(wired, tool, args):
     wired.team.state = "signed_out"
@@ -314,6 +318,81 @@ def test_change_team_member_never_guesses_and_says_a_refusal(wired):
     refused = _call(wired, "change_team_member", person="newbie", change="remove")
     assert refused["text"].startswith("Nothing was changed, sir; the team server refused it.")
     assert "Administrators only." in refused["text"].partition("\n")[2]
+
+
+GITHUB_STATUS = {
+    "state": "ready", "store_key_configured": True,
+    "app": {"app_id": 5, "slug": "team-jarvis", "name": "Team JARVIS", "source": "stored"},
+    "installations": [{"id": 1, "account_login": "Nuevco", "account_type": "Organization",
+                       "repository_selection": "all", "permissions": {}, "suspended": False,
+                       "install_url": "x"}]}
+REPOS = {"limit": 50, "repos": [{"repo_id": 77, "full_name": "Nuevco/denice", "status": "active"}]}
+
+
+def test_github_app_status_is_the_blocks_own_read_with_install_links(wired):
+    wired.team.answers[("GET", "/api/v1/github/status")] = (200, GITHUB_STATUS)
+    got = _call(wired, "github_app_status")
+    assert wired.team.calls == [("GET", "/api/v1/github/status", None)]
+    assert got["text"].startswith("The GitHub App is ready")
+    assert "Nuevco: installed, on every repository" in got["text"]
+    assert "4thWAIV: not installed (install: https://github.com/apps/team-jarvis/installations/new)" in got["text"]
+    _walled(got["text"])
+
+
+def test_github_app_status_says_what_the_operator_must_do_without_a_store_key(wired):
+    wired.team.answers[("GET", "/api/v1/github/status")] = (
+        200, {"state": "store_key_missing", "store_key_configured": False, "installations": []})
+    got = _call(wired, "github_app_status")
+    assert "GITHUB_APP_STORE_KEY" in got["text"] and "docs/team-server.md" in got["text"]
+
+
+def test_start_github_app_gives_the_link_and_opens_nothing(wired):
+    wired.team.answers[("POST", "/api/v1/github/app/manifest")] = (
+        200, {"create_url": "https://team.example/github-app/create/abc", "expires_at": "x"})
+    got = _call(wired, "start_github_app")
+    assert wired.team.calls == [("POST", "/api/v1/github/app/manifest", {"owner": "4thWAIV"})]
+    assert "https://team.example/github-app/create/abc" in got["text"]
+    assert "opened nothing" in got["text"] and wired.hints == []
+    wired.team.answers[("POST", "/api/v1/github/app/manifest")] = (
+        409, {"error": {"code": "store_key_missing", "message": "No store key."}})
+    refused = _call(wired, "start_github_app")
+    assert "The App was not started, sir. The operator must set GITHUB_APP_STORE_KEY" in refused["text"]
+
+
+def test_github_repos_lists_what_the_list_shows_walled(wired):
+    wired.team.answers[("GET", "/api/v1/github/repos")] = (200, REPOS)
+    got = _call(wired, "github_repos")
+    assert got["text"].startswith("1 of 50 repositories are watched.")
+    assert "Nuevco/denice: active" in got["text"].partition("\n")[2]
+
+
+def test_change_github_repo_sends_what_add_and_remove_send(wired):
+    wired.team.answers[("POST", "/api/v1/github/repos")] = (
+        200, {"repo_id": 77, "full_name": "Nuevco/denice", "status": "active"})
+    got = _call(wired, "change_github_repo", repo="Nuevco/denice", change="add")
+    assert wired.team.calls[-1] == ("POST", "/api/v1/github/repos", {"name": "Nuevco/denice"})
+    assert got["text"].startswith("Now watching it, sir.")
+    wired.team.answers[("GET", "/api/v1/github/repos")] = (200, REPOS)
+    wired.team.answers[("DELETE", "/api/v1/github/repos/77")] = (
+        200, {"removed": True, "repo_id": 77})
+    gone = _call(wired, "change_github_repo", repo="nuevco/DENICE", change="remove")
+    assert wired.team.calls[-1] == ("DELETE", "/api/v1/github/repos/77", None)
+    assert gone["text"].startswith("No longer watching it, sir.")
+    other = _call(wired, "change_github_repo", repo="Nuevco/other", change="remove")
+    assert "not on the watched list; nothing was changed" in other["text"]
+    assert wired.team.calls[-1][0] == "GET"
+
+
+def test_a_refused_add_names_the_organization_and_its_install_link(wired):
+    wired.team.answers[("POST", "/api/v1/github/repos")] = (409, {"error": {
+        "code": "app_not_installed", "message": "Install it.", "organization": "denice-aios",
+        "install_url": "https://github.com/apps/team-jarvis/installations/new"}})
+    got = _call(wired, "change_github_repo", repo="denice-aios/x", change="add")
+    assert got["text"].startswith("Nothing was changed, sir. The App is not installed on that "
+                                  "organization yet. Install it on denice-aios: https://github.com/apps/")
+    bad = _call(wired, "change_github_repo", repo="no-slash", change="add")
+    assert bad["text"] == "Give me the repository as owner/name, sir. Nothing was changed."
+    assert wired.team.calls[-1][0] == "POST", "nothing more was sent"
 
 
 def test_team_network_reads_the_stored_snapshot(wired):

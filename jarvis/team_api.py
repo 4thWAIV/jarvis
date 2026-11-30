@@ -20,13 +20,14 @@ import asyncio
 import importlib.metadata
 import itertools
 import platform
+import re
 import socket
 import uuid
-from typing import Any, Awaitable, Callable, Literal, Optional
+from typing import Annotated, Any, Awaitable, Callable, Literal, Optional
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from jarvis import (brain_accounts, bundle_capabilities, data_paths, host_resources,
                     human_activity, team_client, team_reminder)
@@ -131,6 +132,71 @@ def revoke_call(github_id: int) -> Awaitable[tuple[int, Any]]:
     return team_call("POST", f"/api/v1/team/members/{int(github_id)}/revoke-sessions")
 
 
+# The GitHub App the team server reads CI and pull requests through
+# (design docs/planning/github-intake/design.md, "The GitHub App"). The
+# owner of the App and the organizations it is installed on are the
+# team's; the team server holds the credentials, JARVIS only asks.
+GITHUB_OWNER = "4thWAIV"
+GITHUB_ORGANIZATIONS = ("Nuevco", "4thWAIV", "denice-aios")
+_SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,99}$")
+
+
+class RepoBody(BaseModel):
+    # The team server's own pattern for `owner/name`.
+    name: Annotated[str, StringConstraints(
+        strip_whitespace=True,
+        pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}$")]
+
+
+def install_link(slug: Optional[str]) -> Optional[str]:
+    """GitHub's install page for the App `slug`; None for anything that is
+    not a slug, so no other address is ever offered as a link."""
+    if not isinstance(slug, str) or not _SLUG.match(slug):
+        return None
+    return f"https://github.com/apps/{slug}/installations/new"
+
+
+def organizations_of(status: dict) -> list[dict]:
+    """Each organization the App is for, with the installation the team
+    server saw there (or None) and its install link: the team's three, then
+    any other account it is installed on."""
+    link = install_link(((status.get("app") or {}).get("slug")))
+    seen = {str(i.get("account_login", "")).lower(): i
+            for i in status.get("installations") or [] if isinstance(i, dict)}
+    names = list(GITHUB_ORGANIZATIONS) + sorted(
+        i["account_login"] for key, i in seen.items()
+        if key not in {o.lower() for o in GITHUB_ORGANIZATIONS})
+    return [{"login": n, "install_url": link, "installation": seen.get(n.lower())}
+            for n in names]
+
+
+async def github_status_call() -> tuple[int, Any]:
+    """The App's state (GET /api/v1/github/status), with the organizations
+    it is for and their install links added. Any signed-in member may read it."""
+    status, payload = await team_call("GET", "/api/v1/github/status")
+    if status == 200 and isinstance(payload, dict):
+        payload = {**payload, "organizations": organizations_of(payload)}
+    return status, payload
+
+
+def github_start_call() -> Awaitable[tuple[int, Any]]:
+    """Start creating the App: the team server answers the address to open
+    (`create_url`, valid ten minutes). Nothing is opened here."""
+    return team_call("POST", "/api/v1/github/app/manifest", {"owner": GITHUB_OWNER})
+
+
+def github_repos_call() -> Awaitable[tuple[int, Any]]:
+    return team_call("GET", "/api/v1/github/repos")
+
+
+def github_add_repo_call(name: str) -> Awaitable[tuple[int, Any]]:
+    return team_call("POST", "/api/v1/github/repos", {"name": name})
+
+
+def github_remove_repo_call(repo_id: int) -> Awaitable[tuple[int, Any]]:
+    return team_call("DELETE", f"/api/v1/github/repos/{int(repo_id)}")
+
+
 def _answer(called: tuple[int, Any]) -> JSONResponse:
     status, payload = called
     return JSONResponse(payload, status_code=status)
@@ -182,6 +248,26 @@ async def revoke_sessions(github_id: int):
     return _answer(await revoke_call(github_id))
 
 
+async def github_status():
+    return _answer(await github_status_call())
+
+
+async def github_start():
+    return _answer(await github_start_call())
+
+
+async def github_repos():
+    return _answer(await github_repos_call())
+
+
+async def github_add_repo(body: RepoBody):
+    return _answer(await github_add_repo_call(body.name.strip()))
+
+
+async def github_remove_repo(repo_id: int):
+    return _answer(await github_remove_repo_call(repo_id))
+
+
 def mount(app: FastAPI) -> None:
     app.add_api_route(PREFIX, get_team, methods=["GET"])
     app.add_api_route(PREFIX + "/network", get_network, methods=["GET"])
@@ -194,6 +280,11 @@ def mount(app: FastAPI) -> None:
     app.add_api_route(PREFIX + "/members/{github_id}", change_member, methods=["PUT"])
     app.add_api_route(PREFIX + "/members/{github_id}/revoke-sessions", revoke_sessions,
                       methods=["POST"])
+    app.add_api_route(PREFIX + "/github", github_status, methods=["GET"])
+    app.add_api_route(PREFIX + "/github/app", github_start, methods=["POST"])
+    app.add_api_route(PREFIX + "/github/repos", github_repos, methods=["GET"])
+    app.add_api_route(PREFIX + "/github/repos", github_add_repo, methods=["POST"])
+    app.add_api_route(PREFIX + "/github/repos/{repo_id}", github_remove_repo, methods=["DELETE"])
 
 
 _sampler: Optional[asyncio.Task] = None

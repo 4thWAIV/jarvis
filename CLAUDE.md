@@ -1116,7 +1116,38 @@ webhook secret are sealed with AES-256-GCM in the `github_app` document
 under `GITHUB_APP_STORE_KEY` (`github_app_store.py`), never logged or
 returned; `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` and
 `GITHUB_APP_WEBHOOK_SECRET` are an operator's override. Runbook:
-`docs/team-server.md`, "The GitHub App". JARVIS does not use it yet.
+`docs/team-server.md`, "The GitHub App". JARVIS's only use of it so far is
+Settings, Team (see "The GitHub App in Settings").
+
+### The GitHub App in Settings
+For administrators only (`GithubPanel.tsx`, under the members, `githubApp.ts`
+the page's calls), pulled forward from piece 6 of the design. Not a row of
+`settings_specs.py`: it is team data held by the team server, so it follows
+how the roster is handled, with a control, a brain tool to read it and
+tools to change it. `team_api.py` holds the calls (`github_status_call`,
+`github_start_call`, `github_repos_call`, `github_add_repo_call`,
+`github_remove_repo_call`, each `team_call` over the signed-in connection,
+the session staying in the Keychain, never returned or logged) and
+`/api/team/github` (the App's state, with `organizations`: Nuevco, 4thWAIV
+and denice-aios, then any other account it is installed on, each with the
+installation the team server saw and its install link,
+`https://github.com/apps/<slug>/installations/new`, only ever built from a
+valid slug), `/api/team/github/app` (POST: `{"owner": "4thWAIV"}` to the team
+server's manifest route, answering `create_url`), and
+`/api/team/github/repos` (GET, POST, DELETE `/{repo_id}`), the team server's
+answers and refusals as they are. The page words the state (`ready`,
+`not_configured`, `store_key_missing`: the operator must set
+`GITHUB_APP_STORE_KEY` on the team server, `credentials_unreadable`) and each
+refusal by its code (`app_not_installed` with its organization and install
+link, `repo_not_in_installation`, `repo_not_found`, `permissions_missing`,
+`list_full`, `repo_already_watched`, `github_rate_limited`, ...), in both
+catalogs (`left.team.github.*`); Create GitHub App opens the returned
+address in a new tab on his click alone; Remove asks once. The brain reads
+with `github_app_status` and `github_repos` and acts with `start_github_app`
+(gives the link, opens nothing) and `change_github_repo` (`add`, `remove`),
+all in `claude_provider.ALLOWED_TOOLS`, the changes in `ACTING_TOOLS`,
+names in an untrusted block; targets are `settingsItem` keys `githubApp*`,
+`githubInstall*`, `githubRepo*` and `githubRepo` rows by repository id.
 
 ## Messages between people
 There is no switch: messages between people work whenever this JARVIS is
@@ -4800,7 +4831,12 @@ or the section's own tool where one is named.
   may still act; on, it may not, and memory writers are refused for the rest
   of that generation).
 - Team: `team_dev_servers` (origins JARVIS may sign in to over plain http or
-  a private address, for a team server run locally).
+  a private address, for a team server run locally). The GitHub App and the
+  watched repositories (administrators; team data on the team server, not a
+  `settings_specs.py` row): Create GitHub App, an Install link for each
+  organization and the list's Add and Remove, with the brain's
+  `github_app_status`, `github_repos`, `start_github_app` and
+  `change_github_repo` (see "The GitHub App in Settings").
 - Server, the start file (`start_settings.py`, signed with the tool token, a
   hand-edited file ignored and said so): `host` (his click), `port`,
   `https` (when the certificates are there), `brain_autostart`, each next
