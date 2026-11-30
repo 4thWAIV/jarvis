@@ -1105,9 +1105,6 @@ class VectorIndex:
                 stage = self._stage if stage is None else min(stage, self._stage)
             working = bool(self._items_todo) or bool(self._todo) or self._working
             legacy = len(self._todo)
-            urgent_waiting = self._items_todo.urgent_count() + (1 if self._urgent_inflight else 0)
-            now = time.monotonic()
-            wait = self._wait
         items_embedded = min(whole, items_total)
         sections_embedded = max(0, min(rows - whole, sections_total))
         texts = (items_total - items_embedded) + (sections_total - sections_embedded) + legacy
@@ -1130,17 +1127,25 @@ class VectorIndex:
                 "passes": 1 + -(-largest // SECTION_BAND), "band": SECTION_BAND,
                 "items_done": done["items"], "texts_done": done["texts"], "share": lanes.BUILD_SHARE,
                 "texts_per_sec": round(rate, 2) if rate else None,
-                # Why a stalled build is stalled: its last commit, what the
-                # build thread waits on, and the watchdog's looks.
-                "last_commit_at": self._last_commit_wall,
+                "seconds_left": 0 if not working else (round(texts / rate) if rate else None)}
+
+    def stall_report(self) -> dict:
+        """Why a stalled build is stalled: its last commit, what the build
+        thread waits on and for how long, the urgent jobs waiting, and the
+        watchdog's looks. Kept apart from `build_health` (what Settings
+        shows), since its times change with every look."""
+        with self._todo_cond:
+            urgent_waiting = self._items_todo.urgent_count() + (1 if self._urgent_inflight else 0)
+            now = time.monotonic()
+            wait = self._wait
+            working = self._working
+        return {"last_commit_at": self._last_commit_wall,
                 "last_commit_age_sec": (round(now - self._last_commit, 1)
                                         if self._last_commit is not None else None),
                 "urgent_waiting": urgent_waiting, "urgent_commits": self._urgent_commits,
-                "waiting_on": wait[0] if wait else ("embedding" if self._working else "nothing queued"),
+                "waiting_on": wait[0] if wait else ("embedding" if working else "nothing queued"),
                 "waiting_sec": round(now - wait[1], 1) if wait else None,
-                "watchdog_fires": self._watch_fires, "stuck_waits": self._stuck_waits,
-                "uptime_sec": round(now - self._started, 1),
-                "seconds_left": 0 if not working else (round(texts / rate) if rate else None)}
+                "watchdog_fires": self._watch_fires, "stuck_waits": self._stuck_waits}
 
     def _texts_of(self, job: Job) -> Optional[list[tuple[int, str]]]:
         """The (prop, text) a job embeds, those already embedded for this
@@ -1476,7 +1481,8 @@ class VectorIndex:
                                   **({"items": s.items()} if is_item_space(name) else {})}
                            for name, s in self.spaces.items()},
                 "waiting": self.pending(), "embedded": self.embedded,
-                "items_embedded": self.items_embedded, "build": self.build_health()}
+                "items_embedded": self.items_embedded, "build": self.build_health(),
+                "stall": self.stall_report()}
 
     def close(self) -> None:
         with self._todo_cond:

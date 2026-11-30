@@ -354,14 +354,16 @@ def not_indexed(items: list[str], uds=None, text_only: tuple = (),
 
 def engine_build(uds=None) -> dict:
     """The engine's vector build as `/v1/health` gives it (state, texts
-    waiting, pass, its last commit, what its build thread waits on); empty
-    when it cannot be read."""
+    waiting, pass, with `stall`'s last commit, what its build thread waits
+    on and its urgent commits, merged in); empty when it cannot be read."""
     try:
         status, payload = (uds or records.uds()).transport.request("GET", "/v1/health", None, 5.0)
     except Exception:  # noqa: BLE001 - a wait that cannot ask the engine goes by the items alone
         return {}
-    found = ((payload or {}).get("vectors") or {}).get("build") if status == 200 and isinstance(payload, dict) else None
-    return found if isinstance(found, dict) else {}
+    vectors = (payload or {}).get("vectors") if status == 200 and isinstance(payload, dict) else None
+    if not isinstance(vectors, dict) or not isinstance(vectors.get("build"), dict):
+        return {}
+    return {**vectors["build"], **(vectors.get("stall") or {})}
 
 
 def build_state(build: dict) -> str:

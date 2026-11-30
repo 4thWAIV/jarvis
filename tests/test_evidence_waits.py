@@ -243,13 +243,13 @@ def test_the_watchdog_looks_again_for_evidence_missing_vectors_when_the_build_st
         assert uds.get(TIM, lost, {Stream.VECTORS}).vectors["state"] == "waiting"
         now = time.monotonic()
         assert not index.look_for_stall(now), "not stalled yet"
-        health = index.build_health()
+        health = index.stall_report()
         assert health["waiting_on"] == "the embedding queue" and health["urgent_waiting"] >= 1
         with caplog.at_level(logging.WARNING, logger="jarvis.knowledge.vectors"):
             assert index.look_for_stall(now + vx.WATCHDOG_SEC + 1)
         assert any("queued 2" in r.getMessage() and "embedding queue" in r.getMessage()
                    for r in caplog.records)
-        assert index.build_health()["watchdog_fires"] == 1
+        assert index.stall_report()["watchdog_fires"] == 1
         assert not index.look_for_stall(now + vx.WATCHDOG_SEC + 2), "once a minute at most"
     finally:
         gate.set()
@@ -271,7 +271,7 @@ def test_a_dead_embedding_thread_is_started_again_and_the_batch_given_to_it_agai
                 content={"text": "# A\nWords of a part."})
         assert index.wait_idle(20)
     assert index.queue.alive()
-    assert index.build_health()["stuck_waits"] >= 1
+    assert index.stall_report()["stuck_waits"] >= 1
     assert any("starting it again" in r.getMessage() for r in caplog.records)
     assert uds.get(TIM, "/packages/pdead/evidence/given/1.md", {Stream.VECTORS}).vectors["complete"]
 
@@ -292,7 +292,7 @@ def test_a_slow_embedding_thread_is_waited_for_never_abandoned(monkeypatch):
         assert index.wait_idle(20)
     finally:
         index.embedder.embed = real
-    assert index.build_health()["stuck_waits"] >= 1
+    assert index.stall_report()["stuck_waits"] >= 1
     assert uds.get(TIM, "/packages/pslow/evidence/given/1.md", {Stream.VECTORS}).vectors["complete"]
 
 

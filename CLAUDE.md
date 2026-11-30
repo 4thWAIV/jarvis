@@ -1846,7 +1846,7 @@ backstop against a wait that progresses forever. The Error's reason and
 the wait's record in timing.json (`engine`, `engine_state`, `why`) carry
 the engine's build state: its state, texts waiting, pass, urgent jobs
 queued, the age of its last commit and what its build thread waits on and
-for how long (`VectorIndex.build_health`: `last_commit_age_sec`,
+for how long (`VectorIndex.stall_report`, in the engine health's `stall`: `last_commit_age_sec`,
 `waiting_on`, `waiting_sec`, `urgent_waiting`, `watchdog_fires`,
 `stuck_waits`); with no embedding model the Error says so. A watchdog in
 the engine (`VectorIndex.look_for_stall`, every `WATCHDOG_LOOK_SEC`): with
