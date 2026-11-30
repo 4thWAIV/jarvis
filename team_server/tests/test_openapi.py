@@ -24,6 +24,8 @@ ROUTES = {
     ("put", "/api/v1/attachments/{attachment_id}/bytes"),
     ("post", "/api/v1/attachments/{attachment_id}/finalize"),
     ("get", "/api/v1/messages/{message_id}/attachments/{attachment_id}/content"),
+    ("get", "/api/v1/github/status"), ("post", "/api/v1/github/app/manifest"),
+    ("get", "/api/v1/github/app/installations"), ("delete", "/api/v1/github/app"),
 }
 
 

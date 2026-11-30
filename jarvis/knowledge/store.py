@@ -396,15 +396,20 @@ class Store:
 
     def versions(self, family: int, key: bytes) -> list[Version]:
         """Every version of `key` the store holds, newest first."""
+        return list(self.iter_versions(family, key))
+
+    def iter_versions(self, family: int, key: bytes) -> Iterator[Version]:
+        """Every version of `key`, newest first, each decoded only when the
+        caller takes it (`Segment.iter_versions`): a read of an item's
+        newest few versions, or of the one at a version or time, stops
+        there instead of decoding a history of thousands."""
         mems, segs = self._sources(family)
-        out: list[Version] = []
+        sources: list[Iterator[Version]] = []
         for mem in mems:
             with self._lock:
-                out.extend(mem.versions_of(family, key))
-        for _, seg in segs:
-            out.extend(seg.versions(key))
-        out.sort(key=lambda v: -v.lsn)
-        return out
+                sources.append(iter(mem.versions_of(family, key)))
+        sources += [seg.iter_versions(key) for _, seg in segs]
+        return heapq.merge(*sources, key=lambda v: -v.lsn)
 
     def get(self, family: int, key: bytes, at: Optional[int] = None) -> Optional[Version]:
         """The newest version at or below `at`, or None; a tombstone comes
@@ -446,20 +451,57 @@ class Store:
                 best = found
         return best
 
+    def newest_many(self, family: int, keys: Iterable[bytes], at: Optional[int] = None, *,
+                    live: bool = False) -> dict[bytes, Version]:
+        """`newest` of many keys at once (a batched multi-get): the keys
+        sorted, the memtables first, then each segment once, newest first,
+        asked only for the keys it could still hold a newer version of
+        (`Segment.newest_many`: one pass in key order, each block read
+        once). A key with no version is left out; a tombstone comes back
+        as a Version whose value is None, as `newest` gives it."""
+        wanted = sorted(set(keys))
+        best: dict[bytes, Version] = {}
+        if not wanted:
+            return best
+        mems, segs = self._sources(family)
+        for mem in mems:
+            for key in wanted:
+                with self._lock:
+                    found = mem.versions_of(family, key)
+                for v in found:  # newest first
+                    if (at is None or v.lsn <= at) and not (live and v.value is None):
+                        if key not in best or v.lsn > best[key].lsn:
+                            best[key] = v
+                        break
+        for _, seg in sorted(segs, key=lambda gs: -gs[1].lsn_max):
+            if at is not None and seg.lsn_min > at:
+                continue
+            ask = [k for k in wanted if k not in best or seg.lsn_max > best[k].lsn]
+            if not ask:
+                break
+            for key, v in seg.newest_many(ask, at, live).items():
+                if key not in best or v.lsn > best[key].lsn:
+                    best[key] = v
+        return best
+
     def value(self, family: int, key: bytes, at: Optional[int] = None) -> Optional[bytes]:
         v = self.get(family, key, at)
         return None if v is None else v.value
 
     def scan(self, family: int, start: bytes = b"", end: Optional[bytes] = None,
              at: Optional[int] = None, *, tombstones: bool = False) -> Iterator[Version]:
-        """The newest version of every key in [start, end) at `at`."""
+        """The newest version of every key in [start, end) at `at`. Each
+        segment gives only its newest version of each key at `at`
+        (`Segment.scan_newest`), so a scan over items with long histories
+        never decodes them: listing 24 usage documents read every one of
+        their versions, 4.7 s of CPU a time."""
         mems, segs = self._sources(family)
         sources: list[Iterator[Version]] = []
         for mem in mems:
             with self._lock:
                 sources.append(iter(list(mem.scan(family, start, end))))
         for _, seg in segs:
-            sources.append(seg.scan(start, end))
+            sources.append(seg.scan_newest(start, end, at))
         for v in newest_only(merge(sources), at):
             if v.value is not None or tombstones:
                 yield v

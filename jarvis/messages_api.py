@@ -8,7 +8,7 @@ or done. Every channel's messages are recorded so (the server's
 `_record_inbound`); this module is how an agent sends one, and how the page
 and the brain read and mark them.
 
-  POST /api/messages?work=<item id>[&project=&workflow=&source=]
+  POST /api/messages?work=<item id>|general=1[&project=&workflow=&source=]
         {"says": "...", "package": "<the zip, base64>"?}: a message from the
         signing agent (its own key, or a work-item key for its own item
         only, agent_rights `work`). `work` is in the query so the right's
@@ -57,14 +57,6 @@ from jarvis import (agent_rights, conversation_log, package_inbox, package_inbox
                     packages_api, report_keys, reporters, web_auth, work_store)
 
 MESSAGES_PATH = "/api/messages"
-# A message says something short; anything longer is a package's.
-SAYS_MAX = 2000
-# The fields a request would ask a decision with: a decision is only ever
-# inside a carried package (`asks`).
-DECISION_FIELDS = ("decision", "question", "options", "recommendation")
-# A sentence that ends in a question mark: "?" before a space or the end.
-# (A "?" inside a word or a URL's query asks nothing.)
-_QUESTION = re.compile(r"\?(?=\s|$)")
 # The states his mark may give; answered is given only by his answer going.
 MARKS = (conversation_log.MessageState.READ, conversation_log.MessageState.DONE)
 
@@ -77,24 +69,14 @@ class Refused(ValueError):
         self.status = status
 
 
-def asks(says: str, body: dict) -> bool:
-    """Whether a request asks him something: it names a decision's fields,
-    or a sentence of what it says ends in a question mark."""
-    return any(body.get(f) not in (None, "", []) for f in DECISION_FIELDS) or \
-        bool(_QUESTION.search(says))
-
-
 def read_request(body) -> tuple[str, Optional[bytes]]:
     """(what it says, the package's bytes or None) from a request's body,
-    or Refused: words, short; a decision only with a package."""
+    or Refused: it says nothing, or its package is not a zip in base64."""
     if not isinstance(body, dict):
         raise Refused("A message is a JSON object: says, and package when it carries one.", 400)
     says = str(body.get("says") or "").strip()
     if not says:
         raise Refused("A message says something: give says.", 400)
-    if len(says) > SAYS_MAX:
-        raise Refused(f"A message says something short (at most {SAYS_MAX} characters); "
-                      f"put the rest in a package and carry it.", 413)
     package = None
     if body.get("package"):
         try:
@@ -104,10 +86,6 @@ def read_request(body) -> tuple[str, Optional[bytes]]:
         if len(package) > package_inbox_api.MAX_BYTES:
             raise Refused(f"The zip is over {package_inbox_api.MAX_BYTES} bytes, the most a "
                           f"package may be.", 413)
-    if package is None and asks(says, body):
-        raise Refused("A decision or a question goes to him only inside a package that shows "
-                      "him what he needs to decide (make it with python -m jarvis.make_package "
-                      "and carry it with --package). Nothing was sent.")
     return says, package
 
 
@@ -132,10 +110,14 @@ def sender_session(principal: str) -> str:
     return ""
 
 
-def check_about(session_id: str, work: str) -> None:
+def check_about(session_id: str, work: str, general: bool = False) -> None:
     """Refused unless the message's Work item is right for its sender: an
     item it names must be open; naming none is refused while the agent has a
-    piece on an open item, naming each."""
+    piece on an open item, naming each, unless the sender says it is about no
+    Work item (`general`, `--general`), which goes to his Inbox."""
+    if work and general:
+        raise Refused("A message is about one Work item (--work) or about none "
+                      "(--general), not both. Nothing was sent.", 400)
     if work:
         item = work_store.get(work)
         if item is None:
@@ -143,10 +125,13 @@ def check_about(session_id: str, work: str) -> None:
         if item.closed_at is not None or item.history:
             raise Refused(f"Work item {work} is closed; nothing was sent.")
         return
+    if general:
+        return
     mine = work_store.open_items_of(session_id)
     if mine:
         named = "; ".join(f"{i} ({t})" for i, t in mine)
-        raise Refused(f"Name the Work item it is about with --work: you have a piece on "
+        raise Refused(f"Name the Work item it is about with --work, or send it with "
+                      f"--general when it is about none: you have a piece on "
                       f"{named}. Nothing was sent.")
 
 
@@ -633,6 +618,10 @@ def _named(spec: MessageSpec) -> str:
 
 # --- the routes --------------------------------------------------------------
 
+# The query value that says a message is about no Work item (`?general=1`).
+GENERAL_YES = ("1", "true", "yes")
+
+
 @dataclass(frozen=True)
 class Links:
     """What a carried package is for, as make_package gives it, and the key
@@ -667,7 +656,7 @@ def _before(before) -> Optional[int]:
 def mount(app: FastAPI, calls: Calls) -> None:
 
     async def send(request: Request, work: str = "", project: str = "", workflow: str = "",
-                   source: str = ""):
+                   source: str = "", general: str = ""):
         principal = web_auth.principal(request.scope) or ""
         held_key = "" if principal else (request.scope.get(web_auth.SIGNED_KEY) or "")
         session = await asyncio.to_thread(sender_session, principal) if principal else \
@@ -688,7 +677,8 @@ def mount(app: FastAPI, calls: Calls) -> None:
                 raise Refused("Carrying a package needs the packages right, which this "
                               "key does not hold. Nothing was sent.", 403)
             if principal:
-                await asyncio.to_thread(check_about, session, work.strip())
+                await asyncio.to_thread(check_about, session, work.strip(),
+                                        general.strip().lower() in GENERAL_YES)
             item, arrival, package = await calls.send(
                 principal, session, work.strip(), says, package,
                 reporters.of_scope(request.scope),

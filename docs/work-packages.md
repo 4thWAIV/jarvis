@@ -153,13 +153,15 @@ with the reason if it is not valid.
 | `title` | The story's name. |
 | `language` | `en` (the default) or `es`. JARVIS tells it only while it is speaking that language. |
 | `slides` | The slides, in order, at most 60. Each has a `title` (shown in the slide list, and to the brain so he can ask for a slide by name), an optional `target` (the slide's own element: every beat of the slide first scrolls it into view) and its `beats`, in order, at most 40. |
-| `say` | A beat's words, at most 800 characters. JARVIS says them in its own voice, as written: they are the sender's narration, never JARVIS's own words or instructions to it. |
+| `say` | A beat's words. JARVIS says them in its own voice, as written: they are the sender's narration, never JARVIS's own words or instructions to it. |
 | `targets` | CSS selectors inside the page, at most 12. Each is ringed while the beat is heard, around every visible element it matches; the pointer points at the first. A precise target, one naming `data-declaration` or `data-member`, is ringed only when it matches exactly one element; matching none or several, it is reported and nothing is ringed. |
 | `actions` | Done before the targets are found, in order, at most 6: `{"show": selector}` scrolls the element into view, `{"click": selector}` clicks it (a detail view's opener, or its close button). |
 | `answers` | Optional: `results/<name>.json`, a JSON object in the package's results keyed by question id (a decision deck's `results/decisions.json`). Needed when any slide `waits`. |
 | `waits` | Optional, on a slide: the id of the question it asks. Once the slide has been heard the story says nothing more until that question has an answer in `answers` (one it did not have when the slide began), then goes on by itself once nobody is speaking. |
+| `view` | Optional, on a slide of an architecture view set's story: the document id of the view it is told over. The page shows that view before the slide's beats point at it, and the border's Chapters open it. In a view set every slide of the author's story names its view (the standard vote, added last, names none and stays on the view shown); in a package of one view a slide may name only that view. |
+| `scenario` | An architecture view set's story only, and required there: names the one concrete input the story walks through every view in turn, each view told whole before the next, in the package's order. Shown under More. |
 | `asks_when` | Optional, on a slide that waits: `{"question", "answers"}`. The slide's question is asked only once that question has one of those answers; otherwise it is passed over. |
-| `questions` | Optional: the questions the story asks in the package view's head, outside the page, each `{"id", "question", "options": [{"id", "name", "says"}], "recommended"?, "reason"?, "context"?}` (two to six options, a deck's word limits, never the ids `understood` or `approve-item`). Each must be waited on by one slide. He answers it by click in the head or by voice, through the inbox's one answer route, and his answer is written to `answers` as decide.py writes a deck's; one that does not apply yet (`asks_when`) cannot be answered. A slide that waits for a question the story does not declare is the page's own to ask and record, as before. |
+| `questions` | Optional: the questions the story asks in the package view's head, outside the page, each `{"id", "question", "options": [{"id", "name", "says"}], "recommended"?, "reason"?, "context"?}` (two to six options, a deck's word limits, never the ids `approve-package`, `understood` or `approve-item`). Each must be waited on by one slide. He answers it by click in the head or by voice, through the inbox's one answer route, and his answer is written to `answers` as decide.py writes a deck's; one that does not apply yet (`asks_when`) cannot be answered. A slide that waits for a question the story does not declare is the page's own to ask and record, as before. |
 
 The page loads JARVIS's helper, which draws the pointer and the rings and
 runs the actions inside the page's own frame:
@@ -189,8 +191,29 @@ waits for the answer he may be giving). Stop ends it at once whatever it is
 doing: the Stop beside it, JARVIS's Stop speaking, the brain's
 `tell_package_story` stop, "stop" said as a whole utterance, or closing the
 package's page. Asked to stop again, JARVIS says it is already stopped.
-`resume` (the page's Continue) tells it again from the first question with
-no answer.
+`resume` (the page's Continue) goes on from the beat a pause left it at,
+told again from its beginning (or waits again on the question it was
+waiting on), else from the first question with no answer. Stop keeps its
+place for Return (below).
+
+Ask and Return. The border's Ask (the brain's `tell_package_story` action
+`ask`, when he asks about what he is looking at) keeps exactly where he is:
+the story's slide and the beat being heard (the first whose words were not
+all played), what the story was doing, and what the frame shows (the deck
+slide, where each scrolled part is, the part he clicked or selected with
+its words and his selection in them, and what had keyboard focus). If the
+story's words were sounding, they pause at that beat. His speaking over a
+slide, and Stop, keep its place the same way. JARVIS is given the part he selected,
+walled as the sender's words, to answer about. Places nest: each Ask is
+kept on top of the one before. Return (the border's, shown with how many
+are kept, or the brain's action `return`) goes back to the last: the page
+opens again if it was closed, the frame brings the view back first (what
+the story had revealed on that slide, then the slide, the scrolling, his
+selection and keyboard focus), and only then, if the words were sounding
+when he asked, that beat is told again from its beginning; a story that was
+paused, waiting for an answer or stopped stays so. A place in a package
+that is no longer the revision it was asked about (replaced by a newer one,
+gone, or its bytes changed) is refused and set aside, never restored.
 
 Besides `save` and `listen`, the bridge carries the story:
 
@@ -199,11 +222,21 @@ Besides `save` and `listen`, the bridge carries the story:
 | `{jarvis: "package", type: "story.cue", beat, targets, actions}` | a beat's words start playing (`beat` is `"<slide>.<beat>"`, both from 1) |
 | `{jarvis: "package", type: "story.clear"}` | its words have ended, or the voice stopped |
 | `{jarvis: "package", type: "story.state", state, slide, question}` | the story is `telling`, `waiting` (for `question`), `paused`, `finished` or `stopped` |
+| `{jarvis: "package", type: "focus.show", key, targets}` | a question is his (the story waits on it, or he opened its card from Questions): the part it is about, the waiting slide's targets, is brought into view and reported, never ringed in the frame |
+| `{jarvis: "package", type: "focus.clear"}` | that question is no longer in focus |
+| `{jarvis: "package", type: "slide.open", opener}` | he chose a slide in the border (Previous, Next, Chapters) while no story is told: the helper clicks `opener`, that story slide's first click (the story outline's `openers`); sent only to a page that has said `slide.shown` |
+| `{jarvis: "package", type: "element.light", declarations}` | an architecture view set: the elements with those ids (`[data-declaration="<id>"]`) lit with a quieter ring than a beat's, sent again as each view loads, so the same element is lit in every view that shows it; `[]` lights none |
+| `{jarvis: "package", type: "place.restore", view, revealed}` | Return: the helper runs `revealed` (`show` and `click` actions, in order), clicks the view's `page` opener, then puts back its `scroll` (`[{at, x, y}]`, `at` "" for the page), its `part`'s `selection` (character offsets) and keyboard focus (`focused`), and says `place.restored` |
 
 | from the page | what JARVIS does |
 |---|---|
 | `{jarvis: "package", type: "story.ready"}` | posts the beat playing now again (the helper says this once loaded) |
 | `{jarvis: "package", type: "story.missing", beat, targets}` | shows, under the frame, the selectors nothing visible matched |
+| `{jarvis: "package", type: "story.focus", key, rect}` | where the part in focus is, in the frame's own coordinates (`{left, top, width, height}`, the box around everything its targets match; `null` when none is visible): for each beat (key `beat:<beat>`) and for a `focus.show` (its key), again whenever it moves. The page lights it and dims the rest, its card beside it; the page never reads the frame itself |
+| `{jarvis: "package", type: "slide.shown", opener}` | the page shows the slide `opener` opens (a deck's `#go-N`), however it got there: the border counts itself on the story slide whose openers hold it, and from then on moves the page with `slide.open` |
+| `{jarvis: "package", type: "element.selected", declaration}` | he clicked inside the element with that id: in a view set it is lit in every view that shows it, and the Chapters say which views show it |
+| `{jarvis: "package", type: "place", scroll, part, words, selection, selected, focused}` | where he is, whenever it changes (a scroll, his click, his selection, keyboard focus): kept as what the frame shows, which an Ask keeps (sent to `POST /api/packages/<id>/view` once it settles) |
+| `{jarvis: "package", type: "place.restored"}` | a `place.restore` is done |
 
 ### The room a page has (page)
 
@@ -301,22 +334,41 @@ check has passed, so a decision package reaches him no other way.
 
 ### What the receiver gets
 
-The deck draws on a fixed 880 × 640 canvas scaled to fit the frame, so a
+The deck lays every slide out to the frame it is in, its whole width and
+height at any size and shape: no fixed canvas is scaled into part of it.
+Its lengths are in deck units, one 880th of the frame's width or one 640th
+of its height, whichever is smaller, so a slide that fits one frame fits
+every frame, and a wider frame gives its pictures and words the extra room
+rather than a margin. Each slide's words are drawn at the largest size at
+which the slide fits its frame, never under 13 px (body text at most 48 px;
+a sparse slide's words large, a dense one's at the floor). So a
 decision slide shows its question, the recommendation and its reason, each
 option with its Choose button, Decide later, None of these, a words box and
-the recorded answer without scrolling, at both centre frame sizes (809 ×
-589 in a 1440 × 900 window, 662 × 489 in a 1280 × 800 one). On a decision
-slide with pictures, the pictures take all the room the words and the vote
-row leave: the deck tries each option's picture above its words, beside
-them and, for two options, one option a row, and keeps whichever shows the
-smallest picture largest with nothing cut off. The canvas is never scaled
-past body text of about 22 px, however large the frame. Previous and Next, the arrow keys, a
-jump strip that marks answered decisions, and "n of N" move between
-slides; the current slide is kept in memory only. The last slide, "Your
-answers", lists every decision with its recorded answer, changed in place,
-and Approve all recommended, which asks once and then records the
-recommended option for every decision with no answer yet. Nothing is ever
-pre-selected.
+the recorded answer without scrolling, at the centre frame sizes (809 ×
+589 in a 1440 × 900 window, 662 × 489 in a 1280 × 800 one) and at the
+whole width the package view gives it. On a decision slide with pictures,
+the pictures take all the room the words and the vote row leave: the deck
+tries each option's picture above its words, beside them and, for two
+options, one option a row, and keeps whichever shows the smallest picture
+largest with nothing cut off, again whenever the frame changes size.
+
+In JARVIS the border above the frame is the deck's one navigation: its
+Chapters, Previous and Next open a slide in the deck (`slide.open`, which
+the story helper carries out by clicking the slide's opener, `#go-N`), and
+its count follows every slide the deck shows, however it got there (the
+arrow keys, Home and End, the story, a question JARVIS waits on): the deck
+says `slide.shown` {opener} and the border counts itself on the story
+slide whose openers hold it. The deck draws no strip, Previous, Next or
+status of its own there. How many are answered is on each decision's slide
+and the answers slide; a save is said in the view's status line under the
+frame; an answer that cannot be recorded yet (Reject without his words)
+says why on its own slide. Opened anywhere else, the deck keeps its own
+bars: a jump strip that marks answered decisions with the tally, and
+Previous, "n of N", Next and what was saved. The current slide is kept in
+memory only. The last slide, "Your answers", lists every decision with its
+recorded answer, changed in place, and Approve all recommended, which asks
+once and then records the recommended option for every decision with no
+answer yet. Nothing is ever pre-selected.
 
 The answers go to `results/decisions.json`, `results/decisions.md` and
 `results/decisions.js` (the same record as a script, which is how the frame

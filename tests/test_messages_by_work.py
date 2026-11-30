@@ -107,9 +107,9 @@ def test_items_on_record_before_the_migration_are_kept_and_are_no_message(tmp_pa
 
 # -- the route ----------------------------------------------------------------------------
 
-def _post(client, agent, body, work=""):
-    path = MESSAGES + (f"?work={work}" if work else "")
-    return agent.post(client, path, body)
+def _post(client, agent, body, work="", general=False):
+    from jarvis import message
+    return agent.post(client, MESSAGES + message.query(work, general), body)
 
 
 def _piece(client, agent, wid, key="build"):
@@ -143,17 +143,15 @@ def test_an_agent_sends_a_message_about_its_work_item(wired):
 @pytest.mark.parametrize("body", [
     {"says": "Do you approve the plan?"},
     {"says": "Which one? I need to know."},
-    {"says": "The plan is ready.", "question": "Approve it"},
-    {"says": "The plan is ready.", "options": ["yes", "no"]},
 ])
-def test_a_question_without_a_package_is_refused(wired, body):
+def test_a_question_without_a_package_is_sent(wired, body):
+    """A message is never refused for asking him something without a package."""
     server, *_, folder, home = wired
     client = TestClient(server.app)
     agent = Agent(home, PLAN).onboarded()
     wid = _start_work(client, agent, folder)
     r = _post(client, agent, body, wid)
-    assert r.status_code == 409 and "inside a package" in r.json()["error"]
-    assert cl.work_threads() == []
+    assert r.status_code == 200, r.text
 
 
 def test_a_question_mark_inside_a_url_asks_nothing(wired):
@@ -176,6 +174,12 @@ def test_no_work_item_is_refused_while_the_agent_has_a_piece_on_one(wired):
     r = _post(client, agent, {"says": "A general note."})
     assert r.status_code == 409
     assert wid in r.json()["error"] and "Keys" in r.json()["error"], "names the item"
+    assert "--general" in r.json()["error"], "says how to send one about no item"
+    r = _post(client, agent, {"says": "A general note."}, general=True)
+    assert r.status_code == 200, "said to be about no item, it goes to the Inbox"
+    assert r.json()["message"]["about"] is None
+    assert _post(client, agent, {"says": "x"}, wid, general=True).status_code == 400, \
+        "one item or none, never both"
     other = Agent(home, DIAG).onboarded()
     assert _post(client, other, {"says": "Mine has no piece."}).status_code == 200
     assert _post(client, agent, {"says": "x"}, "work-none").status_code == 404
@@ -193,9 +197,9 @@ def test_only_an_agent_s_own_key_sends_and_a_work_key_only_about_its_own_item(wi
     other = _start_work(client, agent, folder)
     raw = tmp_path / "agent.zip"
     raw.write_bytes(make_zip({"BRIEF.md": "Build it."}, AGENT_PKG))
-    from tests.author_fixtures import sign_authored
+    from tests.signing_fixtures import sign_as_agent
     grant = make_package.add_work_key(raw, wid)
-    sign_authored(raw, raw, agent, PLAN, work_key=grant)
+    sign_as_agent(raw, raw, agent, PLAN, work_key=grant)
     assert send(client, agent, raw.read_bytes(), session=PLAN, work=wid).status_code == 200
     package = work_packages.find(AGENT_PKG["name"])
     worker = WorkKeyAgent(*agent_keys.work_key(package.folder))
@@ -316,8 +320,8 @@ def test_a_package_for_a_work_item_is_a_message_about_it_carrying_it_done_once_c
     wid = _start_work(client, agent, folder)
     raw = tmp_path / "agent.zip"
     raw.write_bytes(make_zip({"BRIEF.md": "Build it."}, AGENT_PKG))
-    from tests.author_fixtures import sign_authored
-    sign_authored(raw, raw, agent, PLAN)
+    from tests.signing_fixtures import sign_as_agent
+    sign_as_agent(raw, raw, agent, PLAN)
     r = send(client, agent, raw.read_bytes(), session=PLAN, work=wid)
     assert r.status_code == 200, r.text
     inbox = r.json()["inbox"]["id"]
@@ -409,5 +413,6 @@ def test_the_command_signs_and_sends(wired, monkeypatch, capsys):
     assert message.main(["--work", wid, "--as", PLAN, "The design is ready."]) == 0
     sent = int(capsys.readouterr().out.strip())
     assert cl.get(sent).about == wid
-    assert message.main(["--work", wid, "--as", PLAN, "Shall I go on?"]) == 1
-    assert "inside a package" in capsys.readouterr().err
+    assert message.main(["--general", "--as", PLAN, "A note about no item."]) == 0
+    assert cl.get(int(capsys.readouterr().out.strip())).about is None
+    assert message.main(["--work", wid, "--as", PLAN, "Shall I go on?"]) == 0

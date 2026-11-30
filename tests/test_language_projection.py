@@ -18,7 +18,7 @@ def test_factory_package_keeps_exact_source_check_and_render(draft, monkeypatch,
     assert package.manifest.brief == "UNDERSTANDING.md"
     assert set(package.manifest.understanding) == {"source.yaml", "check.json", "canonical.json", "index.html", make_package.STORY_FILE}
     assert package.manifest.story == make_package.STORY_FILE
-    assert work_packages.page_file(package, make_package.STORY_FILE) == package_story.encode(package_inbox.with_understood_slide(None, language))
+    assert work_packages.page_file(package, make_package.STORY_FILE) == package_story.encode(package_inbox.with_vote_slide(None, language))
     assert work_packages.page_file(package, "UNDERSTANDING.md").decode() == draft["readable_markdown"]
     assert work_packages.page_file(package, "index.html") == Path(checked["references"]["view"]).read_bytes()
     assert work_packages.page_file(package, "source.yaml").decode() == draft["source"]
@@ -215,7 +215,7 @@ def test_an_authored_story_and_the_handoff_purpose_are_bound_and_told_with_one_v
     assert manifest["purpose"] == PURPOSE, "the package states the handoff's purpose"
     assert (folder / language_projection.AUTHORED_STORY).read_bytes() == raw
     told = package_story.parse((folder / make_package.STORY_FILE).read_bytes())
-    assert [s.waits for s in told.slides] == [None, "clear-enough", package_inbox.UNDERSTOOD_ID]
+    assert [s.waits for s in told.slides] == [None, "clear-enough", package_inbox.VOTE_ID]
 
 
 def test_without_a_story_the_package_is_the_standard_vote_alone_with_its_purpose(draft, tmp_path):
@@ -273,31 +273,6 @@ def test_each_bound_part_changed_alone_is_refused(draft, tmp_path, tamper, said)
         language_projection.folder_gate(folder, communication)
 
 
-@pytest.mark.parametrize("attached, ok", [
-    ("exact", True), ("none", True), ("other-markdown", False), ("other-story", False),
-    ("missing-story", False), ("extra-file", False),
-])
-def test_the_attached_author_source_must_be_the_bound_explanation_and_story(
-        draft, tmp_path, attached, ok):
-    folder, manifest, raw = authored_projection(draft, tmp_path)
-    author = {"package/UNDERSTANDING.md": MARKDOWN, "package/story.json": raw}
-    if attached == "none":
-        author = {}
-    elif attached == "other-markdown":
-        author["package/UNDERSTANDING.md"] = MARKDOWN + b"x"
-    elif attached == "other-story":
-        author["package/story.json"] = raw + b" "
-    elif attached == "missing-story":
-        del author["package/story.json"]
-    elif attached == "extra-file":
-        author["package/notes.md"] = b"notes"
-    if ok:
-        language_projection.gate(folder_read(folder), manifest["communication"], author)
-    else:
-        with pytest.raises(language_documents.DocumentError, match="attached source differs"):
-            language_projection.gate(folder_read(folder), manifest["communication"], author)
-
-
 def test_a_legacy_fresh_author_package_still_opens_with_the_vote_alone(draft, tmp_path):
     """Packages made before the author could write a story: their binding
     has no purpose or story, and they stay readable exactly as they were."""
@@ -306,8 +281,7 @@ def test_a_legacy_fresh_author_package_still_opens_with_the_vote_alone(draft, tm
     edit_json(folder / "package.json", lambda m: m.update(
         purpose="Inspect the checked architecture and discuss its exact canonical source revision."))
     language_projection.folder_gate(folder, manifest["communication"])
-    language_projection.gate(folder_read(folder), manifest["communication"],
-                             {"package/UNDERSTANDING.md": MARKDOWN})
+    language_projection.gate(folder_read(folder), manifest["communication"])
     story = folder / make_package.STORY_FILE
     edit_json(story, lambda s: s["slides"].insert(0, {"title": "x", "beats": [{"say": "x"}]}))
     with pytest.raises(language_documents.DocumentError, match="unchanged factory-generated standard vote"):
@@ -327,7 +301,9 @@ def test_a_story_that_points_waits_for_a_kit_page_that_loads_the_helper(draft, t
             language_projection.project(envelope, tmp_path / "p", MARKDOWN, pointing, PURPOSE, "en")
 
 
-@pytest.mark.parametrize("purpose", ["", "two\nlines\x00", "x" * 301, None])
+@pytest.mark.parametrize("purpose", ["", "two\nlines\x00", None])
 def test_a_fresh_author_projection_needs_the_handoff_purpose(draft, tmp_path, purpose):
+    """No purpose, or one that cannot be printed, is refused; its length is
+    not counted (the 300-character cap went with the stand-in rules)."""
     with pytest.raises(language_documents.DocumentError, match="handoff purpose"):
         language_projection.project(envelope_of(draft), tmp_path / "p", MARKDOWN, None, purpose, "en")

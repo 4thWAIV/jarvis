@@ -29,9 +29,12 @@ An architecture package's author may write a story beside its
 UNDERSTANDING.md. `authored` reads it strictly (no duplicate keys, no field
 the format does not have, nothing the factory owns: its answers file or the
 standard vote), and `compose` is the one composition of it, or of none,
-with the standard vote as its one last slide: the factory writes it and the
+with his vote as its one last slide (the standard vote, or his approval of
+the design where the handoff asks for it): the factory writes it and the
 receiver's gate (language_projection.gate) compares the package's story with
-it byte for byte.
+it byte for byte. A story composed before Got it was retired is still
+recognised there (`compose`'s `legacy`) and asked as the standard vote
+(`current`).
 
 Only the shape is checked here. A selector is a string the frame's helper
 gives to querySelectorAll inside its own sandboxed page; one that matches
@@ -51,11 +54,9 @@ from jarvis import decision_package as _dp, spoken_words
 STORY_MAX_BYTES = 256 * 1024
 MAX_SLIDES = 60
 MAX_BEATS = 40            # in one slide
-MAX_SAY_CHARS = 800       # one beat's words
 MAX_TARGETS = 12          # in one beat
 MAX_ACTIONS = 6           # in one beat
 MAX_SELECTOR_CHARS = 400
-MAX_TITLE_CHARS = 200
 # What a beat may do to the page before its targets are pointed at:
 # `show` scrolls an element into view, `click` clicks one (a detail view's
 # opener or its close button).
@@ -73,20 +74,29 @@ MAX_QUESTIONS = 20
 MAX_OPTIONS = 6
 QUESTION_FIELDS = ("id", "question", "options", "recommended", "reason", "context")
 OPTION_FIELDS = ("id", "name", "says")
-# Ids no story may declare: the standard vote and his approval of an
-# architecture design, which the factory alone adds (package_inbox
-# UNDERSTOOD_ID, APPROVAL_ID), and his review of a Work item
+# Ids no story may declare: the standard vote (his approval of the package,
+# and the retired Got it it replaced) and his approval of an architecture
+# design, which the factory alone adds (package_inbox VOTE_ID,
+# LEGACY_VOTE_ID, APPROVAL_ID), and his review of a Work item
 # (work_api.REVIEW_QUESTION), which an ordinary question must never become.
 # His approval of an architecture design: package_inbox owns its words and
 # answers; named here so the receiver (work_packages) can hold it to
 # architecture packages without reading the inbox.
 APPROVAL_QUESTION = "approve-architecture"
-RESERVED_QUESTIONS = ("understood", "approve-item", APPROVAL_QUESTION)
+# The standard vote, and the retired one (Got it), which no story is ever
+# told with again: `current` reads it as the standard vote.
+VOTE_QUESTION, LEGACY_VOTE_QUESTION = "approve-package", "understood"
+RESERVED_QUESTIONS = (VOTE_QUESTION, LEGACY_VOTE_QUESTION, "approve-item", APPROVAL_QUESTION)
 # What an author's story (beside an architecture package's UNDERSTANDING.md)
 # may hold, at each level, and its size.
 AUTHORED_MAX_BYTES = 128 * 1024
-AUTHORED_FIELDS = ("title", "language", "slides", "questions")
-SLIDE_FIELDS = ("title", "target", "beats", "waits", "asks_when")
+AUTHORED_FIELDS = ("title", "language", "slides", "questions", "scenario")
+SLIDE_FIELDS = ("title", "target", "beats", "waits", "asks_when", "view")
+# An architecture package of several checked views (a view set,
+# language_projection): a slide names the view it is told over by that
+# view's document id, and the story names the one concrete scenario it walks
+# through every view in turn.
+DOCUMENT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}")
 BEAT_FIELDS = ("say", "targets", "actions")
 
 
@@ -114,6 +124,9 @@ class Slide:
     waits: Optional[str] = None                 # the question this slide asks
     # (question, answers): it applies only once that question has one of them
     asks_when: Optional[tuple[str, tuple[str, ...]]] = None
+    # The view of a view set it is told over (its document id); None: the
+    # view shown stays.
+    view: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -141,6 +154,7 @@ class Story:
     slides: tuple[Slide, ...]
     answers: Optional[str] = None               # results/<name>.json
     questions: tuple[Declared, ...] = ()        # answered in the view's head
+    scenario: str = ""                          # a view set's walk-through
 
     def declared(self, question: str) -> Optional[Declared]:
         return next((q for q in self.questions if q.id == question), None)
@@ -176,23 +190,60 @@ class Story:
         runs its own actions; its targets are what is pointed at."""
         slide = self.slides[number - 1]
         go = [{"show": slide.target}] if slide.target else []
+        # A view set's slide names its view: the page shows that view before
+        # the beat is pointed at in it.
+        view = {"view": slide.view} if slide.view else {}
         return [(beat.say, {"package": package_id, "beat": f"{number}.{n}", "slide": number,
-                            "targets": list(beat.targets),
-                            "actions": go + [{kind: sel} for kind, sel in beat.actions]})
+                            "say": beat.say, "targets": list(beat.targets),
+                            "actions": go + [{kind: sel} for kind, sel in beat.actions], **view})
                 for n, beat in enumerate(slide.beats, 1)]
 
     def outline(self) -> dict:
-        """What the page shows of it: its title and its slides' titles."""
-        return {"title": self.title, "language": self.language,
-                "slides": [s.title for s in self.slides],
-                "asks": [n for n, s in enumerate(self.slides, 1) if s.waits]}
+        """What the page shows of it: its title, its slides' titles, the
+        slides that ask, and for each question a slide waits on the part of
+        the page it is about (`focus`): that slide's beats' targets, else
+        its own element, else none (the page's focus layer, PackageFocus.tsx,
+        lights it while the question is his), and each slide's `openers`:
+        what its beats click, in order, once each. The page's border opens
+        a slide with its first opener and, when the page says it shows one
+        (a deck's `slide.shown`), counts itself on the slide that clicks it,
+        so the border and the page never disagree on where they are.
+        A view set's story adds `views` (each slide's view, or None) and
+        its `scenario`: the border's chapters move between the views."""
+        shown = {"title": self.title, "language": self.language,
+                 "slides": [s.title for s in self.slides],
+                 "asks": [n for n, s in enumerate(self.slides, 1) if s.waits],
+                 "focus": {s.waits: _about(s) for s in self.slides if s.waits},
+                 "openers": [_openers(s) for s in self.slides]}
+        if any(s.view for s in self.slides):
+            shown["views"] = [s.view for s in self.slides]
+        if self.scenario:
+            shown["scenario"] = self.scenario
+        return shown
 
 
-def _text(value, what: str, limit: int) -> str:
+def _openers(slide: Slide) -> list[str]:
+    """What a slide's beats click, in order and once each: the controls
+    that bring its part of the page up (a deck's #go-N)."""
+    return list(dict.fromkeys(sel for beat in slide.beats for kind, sel in beat.actions
+                              if kind == "click"))
+
+
+def _about(slide: Slide) -> list[str]:
+    """The part of the page a waiting slide's question is about: every
+    target its beats ring, in order and once each, else the slide's own
+    element, else nothing."""
+    targets = list(dict.fromkeys(t for beat in slide.beats for t in beat.targets))
+    return targets or ([slide.target] if slide.target else [])
+
+
+def _text(value, what: str, limit: int | None = None) -> str:
+    """Words the author wrote: present and free of control characters. Only
+    a selector has a limit; the story file's own size bounds the rest."""
     if not isinstance(value, str) or not value.strip():
         raise StoryError(f"{what} is missing.")
     value = value.strip()
-    if len(value) > limit:
+    if limit is not None and len(value) > limit:
         raise StoryError(f"{what} is longer than {limit} characters.")
     if any(ord(c) < 32 and c not in "\n\t" for c in value):
         raise StoryError(f"{what} has control characters in it.")
@@ -229,7 +280,7 @@ def _beat(raw, where: str) -> Beat:
                              f"{', '.join(f'{{{a!r}: selector}}' for a in ACTIONS)}.")
         kind, selector = next(iter(action.items()))
         actions.append((kind, _selector(selector, f"{where}'s action {n}")))
-    return Beat(_text(raw.get("say"), f"{where}'s say", MAX_SAY_CHARS), targets, tuple(actions))
+    return Beat(_text(raw.get("say"), f"{where}'s say"), targets, tuple(actions))
 
 
 def _question(value, what: str) -> str:
@@ -248,13 +299,6 @@ def _asks_when(raw, where: str) -> Optional[tuple[str, tuple[str, ...]]]:
             tuple(_question(a, f"{where}'s asks_when answer") for a in answers))
 
 
-def _line(value, what: str, limit: int) -> str:
-    text = _text(value, what, limit)
-    if "\n" in text:
-        raise StoryError(f"{what} is not one line.")
-    return text
-
-
 def _declared(raw, n: int) -> Declared:
     """One question a story declares: {"id", "question", "options": [{"id",
     "name", "says"}], "recommended"?, "reason"?, "context"?}, held to the
@@ -271,11 +315,9 @@ def _declared(raw, n: int) -> Declared:
                          f"standard vote is added by the factory, and an ordinary question is "
                          f"never a review.")
     where = f"Question {ident}"
-    question = _line(raw.get("question"), f"{where}'s question", _dp.CAPS["question"])
-    reason = ("" if raw.get("reason") is None
-              else _line(raw["reason"], f"{where}'s reason", _dp.CAPS["reason"]))
-    context = ("" if raw.get("context") is None
-               else _line(raw["context"], f"{where}'s context", _dp.CAPS["context"]))
+    question = _text(raw.get("question"), f"{where}'s question")
+    reason = "" if raw.get("reason") is None else _text(raw["reason"], f"{where}'s reason")
+    context = "" if raw.get("context") is None else _text(raw["context"], f"{where}'s context")
     options = []
     for m, o in enumerate(_list(raw.get("options"), f"{where}'s options", MAX_OPTIONS,
                                 required=True), 1):
@@ -285,10 +327,8 @@ def _declared(raw, n: int) -> Declared:
         oid = _question(o.get("id"), f"{owhere}'s id")
         if oid in _dp.RESERVED:
             raise StoryError(f"{owhere}'s id may not be {', '.join(_dp.RESERVED)}.")
-        options.append(Option(oid, _line(o.get("name"), f"{owhere}'s name",
-                                         _dp.CAPS["option name"]),
-                              _line(o.get("says"), f"{owhere}'s says",
-                                    _dp.CAPS["option says"])))
+        options.append(Option(oid, _text(o.get("name"), f"{owhere}'s name"),
+                              _text(o.get("says"), f"{owhere}'s says")))
     if len(options) < 2:
         raise StoryError(f"{where} needs at least two options.")
     if len({o.id for o in options}) != len(options):
@@ -323,12 +363,15 @@ def parse(raw: bytes) -> Story:
         target = raw_slide.get("target")
         beats = _list(raw_slide.get("beats"), f"{where}'s beats", MAX_BEATS, required=True)
         waits = raw_slide.get("waits")
+        view = raw_slide.get("view")
+        if view is not None and (not isinstance(view, str) or not DOCUMENT_ID.fullmatch(view)):
+            raise StoryError(f"{where}'s view is not a document id.")
         slides.append(Slide(
-            _text(raw_slide.get("title"), f"{where}'s title", MAX_TITLE_CHARS),
+            _text(raw_slide.get("title"), f"{where}'s title"),
             None if target is None else _selector(target, f"{where}'s target"),
             tuple(_beat(b, f"{where}, beat {m}") for m, b in enumerate(beats, 1)),
             None if waits is None else _question(waits, f"{where}'s waits"),
-            _asks_when(raw_slide.get("asks_when"), where)))
+            _asks_when(raw_slide.get("asks_when"), where), view))
     answers = body.get("answers")
     if answers is not None and (not isinstance(answers, str) or not ANSWERS.fullmatch(answers)):
         raise StoryError("The story's answers is not results/<name>.json.")
@@ -349,8 +392,10 @@ def parse(raw: bytes) -> Story:
     for q in declared:
         if q.id not in asked:
             raise StoryError(f"Question {q.id} is declared, but no slide waits for it.")
-    return Story(_text(body.get("title"), "The story's title", MAX_TITLE_CHARS), language,
-                 tuple(slides), answers, declared)
+    scenario = ("" if body.get("scenario") is None
+                else _text(body["scenario"], "The story's scenario"))
+    return Story(_text(body.get("title"), "The story's title"), language,
+                 tuple(slides), answers, declared, scenario)
 
 
 # -- an author's story, and the one composition with the standard vote ----------------
@@ -375,7 +420,7 @@ def authored(raw: bytes) -> dict:
     AUTHORED_MAX_BYTES of UTF-8 JSON with no key twice, only the format's own
     fields, every slide's question declared (answered in the view's head:
     the canonical page asks nothing itself), and nothing the factory owns:
-    no `answers` file and no standard vote (`understood`), which `compose`
+    no `answers` file and no standard vote (`approve-package`), which `compose`
     adds once. Its slides and questions are checked as any story's once
     composed. The story as a dict, or StoryError saying what to change."""
     if len(raw) > AUTHORED_MAX_BYTES:
@@ -412,38 +457,112 @@ def authored(raw: bytes) -> dict:
         if waits in RESERVED_QUESTIONS or on in RESERVED_QUESTIONS:
             raise StoryError(f"Slide {n} uses a reserved question "
                              f"({', '.join(RESERVED_QUESTIONS)}): the factory adds the "
-                             f"standard vote once, last.")
+                             f"standard vote (or his approval) once, last.")
         if waits is not None and waits not in declared:
             raise StoryError(f"Slide {n} waits for a question the story does not declare in "
                              f"its questions.")
     return body
 
 
-def compose(story: Optional[dict], language: str, approval: bool = False) -> bytes:
-    """THE composition of a page's story with the standard vote as its one
-    last slide, in `language`, encoded: an author's story (`authored`) or
-    none. With `approval` (an architecture package whose handoff asks for
-    his approval) the factory's approval slide (package_inbox.APPROVAL_ID)
-    comes once, just before the vote. Checked as any story is, count and
+def compose(story: Optional[dict], language: str, approval: bool = False,
+            legacy: bool = False) -> bytes:
+    """THE composition of a page's story with his vote last, in `language`,
+    encoded: an author's story (`authored`) or none. With `approval` (an
+    architecture package whose handoff asks for his approval) the factory's
+    approval slide (package_inbox.APPROVAL_ID) is its last slide, and that
+    is his vote: Approve or Request changes already, so no second approval
+    (`approve-package`) follows it. Without, the standard vote's slide
+    (package_inbox.vote_slide) is last. Checked as any story is, count and
     size, after composition; the factory writes these bytes and the gate
     compares them. With no story and no approval it is exactly the standard
-    vote alone, as every such package before had."""
+    vote alone.
+
+    `legacy` is the composition packages carried before Got it was retired
+    (the retired vote last, after the approval slide when there was one):
+    never written, only what the gate recognises in a package delivered
+    before, which is then asked as the standard vote (`current`)."""
     from jarvis import package_inbox
     if story is not None:
         if story.get("language", language) != language:
             raise StoryError(f"The story is not in {language}, the language it is told in.")
         story = {**story, "language": language}
-    told = package_inbox.with_understood_slide(story, language)
-    if approval:
-        told["slides"].insert(len(told["slides"]) - 1, package_inbox.approval_slide(language))
+    if legacy:
+        told = package_inbox.with_vote_slide(story, language)
+        told["slides"][-1] = package_inbox.legacy_vote_slide(language)
+        if approval:
+            told["slides"].insert(len(told["slides"]) - 1, package_inbox.approval_slide(language))
+        last = package_inbox.LEGACY_VOTE_ID
+    elif approval:
+        told = package_inbox.with_vote_slide(story, language)
+        told["slides"][-1] = package_inbox.approval_slide(language)
+        last = package_inbox.APPROVAL_ID
+    else:
+        told = package_inbox.with_vote_slide(story, language)
+        last = package_inbox.VOTE_ID
     encoded = encode(told)
     parsed = parse(encoded)
     waits = [s.waits for s in parsed.slides]
-    if waits.count(package_inbox.UNDERSTOOD_ID) != 1 or waits[-1] != package_inbox.UNDERSTOOD_ID:
-        raise StoryError("The composed story must end with the one standard vote.")
+    if waits.count(last) != 1 or waits[-1] != last:
+        raise StoryError("The composed story must end with his one vote.")
     if waits.count(package_inbox.APPROVAL_ID) != (1 if approval else 0):
-        raise StoryError("Only the factory asks his approval, once, before the vote.")
+        raise StoryError("Only the factory asks his approval, once.")
+    if not legacy and package_inbox.LEGACY_VOTE_ID in waits:
+        raise StoryError("Got it is retired: no story asks it.")
     return encoded
+
+
+def walk_problem(story: Optional[dict], views: tuple[str, ...]) -> Optional[str]:
+    """What is wrong with an author's story (`authored`) for an
+    architecture package of `views` (its checked documents' ids, in the
+    package's order), or None. One view: a slide may name only that view,
+    and nothing more is asked. Several (a view set): one concrete scenario
+    walked through every view in turn, the "+1" that ties the views
+    together: the story names its `scenario` (one line), every slide names
+    its view, each view has at least one slide, and the views come in the
+    package's order, each told whole before the next."""
+    slides = [s for s in (story or {}).get("slides") or [] if isinstance(s, dict)]
+    named = [s.get("view") for s in slides]
+    if len(views) < 2:
+        if any(v is not None and v not in views for v in named):
+            return "A slide names a view this package does not hold."
+        return None
+    if story is None:
+        return (f"A view set of {len(views)} views needs a story that walks one concrete "
+                f"scenario through every view in turn.")
+    scenario = story.get("scenario")
+    if not isinstance(scenario, str) or not scenario.strip():
+        return (f"A view set's story names its scenario: the one concrete input it walks "
+                f"through every view.")
+    for n, view in enumerate(named, 1):
+        if view not in views:
+            return (f"Slide {n} names no view of this set: every slide of a view set's story "
+                    f"names its view ({', '.join(views)}).")
+    order = [views.index(v) for v in named]
+    if order != sorted(order):
+        return ("The story walks the views out of order: tell each view whole, in the "
+                f"package's order ({', '.join(views)}).")
+    missing = [v for v in views if v not in named]
+    if missing:
+        return f"The scenario never reaches view {', '.join(missing)}: walk it through every view."
+    return None
+
+
+def current(story: Story) -> Story:
+    """A story as it is told and asked now: a slide waiting on the retired
+    vote (Got it, `understood`, in a package delivered before it was
+    retired) is the standard vote's slide in the story's language, waiting
+    on `approve-package`, so nothing asks Got it again; its other slides
+    and questions (his approval of an architecture design among them) are
+    asked as before. A story with no such slide is returned as it is."""
+    if not any(s.waits == LEGACY_VOTE_QUESTION for s in story.slides):
+        return story
+    from jarvis import package_inbox
+    shown = package_inbox.vote_slide(story.language)
+    slides = tuple(s if s.waits != LEGACY_VOTE_QUESTION else Slide(
+        shown["title"], s.target, tuple(Beat(b["say"], (), ()) for b in shown["beats"]),
+        VOTE_QUESTION, s.asks_when, s.view) for s in story.slides)
+    return Story(story.title, story.language, slides, story.answers, story.questions,
+                 story.scenario)
 
 
 def target(declaration: str, member: Optional[str] = None, part: Optional[str] = None) -> str:

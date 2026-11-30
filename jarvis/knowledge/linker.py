@@ -174,6 +174,8 @@ class Linker:
                 doc = self.docs.by_ordinal(o)
                 if doc is None or doc.get("_kind") != kinds.ITEM or not doc.get("_content"):
                     continue
+                if doc.get("no_graph") is True:
+                    continue                      # an ignore file keeps it out of the graph
                 if doc["_key"].startswith(TOPICS + "/"):
                     continue                      # a topic's own words are not a mention of it
                 content = self._content(doc["_key"]) or {}
@@ -225,6 +227,10 @@ class Linker:
             self.items.transact({"by": {"person": OWNER, "model": MODEL}, "writes": writes[i:i + BATCH],
                                  "change": "linked", "summary": "the linker's mentions"})
 
+    # Set by the engine: waits while a search runs (the background lane is
+    # held then, Engine.searching).
+    wait_free = staticmethod(lambda: None)
+
     def run(self) -> dict:
         topics = self.topics()
         self._sync_nodes(topics)
@@ -232,6 +238,7 @@ class Linker:
         proposals: dict[str, dict] = {}
         names: dict[str, list[str]] = {}
         for topic in topics:
+            self.wait_free()
             exact = list(dict.fromkeys([topic.name] + topic.aliases("exact")))
             ambiguous = topic.aliases("ambiguous")
             turned_down = set(topic.links("not_linked"))

@@ -78,6 +78,9 @@ MODES = {CONVERSATION: "skill", AGENT: "brief", PAGE: "entry"}
 _JARVIS_FIELDS = ("purpose", "returns", "runs", *MODES.values())
 # The optional story a page package tells (package_story.py).
 STORY = "story"
+# The standard vote a page package carries (package_inbox.VOTE_ID), named in
+# its package.json by make_package.
+VOTE = "approve-package"
 # The room a page package's page is made for (package.json `layout`): the
 # centre as it is, or "wide", made for the takeover (the page offers to let
 # it take over the page; he chooses). Only a page package has one.
@@ -101,7 +104,9 @@ class Manifest:
     """A package's package.json. `runs` is one of MODES; the file it needs
     (`skill`, `brief` or `entry`) is required, the other two optional. A
     page package may name a `story` file too, and the `layout` its page is
-    made for (LAYOUTS; "centre" when it says none)."""
+    made for (LAYOUTS; "centre" when it says none). `vote` is the standard
+    vote a page carries (VOTE, his approval of the package), asked at the
+    package view's Done, never as a slide: make_package sets it."""
     name: str
     version: str
     purpose: str
@@ -114,6 +119,7 @@ class Manifest:
     layout: str = LAYOUTS[0]
     understanding: Optional[dict[str, str]] = None
     communication: Optional[dict] = None
+    vote: Optional[str] = None
 
     @classmethod
     def parse(cls, raw: bytes) -> "Manifest":
@@ -167,6 +173,11 @@ class Manifest:
             if not isinstance(communication, dict) or communication.get("kind") not in {"general", "architecture"}:
                 raise PackageError("Its communication metadata must declare general or architecture.")
             fields["communication"] = communication
+        vote = body.get("vote")
+        if vote is not None:
+            if vote != VOTE or runs != PAGE:
+                raise PackageError(f"Its package.json's vote is not {VOTE!r} on a page package.")
+            fields["vote"] = vote
         return cls(returns=tuple(returns), runs=runs, understanding=understanding or None, **fields)
 
     def named_files(self) -> dict[str, str]:
@@ -180,6 +191,7 @@ class Manifest:
                            **({"layout": self.layout} if self.layout != LAYOUTS[0] else {}),
                            **({"understanding": self.understanding} if self.understanding else {}),
                            **({"communication": self.communication} if self.communication is not None else {}),
+                           **({"vote": self.vote} if self.vote else {}),
                            "returns": list(self.returns)}, indent=2)
 
 
@@ -211,6 +223,14 @@ class Package:
         return self.folder.name
 
     @property
+    def layout_checked(self) -> bool:
+        """A page JARVIS laid out and proved (a deck: its layout proof,
+        presentation_proof); False for a hand-made page, whose own layout
+        nobody checked. Only a page has a layout."""
+        from jarvis import presentation_proof
+        return (self.folder / presentation_proof.PROOF_FILE).is_file()
+
+    @property
     def source(self) -> str:
         """The start of the attachment id it was first unpacked from."""
         return (self.sources[0] if self.sources else self.id.rsplit("-", 1)[-1])[:8]
@@ -229,12 +249,14 @@ class Package:
 
     def story(self) -> Optional[package_story.Story]:
         """The story it tells, or None for a package without one; a story
-        file changed since it was unpacked and no longer valid is refused."""
+        file changed since it was unpacked and no longer valid is refused.
+        As it is told now: the retired Got it slide of a package delivered
+        before is the standard vote (package_story.current)."""
         if not self.manifest.story:
             return None
         try:
             raw = page_file(self, self.manifest.story)
-            return package_story.parse(raw)
+            return package_story.current(package_story.parse(raw))
         except package_story.StoryError as e:
             raise PackageError(f"{self.id}'s story cannot be told: {e}") from None
 
@@ -320,17 +342,7 @@ def recognise(archive: zipfile.ZipFile, listing: bundle_archive.Listing) -> Reco
             if member is None:
                 raise ValueError(f"The architecture package is missing {name}.")
             return bundle_archive.read_member(archive, member, limit=PAGE_FILE_MAX_BYTES)
-        # The fresh author's source the zip carries (author_proof.attach),
-        # by its path under .jarvis/author/: the gate holds it to the
-        # explanation and story the canonical revision binds.
-        author = None
-        if isinstance(communication, dict) and communication.get("kind") == "architecture":
-            from jarvis.author_proof import FOLDER
-            prefix = f"{root}{'/'.join(FOLDER)}/"
-            author = {path[len(prefix):]: bundle_archive.read_member(
-                          archive, member, limit=PAGE_FILE_MAX_BYTES)
-                      for path, member in files.items() if path.startswith(prefix)}
-        gate(read_architecture, communication, author)
+        gate(read_architecture, communication)
     except (ValueError, OSError, bundle_archive.ArchiveError) as e:
         return Recognition(None, root, f"Architecture publication refused: {e}")
     for key, named in manifest.named_files().items():

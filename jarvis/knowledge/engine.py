@@ -13,13 +13,16 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Optional
+from contextlib import contextmanager
+from typing import Iterator, Optional
 
 from jarvis.knowledge import lanes, oscompat
 
 log = logging.getLogger("jarvis.knowledge.engine")
 
 CARDS_REFRESH_SEC = 600.0
+ROUTE_TIMES_WINDOW_SEC = 300.0     # the engine's health shows each route's last five minutes
+ROUTE_TIMES_BUCKET_SEC = 60.0
 SNAPSHOT_EVERY_SEC = 24 * 3600.0   # a snapshot a day: the engine holds records and their history
 
 
@@ -45,6 +48,57 @@ def lock_is_free(directory: Path) -> bool:
         os.close(fd)
 
 
+class RouteTimes:
+    """Each route's requests over the last `window` seconds: how many, their
+    seconds in all and the slowest, kept in buckets of `bucket` seconds and
+    shown in the engine's health (`routes`), so what keeps a busy engine
+    busy is seen on a live engine without raising its logging."""
+
+    def __init__(self, window: float = ROUTE_TIMES_WINDOW_SEC, bucket: float = ROUTE_TIMES_BUCKET_SEC,
+                 clock=time.monotonic) -> None:
+        self.window = window
+        self.bucket = bucket
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._buckets: list[tuple[float, dict[str, list]]] = []   # (start, route -> [count, seconds, max])
+
+    def _trim(self, now: float) -> None:
+        while self._buckets and self._buckets[0][0] <= now - self.window - self.bucket:
+            self._buckets.pop(0)
+
+    def record(self, route: str, seconds: float) -> None:
+        now = self._clock()
+        start = now - now % self.bucket
+        with self._lock:
+            if not self._buckets or self._buckets[-1][0] != start:
+                self._buckets.append((start, {}))
+                self._trim(now)
+            entry = self._buckets[-1][1].setdefault(route, [0, 0.0, 0.0])
+            entry[0] += 1
+            entry[1] += seconds
+            entry[2] = max(entry[2], seconds)
+
+    def snapshot(self) -> dict:
+        """The routes of the window (its whole buckets and the one under
+        way), the busiest first by seconds."""
+        now = self._clock()
+        out: dict[str, list] = {}
+        with self._lock:
+            self._trim(now)
+            for start, routes in self._buckets:
+                if start <= now - self.window - self.bucket:
+                    continue
+                for route, (count, seconds, slowest) in routes.items():
+                    have = out.setdefault(route, [0, 0.0, 0.0])
+                    have[0] += count
+                    have[1] += seconds
+                    have[2] = max(have[2], slowest)
+        ranked = sorted(out.items(), key=lambda kv: -kv[1][1])
+        return {"window_s": self.window,
+                "routes": {r: {"count": c, "seconds": round(t, 3), "max_s": round(m, 3)}
+                           for r, (c, t, m) in ranked}}
+
+
 class Engine:
     def __init__(self, directory: Path, lock_fd: int) -> None:
         self.directory = directory
@@ -52,6 +106,10 @@ class Engine:
         self.boot_id = uuid.uuid4().hex
         self.started = time.time()
         self.pace = "free"
+        # Searches running now: while any runs the background lane is held
+        # (`searching`), as it is while the pace holds.
+        self._searches = 0
+        self._searches_cond = threading.Condition()
         self._closed = False
         self._close_lock = threading.Lock()
         self.store = None  # the storage core, opened by open()
@@ -67,6 +125,7 @@ class Engine:
         self.rights = None    # AccessRights at paths (rights.py)
         # (monotonic time, health) kept by serve's health thread, if it runs.
         self.held_health: Optional[tuple[float, dict]] = None
+        self.route_times = RouteTimes()   # recorded by serve.dispatch
 
     @classmethod
     def open(cls, directory: Path) -> "Engine":
@@ -110,6 +169,7 @@ class Engine:
         from jarvis.knowledge.linker import Linker
         self.linker = Linker(self.docs, self.graph, self.lexical, self.transaction)
         self.linker.items = self.items
+        self.linker.wait_free = self.wait_for_searches
         self._link_lock = threading.Lock()
         from jarvis.knowledge.cards import Cards
         self.cards = Cards(self)
@@ -132,7 +192,8 @@ class Engine:
                 "vectors": self.vectors.health() if self.vectors else {},
                 "cards": self.cards.health() if self.cards else {},
                 "advisor": self.advisor.health() if self.advisor else {},
-                "items": self.items.health() if self.items else {}}
+                "items": self.items.health() if self.items else {},
+                "routes": self.route_times.snapshot()}
 
     def indexing_enabled(self) -> bool:
         from jarvis import knowledge_settings
@@ -147,10 +208,53 @@ class Engine:
         if mode not in ("hold", "free"):
             raise ValueError("pace is hold or free")
         self.pace = mode
-        if self.store is not None:
-            self.store.set_paused(mode == "hold")
+        self._apply_hold()
         if self.vectors is not None:
-            self.vectors.set_paused(mode == "hold" or not self.indexing_enabled())
+            self.vectors.set_paused(not self.indexing_enabled())
+
+    def held(self) -> bool:
+        """Whether the background lane is held: the pace holds, or a search
+        is running."""
+        return self.pace == "hold" or self._searches > 0
+
+    def _apply_hold(self) -> None:
+        held = self.held()
+        if self.store is not None:
+            self.store.set_paused(held)
+        if self.vectors is not None:
+            # Held, the background build waits; a package's evidence, urgent,
+            # goes on (vectors.VectorIndex.set_held).
+            self.vectors.set_held(held)
+
+    @contextmanager
+    def searching(self) -> Iterator[None]:
+        """A search in the fast lane (construction-drafts "Knowledge
+        search: no deadline that drops results"): it runs on its request
+        thread at normal priority, and while any search runs the background
+        lane (the vector build, compaction, the linker, maintenance) is
+        held, then freed with the last."""
+        with self._searches_cond:
+            self._searches += 1
+            first = self._searches == 1
+        if first:
+            self._apply_hold()
+        try:
+            with lanes.foreground():
+                yield
+        finally:
+            with self._searches_cond:
+                self._searches -= 1
+                last = self._searches == 0
+                self._searches_cond.notify_all()
+            if last:
+                self._apply_hold()
+
+    def wait_for_searches(self) -> None:
+        """For a background step (the linker's next topic): until no search
+        runs."""
+        with self._searches_cond:
+            while self._searches > 0 and not self._closed:
+                self._searches_cond.wait(1.0)
 
     def transaction(self, body: dict) -> int:
         """One atomic write: documents put and deleted together; readers see
@@ -217,28 +321,28 @@ class Engine:
     def maintain(self) -> None:
         """One maintenance step, run by the engine's own timer in the
         background lane (serve._maintenance) while the floor is free: flush on the time rule, then compact a full tier."""
-        if self.pace == "hold" or self.store is None or not self.store.writable:
+        if self.held() or self.store is None or not self.store.writable:
             return
         self.store.maybe_flush()
-        if self.pace == "free" and self.store.pick_tier():
+        if not self.held() and self.store.pick_tier():
             self.store.compact()
         if self.vectors is not None:
             enabled = self.indexing_enabled()
             self.vectors.set_paused(not enabled)
-        if self.pace == "free" and self.vectors is not None and enabled:
+        if not self.held() and self.vectors is not None and enabled:
             if self.vectors.embedder is None:
                 from jarvis.knowledge import embedder
                 self.vectors.attach(embedder.current())
             self.vectors.warm()
-        if self.pace == "free":
+        if not self.held():
             age = self.store.newest_snapshot_age()
             if age is None or age >= SNAPSHOT_EVERY_SEC:
                 self.store.snapshot()
-        if self.pace == "free" and self.cards is not None and \
+        if not self.held() and self.cards is not None and \
                 time.monotonic() - self._cards_refreshed >= CARDS_REFRESH_SEC:
             self._cards_refreshed = time.monotonic()
             self.cards.refresh()
-        if self.pace == "free" and self.advisor is not None and self.advisor.due():
+        if not self.held() and self.advisor is not None and self.advisor.due():
             self.advisor.save()
             self.advisor.advise(rebuild=self.rebuild_indexes)
 

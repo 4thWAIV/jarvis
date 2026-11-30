@@ -2,38 +2,68 @@
 
     python -m jarvis.make_package --handoff HANDOFF.json --engine claude|codex
                                   --session ID [--project P] [--workflow ID] [--work ID]
-                                  [--check-only] [--example [decisions|presentation]]
-                                  [--document ID --revision REV]
+                                  [--check-only] [--fill-assets] [--example [decisions|presentation|visuals]]
+                                  [--document ID --revision REV]... [--start]
+    python -m jarvis.make_package --start --handoff HANDOFF.json --session ID
+                                  [--work ID | --general] [--workflow ID] [--project P]
+                                  [--document ID --revision REV]...
+    python -m jarvis.make_package --status JOB --session ID
+    python -m jarvis.make_package --answer JOB --reply ID=TEXT [--reply ID=TEXT ...] --session ID
+    python -m jarvis.make_package --rerun JOB --session ID
+    python -m jarvis.make_package --withdraw INBOX_ID --session ID
+
+`--start` asks JARVIS for the package (package_request.py): the handoff is
+sent signed with the session's own key, JARVIS checks it at once (a bad one
+is refused, saying each problem), records who asked from the signature and
+the job with its run (package_jobs.py), and runs it itself; the job, the
+package and the run come back at once. `--status` follows it, and when the
+run has asked its sender questions (waiting_on_sender) `--answer` gives the
+answers and the run goes on. A run that cannot go on is in Error: `--status`
+says the step, why, what was tried and what would fix it. `--rerun` asks for
+the package again after a run that ended in Error or failed, with no new
+answers: the next run reuses every step whose inputs are unchanged (the step
+cache, step_cache.py), so it goes on from the step that stopped.
 
 docs/making-a-package.md is the whole of how to use it. In short:
 
-- CONTENT.json is a deck, drawn by the shared deck
-  (examples/packages/decision-deck/). With `decisions` it is a decision
-  package; with only `slides` it is a presentation (an update), which ends
-  with the standard vote (package_inbox.understood: Got it / I have
-  questions, in the deck's language or the one in force). Everything that can be worked out is (decision_package.expand).
-- FOLDER is a hand-made package (a page of its own, an agent's brief or a
-  conversation's skill). Its package.json needs only `purpose`; the rest is
-  worked out from the files there. A page whose story asks nothing (or that
-  has no story) gets the same vote as its story's last slide. An agent or
-  conversation package cannot carry a vote, so it may not name a Work item.
+- PRESENTATION.yaml (presentation/1) is a deck: the author writes words,
+  structure, pictures by path, narration and decisions, and names one of
+  JARVIS's layouts for each slide (layout_spec); JARVIS lays it out in its
+  own theme and proves, without a browser, that every picture is real and
+  readable at every frame, the story points only at what the deck draws
+  and the renderer is its own (presentation_proof). With
+  `decisions` it is a decision package, else a presentation; both carry
+  the standard vote (package_inbox.vote: Approve / Reject with his words),
+  asked at the package view's Done, never as a slide. Got it is retired: a
+  source that declares it (`understood`), or the vote itself, is refused.
+  content.json decks are no longer made (JSON_DECK_RETIRED).
+- FOLDER is a hand-made package (a page of its own for a working tool, an
+  agent's brief or a conversation's skill). Its package.json needs only
+  `purpose`; the rest is worked out from the files there. Every page
+  carries the same vote, named in its package.json (`vote`) and asked at
+  Done. An agent or conversation package cannot carry a vote, so it may
+  not name a Work item.
+- A deck is a briefing: only JARVIS's package workflow makes one, from a
+  request (`--start`); the fresh author here writes none, and one it
+  writes is refused (package_author.BRIEFING_BY_REQUEST; workflow.yaml
+  deliver only_way_in).
 - `--document ID --revision REV` is a canonical architecture document an
   agent checked with `python -m jarvis.language_document validate`: the
   package is JARVIS's projection of that exact checked revision
   (language_projection.project, the brain's publish shares it) around the
-  fresh author's plain explanation, `package/UNDERSTANDING.md`, which is
-  what the author proof covers. It goes on the document's own Work item.
+  fresh author's plain explanation, `package/UNDERSTANDING.md`. It goes on
+  the document's own Work item.
+  Given more than once (each --document with its --revision, in order) it
+  is a view set: one package of several checked views of the same system
+  on the same Work item, the first its own revision, its story walking one
+  scenario through every view in turn.
 
 The command launches a fresh author first, on the engine his package-author setting gives
 (the caller's own by default, engine_choice.py). Existing source
 can accompany the handoff as evidence; --check-only validates source without a model.
-The command checks the author's result, builds and zips it, checks every
-HTML package view in an isolated JARVIS (decision_check.py), and returns
-the actual screenshots and built bytes to the same author for visual
-inspection. One repair and re-render is allowed. Only after both checks
-accept the unchanged result does it sign and send it to the live JARVIS as a message carrying it (POST /api/messages,
-messages_api.py): on the Work item `--work` names (else his Inbox), saying
-`--says`, unpacked in his package inbox (package_inbox.py), never shown and
+The command builds the author's unchanged result, then signs it and sends it to the live JARVIS as a message carrying it (POST /api/messages,
+messages_api.py): on the Work item `--work` names (else his Inbox), with
+words the command writes, unpacked in his package inbox (package_inbox.py), never shown and
 never spoken until he asks for it. `--session` is whose key signs it and
 who his answers go back to; `--workflow` names the workflow it is for.
 Anything it cannot decide it refuses, saying what to change. Nothing is
@@ -52,7 +82,7 @@ import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
-from jarvis import (author_proof, data_paths, decision_package as dp, decision_stamp,
+from jarvis import (data_paths, decision_package as dp, decision_stamp, env_names,
                     package_signature)
 
 # The file each way of running needs, by its usual name: a folder holding
@@ -65,21 +95,170 @@ MANIFEST_FIELDS = ("name", "version", "purpose", "runs", "skill", "brief", "entr
 STORY_HELPER = "/api/packages/story.js"
 FIRST_VERSION = "1.0.0"
 
+def _words(ident: str, *paragraphs: str, slot: str = "words") -> dict:
+    """A text object of plain paragraphs, for the examples."""
+    return {"id": ident, "type": "text", "slot": slot, "source": {"reference": "lunch-plan"},
+            "paragraphs": [{"id": f"{ident}-{n}", "role": "paragraph",
+                            "runs": [{"id": f"{ident}-{n}-words", "text": text, "emphasis": "normal"}]}
+                           for n, text in enumerate(paragraphs, 1)]}
+
+
+# The examples --example prints: presentation/1, named layouts, no pictures
+# (add them as `assets`, then run --fill-assets).
 PRESENTATION_EXAMPLE = {
-    "title": "Team lunch moved",
+    "version": "presentation/1", "id": "team-lunch", "title": "Team lunch moved",
     "purpose": "Tell the team where Friday's lunch is now.",
     "conclusion": "Friday's lunch is now in the office, at noon.",
+    "language": "en", "requires": ["presentation-core/1"], "assets": [],
+    "references": [{"id": "lunch-plan", "kind": "authored-example", "locator": "The lunch plan",
+                    "revision": "1", "description": "Where and when Friday's lunch is."}],
     "slides": [
-        {"title": "Friday's lunch has moved",
-         "blocks": [{"lead": "Friday's lunch is now in the office, at noon."},
-                    {"p": "Nobody has to book a table, and nothing is asked of you."}],
-         "say": "This tells you where Friday's lunch is now. It is in the office, at noon, "
-                "so nobody has to book a table."},
-        {"title": "What changed",
-         "blocks": [{"points": ["Food is brought in.", "Nobody has to book a table."]}]},
-        {"title": "What you need to do",
-         "blocks": [{"p": "Nothing: it is in everyone's calendar."}]},
+        {"id": "opening", "type": "content", "title": "Friday's lunch has moved", "layout": "opening",
+         "objects": [_words("opening-words", "Friday's lunch is now in the office, at noon.",
+                            "This tells the team where Friday's lunch is now: nobody has to book a table.")],
+         "readingOrder": ["opening-words"],
+         "narration": [{"id": "opening-cue", "focus": ["opening-words"],
+                        "say": "This tells you where Friday's lunch is now. It is in the office, at noon."}],
+         "notes": ""},
+        {"id": "what-changed", "type": "content", "title": "What changed", "layout": "title-and-body",
+         "objects": [_words("changes", "Food is brought in.", "Nobody has to book a table.", slot="body")],
+         "readingOrder": ["changes"],
+         "narration": [{"id": "changes-cue", "focus": ["changes"], "say": "Food is brought in."}],
+         "notes": ""},
     ],
+    "decisions": [],
+}
+EXAMPLE = {**PRESENTATION_EXAMPLE, "id": "team-lunch-choice", "title": "Team lunch",
+           "slides": [*PRESENTATION_EXAMPLE["slides"], {"id": "where", "type": "decision", "decision": "where-to-eat"}],
+           "decisions": [{"id": "where-to-eat", "question": "Where do we eat on Friday?",
+                          "options": [{"id": "office", "name": "In the office", "says": "Food is brought in."},
+                                      {"id": "restaurant", "name": "A restaurant", "says": "A short walk away."}],
+                          "recommended": "office", "reason": "Nobody has to book a table.",
+                          "text_only": "Both places are familiar to everyone, so a picture adds nothing."}]}
+
+# A deck that shows what can be shown (make_package --example visuals): the
+# bottom line as a callout, a sequence as numbered steps, the key numbers as
+# figures, numbers as a chart and a table drawn from one dataset, each with
+# its source, and diagrams (a flow, a hierarchy, a cycle and a timeline)
+# JARVIS lays out; the author turns dry text into these, never long
+# paragraphs.
+_LUNCH = {"reference": "lunch-survey"}
+VISUALS_EXAMPLE = {
+    "version": "presentation/1", "id": "team-lunch-numbers", "title": "Where the team eats",
+    "purpose": "Show where the team eats on Fridays and what each place costs.",
+    "conclusion": "The office lunch costs least and every team member can come.",
+    "language": "en", "requires": ["presentation-core/1"], "assets": [],
+    "references": [{"id": "lunch-survey", "kind": "authored-example", "locator": "The lunch survey",
+                    "revision": "1", "description": "Each place's cost per person, the walk and the "
+                                                     "team's votes, from the team's survey."}],
+    "datasets": [{"id": "places", "source": _LUNCH,
+                  "columns": [{"id": "place", "label": "Place", "type": "text"},
+                              {"id": "cost", "label": "Cost a person", "type": "number", "units": "€"},
+                              {"id": "walk", "label": "Walk", "type": "number", "units": "min"},
+                              {"id": "votes", "label": "Votes", "type": "number"}],
+                  "rows": [{"id": ident, "values": {"place": place, "cost": cost, "walk": walk,
+                                                    "votes": votes}}
+                           for ident, place, cost, walk, votes in (
+                               ("office", "Office", 9, 0, 7), ("cafe", "Café", 14, 5, 4),
+                               ("bistro", "Bistro", 22, 12, 2))]}],
+    "slides": [
+        {"id": "opening", "type": "content", "title": "The office lunch costs least",
+         "layout": "opening",
+         "objects": [{"id": "opening-callout", "type": "callout", "slot": "words", "source": _LUNCH,
+                      "label": "Bottom line",
+                      "says": "Lunch in the office costs 9 € a person, and all seven votes it got "
+                              "were from people who cannot walk far."}],
+         "readingOrder": ["opening-callout"],
+         "narration": [{"id": "opening-cue", "focus": ["opening-callout"],
+                        "say": "The office lunch costs least, and everyone can come."}],
+         "notes": ""},
+        {"id": "how", "type": "content", "title": "How Friday's lunch works", "layout": "title-and-body",
+         "objects": [{"id": "how-steps", "type": "steps", "slot": "body", "source": _LUNCH,
+                      "items": [{"id": "how-order", "title": "Order by Thursday noon",
+                                 "says": "Each person picks a dish on the team list."},
+                                {"id": "how-deliver", "title": "Food arrives at 12:00"},
+                                {"id": "how-pay", "title": "The team budget pays",
+                                 "says": "Nobody pays at the table."}]}],
+         "readingOrder": ["how-steps"],
+         "narration": [{"id": "how-cue", "focus": ["how-order"],
+                        "say": "Order by Thursday noon; the food arrives at twelve, paid for."}],
+         "notes": ""},
+        {"id": "costs", "type": "content", "title": "What each place costs", "layout": "two-pictures",
+         "objects": [{"id": "cost-figures", "type": "figures", "slot": "first", "source": _LUNCH,
+                      "items": [{"id": "office-cost", "value": "9 €", "label": "a person, office"},
+                                {"id": "bistro-cost", "value": "22 €", "label": "a person, bistro"}]},
+                     {"id": "cost-chart", "type": "chart", "slot": "second", "source": _LUNCH,
+                      "kind": "bar", "data": {"dataset": "places"}, "x": "place", "y": ["cost"],
+                      "alt": "Cost a person at each place"}],
+         "readingOrder": ["cost-figures", "cost-chart"],
+         "narration": [{"id": "costs-cue", "focus": ["office-cost", "cost-chart-office-cost"],
+                        "say": "The office is nine euros a person; the bistro twenty-two."}],
+         "notes": ""},
+        {"id": "voting", "type": "content", "title": "How the team voted", "layout": "table",
+         "objects": [{"id": "vote-table", "type": "table", "slot": "table", "source": _LUNCH,
+                      "alt": "Each place's votes, walk and cost", "rowHeads": True,
+                      "data": {"dataset": "places", "sort": {"column": "votes", "order": "descending"}},
+                      "columns": ["place", "votes", "walk", "cost"]}],
+         "readingOrder": ["vote-table"],
+         "narration": [{"id": "voting-cue", "focus": ["vote-table-office-votes"],
+                        "say": "The office got seven of the thirteen votes."}],
+         "notes": ""},
+        # Diagrams: the author names the kind and fills nodes, links and
+        # groups with words; JARVIS lays them out, sizes and colours them.
+        {"id": "ordering", "type": "content", "title": "How an order goes through", "layout": "title-and-body",
+         "objects": [{"id": "order-flow", "type": "diagram", "slot": "body", "source": _LUNCH, "kind": "flow",
+                      "alt": "An order from the team list to the table",
+                      "nodes": [{"id": "pick", "label": "Pick a dish", "shape": "pill"},
+                                {"id": "in-time", "label": "In time?", "shape": "diamond",
+                                 "tone": "warn"},
+                                {"id": "cook", "label": "The kitchen cooks", "shape": "rounded"},
+                                {"id": "late", "label": "Next week", "tone": "muted"},
+                                {"id": "served", "label": "Served at 12:00", "tone": "good"}],
+                      "links": [{"id": "pick-check", "from": "pick", "to": "in-time"},
+                                {"id": "check-cook", "from": "in-time", "to": "cook", "label": "yes"},
+                                {"id": "check-late", "from": "in-time", "to": "late", "label": "no",
+                                 "style": "dashed"},
+                                {"id": "cook-served", "from": "cook", "to": "served"}]}],
+         "readingOrder": ["order-flow"],
+         "narration": [{"id": "ordering-cue", "focus": ["in-time", "check-late"],
+                        "say": "An order made after Thursday noon is not in time, and waits for the next week."}],
+         "notes": ""},
+        {"id": "who", "type": "content", "title": "Who looks after lunch", "layout": "picture-and-words",
+         "objects": [{**_words("who-words", "One person answers for each part."), "source": _LUNCH},
+                     {"id": "who-tree", "type": "diagram", "slot": "picture", "source": _LUNCH,
+                      "kind": "hierarchy", "alt": "Who answers to whom for lunch",
+                      "nodes": [{"id": "manager", "label": "Office manager", "tone": "accent"},
+                                {"id": "orders", "label": "Orders"}, {"id": "budget", "label": "Budget"},
+                                {"id": "kitchen", "label": "Kitchen", "shape": "rounded"}],
+                      "links": [{"id": "to-orders", "from": "manager", "to": "orders"},
+                                {"id": "to-budget", "from": "manager", "to": "budget"},
+                                {"id": "to-kitchen", "from": "orders", "to": "kitchen"}]}],
+         "readingOrder": ["who-words", "who-tree"],
+         "narration": [{"id": "who-cue", "focus": ["manager"],
+                        "say": "The office manager answers for orders and the budget."}],
+         "notes": ""},
+        {"id": "week", "type": "content", "title": "Every week", "layout": "two-pictures",
+         "objects": [{"id": "week-cycle", "type": "diagram", "slot": "first", "source": _LUNCH,
+                      "kind": "cycle", "alt": "The weekly round of lunch",
+                      "nodes": [{"id": "vote", "label": "Vote"}, {"id": "order", "label": "Order"},
+                                {"id": "eat", "label": "Eat", "tone": "good"},
+                                {"id": "review", "label": "Review"}],
+                      "links": [{"id": "vote-order", "from": "vote", "to": "order"},
+                                {"id": "order-eat", "from": "order", "to": "eat"},
+                                {"id": "eat-review", "from": "eat", "to": "review"},
+                                {"id": "review-vote", "from": "review", "to": "vote"}]},
+                     {"id": "week-days", "type": "diagram", "slot": "second", "source": _LUNCH,
+                      "kind": "timeline", "alt": "The days of the lunch week",
+                      "nodes": [{"id": "menu", "label": "Menu out", "when": "Monday"},
+                                {"id": "close", "label": "Orders close", "when": "Thursday"},
+                                {"id": "lunch", "label": "Lunch", "when": "Friday", "tone": "good"}],
+                      "groups": [{"id": "ordering-days", "label": "Ordering", "nodes": ["menu", "close"]}]}],
+         "readingOrder": ["week-cycle", "week-days"],
+         "narration": [{"id": "week-cue", "focus": ["review-vote", "close"],
+                        "say": "Each week ends in a review, and orders close on Thursday."}],
+         "notes": ""},
+    ],
+    "decisions": [],
 }
 
 # What a checked architecture document's package is called (make_package --document).
@@ -124,18 +303,15 @@ def deck_of(content: Path) -> dict:
 
 def prepare_deck(raw: dict, source_dir: Path) -> dict:
     """Shared briefing, decision and understanding policy for every deck language."""
-    from jarvis import package_inbox
+    refuse_vote_ids(raw.get("decisions") if isinstance(raw, dict) else None)
+    # Every deck carries his vote on the package itself, asked at the
+    # package view's Done (package_inbox.carries_vote), never as a slide.
     deck = dp.expand(raw)
-    if isinstance(deck, dict) and not deck.get("decisions") and deck.get("slides"):
-        # Every package carries his vote: one that asks nothing ends with
-        # the standard one, drawn after its slides, in its language.
-        deck["decisions"] = [package_inbox.understood(raw.get("language") or built_language())]
     if "version" not in raw and dp._text(deck.get("name")).strip():
         deck["version"] = next_version(deck["name"])
-    # A briefing (dp.briefing_problems): its purpose and conclusion as the
-    # author wrote them, the opening that shows them and each decision's
-    # lead-in. The standard vote is JARVIS's own and needs none.
-    problems = dp.problems_of(deck, source_dir) + dp.briefing_problems(raw, deck)
+    problems = dp.problems_of(deck, source_dir)
+    if not problems:
+        problems += dp.story_problems(deck)
     if not problems:
         from jarvis.package_understanding import validate_deck_inputs
         try:
@@ -145,6 +321,27 @@ def prepare_deck(raw: dict, source_dir: Path) -> dict:
     if problems:
         raise dp.Refused(problems)
     return deck
+
+
+def refuse_vote_ids(asked, what: str = "decision") -> None:
+    """Refused when a source declares the vote itself: Got it is retired
+    (`understood`, which no package ever asks again), and the standard vote
+    (`approve-package`) is the command's to add, in a deck. `asked` is a
+    list of decisions or slides; their `id`, or a slide's `waits` (a story
+    the factory composed ends with the standard vote, so a slide may wait
+    on it)."""
+    from jarvis import package_inbox
+    for item in asked or []:
+        if not isinstance(item, dict):
+            continue
+        ident = item.get("id") if what == "decision" else item.get("waits")
+        if ident == package_inbox.LEGACY_VOTE_ID:
+            raise dp.Refused([f"A {what} asks {package_inbox.LEGACY_VOTE_ID!r}, Got it, which is retired: no package "
+                              f"asks it again. Leave it out; the command ends every package "
+                              f"with the standard vote, Approve or Reject."])
+        if ident == package_inbox.VOTE_ID and what == "decision":
+            raise dp.Refused([f"A {what} asks {package_inbox.VOTE_ID!r}, the standard vote, which the command "
+                              f"adds itself. Leave it out."])
 
 
 def built_language() -> str:
@@ -158,7 +355,7 @@ def deck_kind(deck: dict) -> str:
     """A presentation asks only the standard vote; a decision package more."""
     from jarvis import package_inbox
     asked = [d.get("id") for d in deck.get("decisions") or [] if isinstance(d, dict)]
-    return "presentation" if asked in ([], [package_inbox.UNDERSTOOD_ID]) else "decision package"
+    return "presentation" if asked in ([], [package_inbox.VOTE_ID]) else "decision package"
 
 
 def make_deck(content: Path, out: Path) -> Made:
@@ -275,38 +472,33 @@ def manifest_of(folder: Path) -> dict:
 
 
 def _with_vote(built: Path, manifest: dict) -> None:
-    """A page whose story asks nothing (or that has none) gets the standard
-    vote as its story's last slide, waiting on its answers file."""
+    """Every page carries the standard vote, asked at the package view's
+    Done and never as a slide: package.json names it (`vote`), and its
+    answer is kept with the page's other answers (its story's answers
+    file, else results/decisions.json), which it returns."""
     from jarvis import package_inbox, package_story
     named = manifest.get("story")
     path = built / (named or STORY_FILE)
     try:
         given = json.loads(path.read_text(encoding="utf-8")) if named else None
         parsed = package_story.parse(path.read_bytes()) if named else None
-        if parsed is not None and package_inbox.asks_a_question(None, parsed):
-            return
+        refuse_vote_ids((given or {}).get("slides") if isinstance(given, dict) else None,
+                        "slide")
     except (OSError, ValueError, package_story.StoryError) as e:
         raise dp.Refused([f"Its story cannot be read: {e}"])
-    # The vote in the story's language (English when it names none, as it is
-    # told), or for a new story the language in force.
-    language = parsed.language if parsed is not None else built_language()
-    told = package_inbox.with_understood_slide(given, language)
-    try:
-        package_story.parse(json.dumps(told).encode("utf-8"))
-    except package_story.StoryError as e:
-        raise dp.Refused([f"The vote could not be added to its story: {e}"])
-    path.write_bytes(package_story.encode(told))
-    manifest["story"] = path.name if not named else named
-    # A story made here is understood as the page it is told over is: the
-    # author's understanding names every member it holds.
-    understanding = manifest.get("understanding")
-    if isinstance(understanding, dict) and manifest["story"] not in understanding:
-        about = understanding.get(manifest.get("entry")) or manifest.get("brief")
-        if about:
-            manifest["understanding"] = {**understanding, manifest["story"]: about}
+    # A story the factory composed (an architecture package's,
+    # package_story.compose) ends with his one vote: the standard one, or
+    # his approval of the design in its place. That slide asks it, so the
+    # package names no second vote at Done.
+    if parsed is not None and parsed.slides and parsed.slides[-1].waits in (
+            *package_inbox.VOTE_IDS, package_inbox.APPROVAL_ID):
+        return
+    manifest["vote"] = package_inbox.VOTE_ID
+    answers = parsed.answers if parsed is not None and parsed.answers else \
+        package_inbox.STORY_ANSWERS
     if DEFAULT_RETURNS[0] not in manifest.get("returns", []) and \
-            told["answers"] not in manifest.get("returns", []):
-        manifest["returns"] = [*manifest.get("returns", []), told["answers"]]
+            answers not in manifest.get("returns", []):
+        manifest["returns"] = [*manifest.get("returns", []), answers]
 
 
 def make_folder(folder: Path, out: Path) -> Made:
@@ -356,17 +548,47 @@ class Explanation:
     story: bytes | None
 
 
-def understanding_in(source: Path) -> Explanation:
+def _plain_files(source: Path) -> dict[str, Path]:
+    """Every plain file of the folder `source`, by `<folder name>/<path>`,
+    macOS metadata left out; a link, or anything that is not a plain file,
+    is refused (ValueError)."""
+    import os
+    from jarvis import bundle_archive
+    if source.is_symlink():
+        raise ValueError(f"{source} is a link.")
+    if not source.is_dir():
+        return {source.name: source} if source.is_file() else {}
+    left_out = {bundle_archive.METADATA_FILE, bundle_archive.METADATA_FOLDER}
+    found: dict[str, Path] = {}
+    for root, dirs, names in os.walk(source, followlinks=False):
+        here = Path(root)
+        for d in list(dirs):
+            if (here / d).is_symlink():
+                raise ValueError(f"{here / d} is a link.")
+        dirs[:] = sorted(d for d in dirs if d not in left_out)
+        for name in sorted(names):
+            path = here / name
+            if name in left_out:
+                continue
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"{path} is not a plain file.")
+            found[f"{source.name}/{path.relative_to(source).as_posix()}"] = path
+    return found
+
+
+def understanding_in(source: Path, views: tuple[str, ...] = ()) -> Explanation:
     """The fresh author's explanation of an architecture document: a folder
     holding UNDERSTANDING.md, readable author Markdown within 1 MiB, and
     optionally story.json, a story read strictly (package_story.authored)
     that composes with the standard vote (package_story.compose), and
     nothing else (JARVIS projects the checked revision around them); or
-    Refused."""
+    Refused. `views` are the documents it explains, in order: for a view
+    set the story is required and walks one scenario through every view
+    (package_story.walk_problem)."""
     from jarvis import language_kit, language_projection, package_story, package_understanding
     member = language_projection.MEMBER
     try:
-        files = author_proof.source_files(source)
+        files = _plain_files(source)
     except ValueError as e:
         raise dp.Refused([str(e)]) from None
     allowed = {f"{source.name}/{member}", f"{source.name}/{STORY_FILE}"}
@@ -389,6 +611,9 @@ def understanding_in(source: Path) -> Explanation:
             package_story.compose(authored, authored.get("language") or built_language())
         except package_story.StoryError as e:
             raise dp.Refused([f"{STORY_FILE}: {e}"]) from None
+    walked = package_story.walk_problem(authored if story is not None else None, views)
+    if walked:
+        raise dp.Refused([f"{STORY_FILE}: {walked}"])
     return Explanation(body, story)
 
 
@@ -419,11 +644,11 @@ def document_of(document_id: str, revision: str, base: str,
                           f"{e}"]) from None
 
 
-def document_evidence(envelope: dict, out: Path) -> Path:
-    """The checked revision as its fresh author reads it, under `out`: the
-    YAML, its rendered page, its check and document.json (identity,
+def document_evidence(envelope: dict, out: Path, name: str = "document") -> Path:
+    """The checked revision as its fresh author reads it, in `out`/`name`:
+    the YAML, its rendered page, its check and document.json (identity,
     provenance and coverage)."""
-    folder = out / "document"
+    folder = out / name
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     for name, copied in (("source", "source.yaml"), ("view", "view.html"), ("check", "check.json")):
@@ -439,18 +664,19 @@ def document_evidence(envelope: dict, out: Path) -> Path:
 
 
 def make_architecture(envelope: dict, source: Path, out: Path, purpose: str,
-                      approval: bool = False) -> Made:
+                      approval: bool = False, more: tuple[dict, ...] = ()) -> Made:
     """JARVIS's projection of the checked revision (language_projection.project,
     as the brain's publish) around the fresh author's explanation and story,
     stating the handoff's `purpose` and, when the handoff asks for it
     (`approval`), asking his approval of this exact revision, built and
-    read back as any folder package (make_folder)."""
+    read back as any folder package (make_folder). With `more`, further
+    checked revisions, it is a view set and his approval is of the set."""
     from jarvis import language_projection
-    explained = understanding_in(source)
+    explained = understanding_in(source, tuple(e["document_id"] for e in (envelope, *more)))
     folder = Path(tempfile.mkdtemp(prefix="projection-", dir=out)) / "architecture"
     try:
         language_projection.project(envelope, folder, explained.markdown, explained.story,
-                                    purpose, built_language(), approval)
+                                    purpose, built_language(), approval, more)
     except (ValueError, OSError) as e:
         raise dp.Refused([f"The checked revision cannot be projected: {e}"]) from None
     made = make_folder(folder, out)
@@ -460,40 +686,10 @@ def make_architecture(envelope: dict, source: Path, out: Path, purpose: str,
 # -- signing --------------------------------------------------------------------------
 
 def sign(archive: Path, signer: tuple[Path, str], session: str,
-         statements: tuple[str, ...] = (), work_key: dict | None = None,
-         author: dict | None = None) -> None:
+         statements: tuple[str, ...] = (), work_key: dict | None = None) -> None:
     """Sign the zip in place with the session's own key (package_signature)."""
     package_signature.sign(archive, archive, signer[0], signer[1], session, statements,
-                           work_key, author)
-
-
-def with_author(made: Made, source: Path, session: str) -> author_proof.Claim:
-    """The fresh author's claim for this package: its authored source put in
-    the zip (`.jarvis/author/`), and the claim checked here first exactly as
-    the receiving JARVIS checks it (author_proof.problem), so a source
-    changed after the author's own last check is never delivered."""
-    import time
-    from jarvis import package_author
-    claim = package_author.claim_of(source)
-    try:
-        author_proof.attach(made.archive, source)
-    except (OSError, ValueError) as e:
-        raise dp.Refused([f"The authored source could not be added: {e}"]) from None
-    why = author_proof.problem(claim.as_dict(), session, made.archive, time.time())
-    if why:
-        raise dp.Refused([why])
-    if made.kind == ARCHITECTURE_KIND:
-        # The receiver's gate holds the attached source to the bound
-        # explanation and story; read the zip back as it will.
-        from jarvis import bundle_archive, work_packages
-        try:
-            with bundle_archive.open_archive(made.archive) as z:
-                recognised = work_packages.recognise(z, bundle_archive.list_members(z))
-        except bundle_archive.ArchiveError as e:
-            raise dp.Refused([f"JARVIS would refuse the zip: {e}"]) from None
-        if recognised.manifest is None:
-            raise dp.Refused([f"JARVIS would not open it as a package: {recognised.reason}"])
-    return claim
+                           work_key)
 
 
 def add_work_key(archive: Path, work_id: str) -> dict:
@@ -511,49 +707,115 @@ def add_work_key(archive: Path, work_id: str) -> dict:
     return {"public_key": public, "work": work_id}
 
 
-# -- his vote ---------------------------------------------------------------------------
+# -- a presentation's pictures --------------------------------------------------------
 
-def check_vote(source: Path, work: str) -> None:
-    """Every package carries his vote: a deck or a page gets the standard
-    one when it asks nothing. An agent package for a Work item carries it on
-    the item itself (its work-item key's package; server._receive_package_zip
-    asks the standard vote there as it arrives). A conversation package
-    cannot, so it may not name a Work item (package_inbox.no_vote, which the
-    inbox route says too)."""
-    if not work or not source.is_dir():
-        return
-    from jarvis import package_inbox, work_packages
-    runs = manifest_of(source)["runs"]
-    if runs not in package_inbox.VOTING_RUNS + (work_packages.AGENT,):
-        raise dp.Refused([package_inbox.no_vote(work, runs)])
+def fill_assets(source: Path) -> list[str]:
+    """Write each asset's SHA-256, kind and size into presentation.yaml from
+    its file, proven (picture_proof); the lines it changed. The file is
+    written back as YAML, so comments in it are not kept."""
+    import hashlib
+    import yaml
+    from jarvis import picture_proof
+    data = yaml.safe_load(source.read_text(encoding="utf-8"))
+    changed, problems = [], []
+    for asset in (data or {}).get("assets") or []:
+        path = source.parent / str(asset.get("path", ""))
+        try:
+            picture = picture_proof.prove(path)
+        except picture_proof.PictureProblem as error:
+            problems.append(f"Asset {asset.get('id')} ({asset.get('path')}): {error}.")
+            continue
+        found = {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "mime": picture.mime,
+                 "width": picture.width, "height": picture.height}
+        if any(asset.get(k) != v for k, v in found.items()):
+            asset.update(found)
+            changed.append(f"{asset.get('id')}: {picture.width:g} x {picture.height:g} {picture.mime}")
+    if problems:
+        raise dp.Refused(problems)
+    if changed:
+        source.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=100),
+                          encoding="utf-8")
+    return changed
 
 
-# -- checking ------------------------------------------------------------------------
+# -- what is refused -----------------------------------------------------------------
 
-def _check(made: Made, out: Path, signer: tuple[Path, str], session: str):
-    """Inspect every rendered package kind in the existing isolated JARVIS."""
-    from jarvis import decision_check
-    print("Checking it in an isolated JARVIS…", flush=True)
-    result = decision_check.check(made.archive, made.deck, out / "check", signer, session)
-    if not result.ok:
-        if result.passed:
-            print("These checks passed:")
-            for line in result.passed:
-                print(f"  ok: {line}")
-        print("Not delivered. These checks failed:")
-        for line in result.failures:
-            print(f"  - {line}")
-        print("Screenshots:")
-        for shot in result.screenshots:
-            print(f"  {shot}")
-        return result
-    print(f"Every check passed ({len(result.passed)}). Screenshots are in {out / 'check'}.")
-    for line in result.passed:
-        print(f"  ok: {line}")
-    return result
+JSON_DECK_RETIRED = ("A deck is written as presentation.yaml (presentation/1): JARVIS lays it out "
+                     "and proves it. content.json decks are no longer made; "
+                     "python -m jarvis.make_package --example presentation prints one to start from.")
+
+
+def refuse_json_deck(source: Path) -> None:
+    """content.json is no deck source any more (presentation.yaml is the one)."""
+    if source.is_file() and not is_presentation(source):
+        raise dp.Refused([JSON_DECK_RETIRED])
 
 
 # -- the command -----------------------------------------------------------------------
+
+WITHDRAW_ROUTE = "/api/packages/inbox/{inbox_id}/withdraw"
+
+
+def withdraw(inbox_id: str, session: str, base: str = dp.LIVE) -> int:
+    """Take back a package this session sent, while it is open (Tim's rule,
+    sender-withdraws): signed with the session's own key, which JARVIS
+    checks is the key of the session that sent it."""
+    from jarvis import agent_keys
+    signer = agent_keys.signer_for(session) if session else None
+    if signer is None:
+        print("Not withdrawn: give --session <your session id>, the session that sent it, "
+              "once Tim has switched your agent on.")
+        return 1
+    url = base.rstrip("/") + WITHDRAW_ROUTE.format(inbox_id=urllib.parse.quote(inbox_id, safe=""))
+    try:
+        answer = dp.post(url, "", {}, signer=signer)
+    except OSError as e:
+        print(f"Not withdrawn: {e}")
+        return 1
+    print(f"Withdrawn: {answer['inbox']['id']} has left his Inbox; anything waiting on it "
+          f"has ended and nothing went back to you.")
+    return 0
+
+
+def _job_command(parser, args) -> int:
+    """--start, --status, --answer and --rerun: the sender's calls to JARVIS
+    (package_request.py), signed with the session's own key, as the agent
+    MCP server's tools make them, printed as JSON."""
+    from jarvis import package_request
+    session = args.session or env_names.read("JARVIS_AGENT_SESSION").strip()
+    if not session:
+        parser.error("give --session <your session id>: the request is signed with its key")
+    try:
+        if args.status:
+            result = package_request.status(args.status, session=session)
+        elif args.rerun:
+            result = package_request.rerun(args.rerun, session=session)
+        elif args.answer:
+            answers = {}
+            for reply in args.reply:
+                key, eq, text = reply.partition("=")
+                if not eq:
+                    parser.error("--reply takes ID=TEXT")
+                answers[key.strip()] = text
+            result = package_request.answer(args.answer, answers, session=session)
+        else:
+            if args.handoff is None:
+                parser.error("--start needs --handoff")
+            if len(args.document) != len(args.revision):
+                parser.error("--document and --revision go together")
+            result = package_request.start(
+                args.handoff, session=session, work=args.work, general=args.general,
+                engine=args.engine or "", project=args.project, workflow=args.workflow,
+                source=str(args.source.resolve()) if args.source else "",
+                documents=tuple(zip(args.document, args.revision)))
+    except package_request.Refused as refused:
+        print("Refused:")
+        for line in refused.problems:
+            print(f"  - {line}")
+        return 1
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
 
 def main(argv: list[str] | None = None, prog: str = "python -m jarvis.make_package") -> int:
     parser = argparse.ArgumentParser(
@@ -562,13 +824,17 @@ def main(argv: list[str] | None = None, prog: str = "python -m jarvis.make_packa
                     "docs/making-a-package.md has everything.")
     parser.add_argument("source", type=Path, nargs="?",
                         help="existing source to validate with --check-only or give the fresh author as evidence")
-    parser.add_argument("--handoff", type=Path, help="JSON evidence, audience and questions for the fresh author")
+    parser.add_argument("--handoff", type=Path,
+                        help="JSON: the handoff in its one form (package_request.py: "
+                             "sender_answers, questions, typed evidence)")
     parser.add_argument("--engine", choices=("claude", "codex"), help="the originating session’s own engine")
     parser.add_argument("--example", nargs="?", const="decisions",
-                        choices=("decisions", "presentation"),
+                        choices=("decisions", "presentation", "visuals"),
                         help="print a minimal deck to start from, and stop")
     parser.add_argument("--check-only", action="store_true",
                         help="check the content and stop: nothing is built or delivered")
+    parser.add_argument("--fill-assets", action="store_true",
+                        help="write each asset's SHA-256, kind and size into presentation.yaml, and stop")
     parser.add_argument("--project", default=Path.cwd().name,
                         help="the project asking (default: this folder's name)")
     parser.add_argument("--session", default="",
@@ -579,48 +845,84 @@ def main(argv: list[str] | None = None, prog: str = "python -m jarvis.make_packa
     parser.add_argument("--work", default="",
                         help="the work item it is for: it is a message in that item's "
                              "Messages tab (required while you have a piece on an open item)")
-    parser.add_argument("--says", default="",
-                        help="what the message carrying it says, one or two short sentences "
-                             "(default: its kind and title)")
+    parser.add_argument("--general", action="store_true",
+                        help="it is for no work item: it goes to his Inbox even while you "
+                             "have a piece on an open item")
     parser.add_argument("--out", type=Path, default=None,
-                        help="where the package, its zip and the screenshots go "
+                        help="where the package, its zip and the author's source and briefing go "
                              "(default: a new temporary folder)")
-    parser.add_argument("--document", default="",
+    parser.add_argument("--document", action="append", default=[],
                         help="a canonical architecture document (python -m "
                              "jarvis.language_document validate): the package is JARVIS's "
                              "projection of its checked --revision, explained by the fresh "
-                             "author")
-    parser.add_argument("--revision", default="",
-                        help="the exact checked revision of --document")
+                             "author; give it again (each with its --revision) for a view "
+                             "set, several checked views of one system")
+    parser.add_argument("--revision", action="append", default=[],
+                        help="the exact checked revision of the --document before it")
+    parser.add_argument("--withdraw", default="", metavar="INBOX_ID",
+                        help="take back a package this session sent that is still open (its "
+                             "inbox id, as delivery printed it): it leaves his Inbox, what "
+                             "waited on it ends, and nothing else is made or sent")
+    parser.add_argument("--start", action="store_true",
+                        help="ask JARVIS for the package: it checks the handoff at once, runs "
+                             "the job itself and prints its id; follow it with --status")
+    parser.add_argument("--status", metavar="JOB", default="",
+                        help="print a package job's record (its state, its questions, its Error)")
+    parser.add_argument("--answer", metavar="JOB", default="",
+                        help="answer a package job's questions with --reply ID=TEXT; the run "
+                             "goes on")
+    parser.add_argument("--rerun", metavar="JOB", default="",
+                        help="ask for the package again after this run ended in Error or "
+                             "failed: the next run goes on from the step that failed, "
+                             "reusing what this run kept")
+    parser.add_argument("--reply", action="append", default=[], metavar="ID=TEXT",
+                        help="one answer to --answer's job, by the question's id")
     parser.add_argument("--deliver-to", default=dp.LIVE, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if bool(args.document) != bool(args.revision):
+    if args.withdraw:
+        return withdraw(args.withdraw, args.session, args.deliver_to)
+    if args.status or args.answer or args.rerun or args.start:
+        return _job_command(parser, args)
+    if len(args.document) != len(args.revision):
         parser.error("--document and --revision go together")
+    if len(set(args.document)) != len(args.document):
+        parser.error("a view set holds each --document once")
+    views = tuple(zip(args.document, args.revision))
+    if args.work and args.general:
+        parser.error("a package is for one work item (--work) or for none (--general), not both")
 
     if args.example:
-        print(json.dumps(dp.EXAMPLE if args.example == "decisions" else PRESENTATION_EXAMPLE,
-                         indent=2))
+        import yaml
+        shown = {"decisions": EXAMPLE, "presentation": PRESENTATION_EXAMPLE,
+                 "visuals": VISUALS_EXAMPLE}[args.example]
+        print(yaml.safe_dump(shown, sort_keys=False, allow_unicode=True, width=100), end="")
         return 0
-    if args.source is None and (args.check_only or args.handoff is None):
-        parser.error("give source for --check-only, or --handoff for creation")
+    if args.source is None and (args.check_only or args.fill_assets or args.handoff is None):
+        parser.error("give source for --check-only or --fill-assets, or --handoff for creation")
     source = args.source.resolve() if args.source else None
     if source is not None and not source.exists():
         print(f"There is nothing at {source}.")
         return 1
-    review_started = False
+    built = False
     signer = None
+    from jarvis import package_author
     try:
+        if args.fill_assets:
+            if not is_presentation(source):
+                raise dp.Refused(["--fill-assets fills a presentation.yaml's assets."])
+            changed = fill_assets(source)
+            print("Filled: " + "; ".join(changed) if changed else "Every asset was already right.")
+            return 0
         if args.check_only and args.document:
             # The author's own check of its explanation; the factory projects
             # and checks the revision around it once the author is done.
-            explained = understanding_in(source)
+            explained = understanding_in(source, tuple(args.document))
             told = f" and {source.name}/{STORY_FILE}" if explained.story is not None else ""
+            named = " and ".join(f"architecture document {d} revision {r}" for d, r in views)
             print(f"The explanation is right: {source.name}/UNDERSTANDING.md{told}, for "
-                  f"architecture document {args.document} revision {args.revision}.")
-            print(author_proof.MARK + author_proof.source_digest(source))
+                  f"{named}.")
             return 0
         if args.check_only:
-            check_vote(source, args.work)
             if is_presentation(source):
                 from jarvis.presentation import compile_deck
                 from jarvis.presentation_source import DeckCompileError
@@ -628,144 +930,120 @@ def main(argv: list[str] | None = None, prog: str = "python -m jarvis.make_packa
                     with tempfile.TemporaryDirectory(prefix="presentation-check-") as temporary:
                         compiled = compile_deck(source, Path(temporary))
                         deck = dp.read(compiled.package_source / "deck-data.js")
-                    print(f"The presentation source is right: {deck['name']}, with measured layout and existing story checks.")
+                    kind = deck_kind(deck)
+                    asks = ("carrying the standard vote (Approve / Reject), asked at Done" if kind == "presentation"
+                            else f"{len(deck.get('decisions') or [])} decision(s)")
+                    print(f"The content is right: a {kind}, {asks}, package {deck['name']}-"
+                          f"{deck['version']}; its references, pictures, story and layout proven.")
                 except DeckCompileError as error:
                     raise dp.Refused([str(error)]) from None
-            elif source.is_dir():
+            elif not source.is_dir():
+                refuse_json_deck(source)
+            else:
                 manifest = manifest_of(source)
                 print(f"The folder is right: a {manifest['runs']} package, "
                       f"{manifest['name']}-{manifest['version']}.")
-            else:
-                deck = deck_of(source)
-                kind = deck_kind(deck)
-                asks = ("ending with the standard vote (Got it / I have questions)"
-                        if kind == "presentation"
-                        else f"{len(deck.get('decisions') or [])} decision(s)")
-                print(f"The content is right: a {kind}, {asks}, "
-                      f"package {deck['name']}-{deck['version']}.")
-            # What a fresh author's own last check shows (author_proof.MARK).
-            print(author_proof.MARK + author_proof.source_digest(source))
             return 0
         out = (args.out or Path(tempfile.mkdtemp(prefix="package-"))).resolve()
         out.mkdir(parents=True, exist_ok=True)
-        from jarvis import package_author
         envelope = document = None
-        if args.document:
+        more: tuple[dict, ...] = ()
+        if views:
             from jarvis import agent_keys
             reader = agent_keys.signer_for(args.session)
             if reader is None:
                 raise dp.Refused(["The document is read with your key: give --session <your "
                                   "session id>, once Tim has switched your agent on."])
-            envelope = document_of(args.document, args.revision, args.deliver_to, reader)
-            if args.work and args.work != envelope["work_id"]:
-                raise dp.Refused([f"Document {args.document} belongs to Work item "
-                                  f"{envelope['work_id']}, not {args.work}: send it there."])
+            envelopes = [document_of(d, r, args.deliver_to, reader) for d, r in views]
+            for (named, _), found in zip(views, envelopes):
+                if (args.work or envelopes[0]["work_id"]) != found["work_id"]:
+                    raise dp.Refused([f"Document {named} belongs to Work item "
+                                      f"{found['work_id']}, not "
+                                      f"{args.work or envelopes[0]['work_id']}: send it there "
+                                      f"(every view of a set is on one Work item)."])
+            envelope, more = envelopes[0], tuple(envelopes[1:])
             args.work = envelope["work_id"]
-            document = package_author.Document(args.document, args.revision,
-                                               document_evidence(envelope, out))
+            # One view's evidence where it always was; a set's each in its own folder.
+            document = tuple(package_author.Document(
+                d, r, document_evidence(found, out, "document" if len(views) == 1 else f"views/{d}"))
+                for (d, r), found in zip(views, envelopes))
         from jarvis import agent_keys
         signer = agent_keys.signer_for(args.session)
-        made = author = review = None
+        made = None
 
         async def finish(authored_source, turn):
-            import asyncio
-            nonlocal made, author, review, review_started
-            for attempt in range(2):
-                attempt_out = out / f"review-{attempt + 1}"
-                try:
-                    if envelope is not None:
-                        # The package states the handoff's purpose: the originating
-                        # session's, never the author's (it is bound in canonical.json).
-                        handed = package_author.read_handoff(args.handoff)
-                        made = make_architecture(envelope, authored_source, out, handed["purpose"],
-                                                 handed.get("approval") is True)
-                    else:
-                        check_vote(authored_source, args.work)
-                        # YAML compilation owns fresh staging for each visual repair;
-                        # it never overwrites an already checked generated package.
-                        if is_presentation(authored_source):
-                            made = await asyncio.to_thread(make_presentation, authored_source, attempt_out)
-                        else:
-                            made = (make_folder(authored_source, out) if authored_source.is_dir()
-                                    else make_deck(authored_source, out))
-                    author = with_author(made, authored_source, args.session)
-                    print(f"Built a {made.kind}: {made.archive}")
-                    if signer is None:
-                        raise dp.Refused(["There is no key to sign it with. Give --session for your onboarded key."])
-                    review_started = True
-                    result = await asyncio.to_thread(_check, made, attempt_out, signer, args.session)
-                    review = await package_author.review(authored_source, made.archive, result,
-                                                         turn, authored_source.parent / attempt_out.name)
-                    status = review["review"]["status"]
-                    if status in ("accepted", "not-applicable"):
-                        return review
-                    why = review["review"].get("notes") or "Author did not accept the visual inspection."
-                    if status == "blocked" or attempt == 1:
-                        raise dp.Refused([str(why)])
-                    # The repair turn has already changed source and run check-only.
-                    continue
-                except dp.Refused as error:
-                    if signer is None or attempt == 1 or (review and review["review"]["status"] == "blocked"):
-                        raise
-                    await turn("The rendered package cannot be delivered: "
-                               + "\n".join(error.problems)
-                               + "\nRepair your source/assets within this same assignment, then run "
-                               "the supplied check-only command after your final change. This is "
-                               "the one repair attempt. The factory will build and render again.")
-            raise dp.Refused(["Visual review did not accept a rendered package after repair."])
+            """Build the author's source: a hand-made folder (a working
+            tool's page, an agent's brief, a conversation's skill), or an
+            architecture document's explanation. A deck is a briefing, made
+            only by the package workflow, and is refused
+            (package_author.BRIEFING_BY_REQUEST). Anything refused is
+            said."""
+            nonlocal made, built
+            if envelope is None:
+                refuse_json_deck(authored_source)
+                if is_presentation(authored_source):
+                    raise dp.Refused([package_author.BRIEFING_BY_REQUEST])
+            built = True        # the author's source is taken: a refusal now is reported on --work
+            if envelope is not None:
+                # The package states the handoff's question as its purpose:
+                # the originating session's, never the author's (it is bound
+                # in canonical.json).
+                from jarvis import package_request
+                handed = package_author.read_handoff(args.handoff)
+                made = make_architecture(envelope, authored_source, out,
+                                         package_request.questions_text(handed),
+                                         handed["approval"], more)
+            else:
+                made = make_folder(authored_source, out)
+            print(f"Built a {made.kind}: {made.archive}")
+            if signer is None:
+                raise dp.Refused(["There is no key to sign it with. Give --session for your onboarded key."])
+            import hashlib
+            return {"status": "built",
+                    "archive_sha256": hashlib.sha256(made.archive.read_bytes()).hexdigest()}
 
         source = package_author.prepare(args.handoff, args.engine, out, source=source,
                                         session=args.session, work=args.work, workflow=args.workflow,
                                         document=document, finish=finish)
-        if made is None or review is None:
-            raise dp.Refused(["The same fresh author did not finish the rendered visual review."])
-        if author_proof._sha(made.archive) != review["archive_sha256"] or \
-                author_proof.source_digest(source) != review["source_sha256"]:
-            raise dp.Refused(["Built bytes changed after visual acceptance; render and review again."])
-        # The existing signature covers both the exact built/template bytes and
-        # the author's receipt identifying their pre-signing archive digest.
-        package_signature.add_files(made.archive, {".jarvis/visual-review.json":
-                                    (json.dumps(review, indent=2) + "\n").encode()})
+        if made is None:
+            raise dp.Refused(["The fresh author's source was not built."])
     except dp.Refused as e:
-        print("Not delivered. These need changing:" if review_started else "Not built. These need changing:")
+        print("Not delivered. These need changing:" if built else "Not built. These need changing:")
         for line in e.problems:
             print(f"  - {line}")
-        if review_started and args.work and signer:
+        if built and args.work and signer:
             from jarvis import message
-            text = "Package not delivered after visual review: " + "; ".join(e.problems)
+            text = "Package not delivered: " + "; ".join(e.problems)
             try:
                 dp.post(args.deliver_to.rstrip("/") + message.ROUTE + "?"
                         + urllib.parse.urlencode({"work": args.work}), "",
-                        message.body(text[:2000], None), signer=signer)
+                        message.body(text, None), signer=signer)
             except OSError as report_error:
                 print(f"The failure could not be reported on Work {args.work}: {report_error}")
         return 1
     try:
-        decision = made.deck is not None and bool(made.deck.get("decisions"))
         # Signed with the session's own key (package_signature.py): who sent
-        # it, and, for a deck, that the files checked are these. An agent
-        # package for a Work item carries a key for that item alone.
+        # it and that these are its files. An agent package for a Work item
+        # carries a key for that item alone.
         grant = (add_work_key(made.archive, args.work) if args.work and
                  made.kind == "agent package" and args.session else None)
-        sign(made.archive, signer, args.session,
-             (package_signature.DECISION_CHECKED,) if decision else (), grant,
-             author.as_dict())
+        sign(made.archive, signer, args.session, (), grant)
         delivered = dp.deliver(made.archive, args.deliver_to,
-                               args.says.strip() or dp.says_of(made.title, made.kind),
+                               dp.says_of(made.title, made.kind),
                                project=args.project, workflow=args.workflow, work=args.work,
-                               source=str(args.handoff or args.source), signer=signer)
+                               source=str(args.handoff or args.source), signer=signer,
+                               general=args.general)
     except (OSError, agent_keys.AgentKeyError, package_signature.SignatureError) as e:
         print(f"Not delivered: {e}")
         return 1
     package_id, inbox_id = delivered.package["id"], delivered.inbox["id"]
-    answers = (data_paths.packages_dir() / package_id / "results" / "decisions.json"
-               if made.deck is not None and made.deck.get("decisions") else None)
     record = {"package": package_id, "inbox": inbox_id, "message": delivered.message.get("id"),
               "title": made.title, "kind": made.kind,
               "project": args.project, "session": args.session, "workflow": args.workflow,
               "work": args.work, "zip": str(made.archive),
-              "document": args.document or None, "revision": args.revision or None,
-              "answers": str(answers) if answers else None}
+              "document": args.document[0] if views else None,
+              "revision": args.revision[0] if views else None,
+              "views": [{"document": d, "revision": r} for d, r in views] if len(views) > 1 else None}
     (out / "delivery.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(ARRIVED_AS.format(message=delivered.message.get("id"), inbox_id=inbox_id)
           + f" (package {package_id})"
@@ -778,8 +1056,6 @@ def main(argv: list[str] | None = None, prog: str = "python -m jarvis.make_packa
              + (" and to the workflow as its decisions" if args.workflow else "") + "."
              if args.session or args.workflow else
              "Give --session next time so his answers come back to you."))
-    if answers:
-        print(f"The answers are recorded in {answers}.")
     return 0
 
 

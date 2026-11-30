@@ -67,12 +67,18 @@ TIMEOUT_SEC = 20.0
 # its own limit, self_update.GIT_TIMEOUT_SEC and GITHUB_TIMEOUT_SEC);
 # update_jarvis checks the same way and leaves the update itself to run after
 # the turn.
-TIMEOUT_FOR = {"read_capture": 75.0, "attach_message_files": 60.0, "draft_message": 60.0,
+TIMEOUT_FOR: dict[str, float | None] = {"read_capture": 75.0, "attach_message_files": 60.0, "draft_message": 60.0,
                "update_status": 90.0, "update_jarvis": 90.0,
                # A download and a check, or a reader's page or render.
                "inspect_attachment": 120.0, "read_bundle_member": 60.0,
                "look_at_bundle_page": 60.0, "add_companion_files": 120.0,
-               "prepare_repair": 120.0}
+               "prepare_repair": 120.0,
+               # A knowledge search runs to the end, however long, and is never
+               # dropped by a timer (construction-drafts "Knowledge search: no
+               # deadline that drops results"): waited for with no timeout.
+               # For him the server answers within a moment either way, saying
+               # it is looking (server.KNOWLEDGE_LOOKING_SEC).
+               "knowledge_search": None, "work_context": None}
 
 # The engine one agent goes on (spawn_run, start_build, run_package_agent).
 _ENGINE_PROPERTY = {
@@ -151,6 +157,25 @@ TOOL_SPECS = [
         },
     },
     {
+        "name": "change_queued_message",
+        "description": (
+            "Cancel, or send now, a message to a session that is waiting in the queue "
+            "(list_messages says 'waiting its turn') — the agent's thread's Cancel and Send "
+            "now — only when he asks. Cancel takes it off the queue for good; it was never "
+            "sent. Send now sends it ahead of what it waits behind, but only while its "
+            "session is between turns (one message per turn): mid-turn or at a prompt it "
+            "stays queued and you are told why."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "message": {"type": "integer",
+                            "description": "The message's number, from list_messages."},
+                "action": {"type": "string", "enum": ["cancel", "send_now"]},
+            },
+            "required": ["message", "action"],
+        },
+    },
+    {
         "name": "read_message_reply",
         "description": (
             "A session's answer to one message you sent, by the message's number, "
@@ -173,20 +198,28 @@ TOOL_SPECS = [
     {
         "name": "read_aloud",
         "description": (
-            "Give you one message to him to read him, that message only, whatever it came by "
+            "Give you one whole message to him, that message only, whatever it came by "
             "(an agent's message or answer, a package's, a decision, a person's message), "
-            "only when he asks: his Read on it comes to you as \"Read me message 42.\". "
-            "Read him its words in your reply as they are written, saying first who it is "
-            "from, then sum it up in one sentence. Name it by its id; or by when it came "
+            "only when he asks, by his Read on it (which comes to you as \"Read me message "
+            "42.\") or in his own words (\"read the message from Planning\"): both come "
+            "here. Tell him in your reply who it is from and what it is about, then sum up "
+            "the whole message (what it says, what it asks of him, any package it carries); "
+            "never recite it. Name it by its id; or by when it came "
             "(at, his local time as he said it: \"3:42\", \"15:42\", \"3:42 pm\", "
             "\"yesterday 9:05\") with who it is from (from), its Work item (work) and new, "
             "as he gave them. Several that fit come back to ask him which; none names the "
             "nearest. With nothing named it is the one he is on (\"read it\"): the first "
             "that messages_to_him new listed, or the last he heard, opened or replied to; "
-            "with next, the next new one in that order (\"next\"). It is read, and its "
-            "update seen, only once he has heard your reply in full."),
+            "with next, the next new one in that order (\"next\"). A long message comes a "
+            "page at a time: while pages remain, call read_aloud again with its id (message) "
+            "and the next page, saying nothing to him yet; sum it up for him after the last "
+            "page. It is read, and its update seen, only once he has heard your "
+            "reply in full."),
         "inputSchema": {"type": "object", "properties": MESSAGE_NAMED | {
-            "next": {"type": "boolean", "description": "The next new message."}}},
+            "next": {"type": "boolean", "description": "The next new message."},
+            "page": {"type": "integer",
+                     "description": "Which page of the message, starting at 1. Omit for "
+                                    "the first; a later page needs its id as message."}}},
     },
     {
         "name": "reply",
@@ -553,6 +586,20 @@ TOOL_SPECS = [
             "properties": {
                 "name": {"type": "string", "description": "The agent as the user refers to it."},
                 "fingerprint": {"type": "string", "description": "The key's SHA256 fingerprint."},
+            },
+        },
+    },
+    {
+        "name": "renew_work_key",
+        "description": (
+            "Give a work-item key another 30 days, as his Renew on the Work item's Overview: "
+            "by its fingerprint, or by the Work item (id or title) when it has one live key. "
+            "Only when he asks."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "fingerprint": {"type": "string", "description": "The key's SHA256 fingerprint."},
+                "item": {"type": "string", "description": "The Work item's id or title."},
             },
         },
     },
@@ -1864,19 +1911,31 @@ TOOL_SPECS = [
             "waits for his answer (his Choose on the page, or his words recorded with the "
             "package's script), then goes on by itself; while it waits it is still running. "
             "`slide` starts from that slide (it also jumps a story being told, and asks that "
-            "slide's question again); action resume goes on from the first question with no "
-            "answer (\"continue the decisions\"); action stop ends it, told or waiting; "
-            "action status says what it is doing and which question it waits for. The "
-            "page's Tell the story, Continue and Stop do the same."),
+            "slide's question again); action resume goes on from where it is paused (that beat "
+            "said again) or waiting, else from the first question with no answer "
+            "(\"continue the decisions\"); action stop ends it, told or waiting, and keeps "
+            "its place for action return; action status says what it is doing and which question it waits for. "
+            "Ask and Return: when he wants to ask about what he is looking at in a package "
+            "(\"wait, what does this mean?\"), action ask keeps exactly where he is (the "
+            "slide, the beat, the page shown, its scrolling and the part he selected), pauses "
+            "the story's words if they were sounding, and gives you that part to answer about; "
+            "action place says where he is without keeping it; action return (no package "
+            "needed) takes him back to the last place kept: the view first, then the beat that "
+            "was cut off is said again from its beginning (a paused or stopped story stays so). "
+            "Places nest: each ask is kept on the last, and each return goes back one. A place "
+            "in a revision of the package no longer in use is refused. The page's Tell the "
+            "story, Continue, Stop, Ask and Return do the same."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "package": {"type": "string", "description": "The package's id."},
-                "action": {"type": "string", "enum": ["tell", "resume", "stop", "status"],
-                           "description": "tell (the default), resume, stop or status."},
+                "action": {"type": "string",
+                           "enum": ["tell", "resume", "stop", "status", "ask", "return",
+                                    "place"],
+                           "description": "tell (the default), resume, stop, status, ask, "
+                                          "return or place."},
                 "slide": {"type": "integer", "description": "The slide to start from, from 1."},
             },
-            "required": ["package"],
         },
     },
     # Files a teammate sent, read as files (bundle_api.py): the same calls
@@ -2186,10 +2245,12 @@ TOOL_SPECS = [
         "name": "engine_settings",
         "description": (
             "Settings, Brains: which engine and model each kind of agent JARVIS starts goes on "
-            "(the package author, agent runs, builds, agent packages): a brain and model, the "
-            "same as the agent asking, or the least in token stress; whether a brain in token "
-            "stress is overridden; and each brain's plus or minus against its pace this week "
-            "(token stress is below zero)."),
+            "(the package author, agent runs, builds, agent packages, and a package's editor, "
+            "owners, reader for Tim, retrieval, marking, classification and "
+            "extraction): a brain and model, the same as the agent asking, or the least in "
+            "token stress; whether a brain in token stress is overridden; whether the owners "
+            "run on the other brain from the author's; and each brain's plus or minus against "
+            "its pace this week (token stress is below zero)."),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -2221,13 +2282,16 @@ TOOL_SPECS = [
     {
         "name": "set_engine_setting",
         "description": (
-            "Change one kind of agent's engine setting, or the override, only when he asks. "
-            "It starts nothing; it applies to the next agent of that kind."),
+            "Change one kind of agent's engine setting, the override, or whether the owners "
+            "run on the other brain, only when he asks. It starts nothing; it applies to the "
+            "next agent of that kind."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "kind": {"type": "string",
-                         "enum": ["package_author", "run", "build", "agent_package"]},
+                         "enum": ["package_author", "run", "build", "agent_package", "editor",
+                                  "owners", "tims_reader", "retrieval", "marking",
+                                  "classification", "extraction", "summarization"]},
                 "pick": {"type": "string", "enum": ["fixed", "requester", "least_stress"],
                          "description": ("fixed: the engine and model given; requester: the "
                                          "same engine as the agent asking; least_stress: the "
@@ -2240,6 +2304,11 @@ TOOL_SPECS = [
                                       "description": ("Alone, instead of a kind: whether a "
                                                       "chosen brain in token stress gives way "
                                                       "to the least stressed.")},
+                "owners_other_brain": {"type": "boolean",
+                                       "description": ("Alone, instead of a kind: whether a "
+                                                       "package's owners run on the other "
+                                                       "brain from its author's (ignored "
+                                                       "with only one brain).")},
             },
         },
     },
@@ -2463,9 +2532,12 @@ TOOL_SPECS = [
             "Each hit has its text, source and trust; "
             "untrusted ones are other people's words. When he speaks Spanish, also give "
             "query_en, the question in English. include_received false keeps to his own words. "
+            "`under` keeps to the items below one path: a package's evidence "
+            "(/work/<id>/packages/<package id>/evidence) or a Work item's folder (/work/<id>). "
             "The JSON comes a page at a time."),
         "inputSchema": {"type": "object", "properties": {
             "query": {"type": "string"}, "query_en": {"type": "string"}, "phrase": {"type": "string"},
+            "under": {"type": "string"},
             "include_received": {"type": "boolean"},
             "kinds": {"type": "array", "items": {"type": "string"}},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50},
@@ -2720,30 +2792,61 @@ TOOL_SPECS = [
     {
         "name": "review_work",
         "description": (
-            "His review of a work item, only when he gives it, the Work view's Approve, Not "
-            "done yet and Add work: `approve` makes it done (done is his alone to give; "
-            "refused while a decision of his is open or a piece waits); `not_done` sends it "
-            "back to working with his note in `words`; `add_work` adds a new piece in his "
-            "`words`. Its agents are told."),
+            "His review of a work item, or his act on it, only when he gives it: the Work "
+            "item header's Approve, Not done yet, Add work, Release hold, Close item and "
+            "Reassign piece. `approve` makes it done (done is his alone to give; refused "
+            "while a decision of his is open or a piece waits); `not_done` sends it back to "
+            "working with his note in `words`; `add_work` adds a new piece in his `words`; "
+            "`release_hold` lets a held `piece` go on whatever holds it (omit `piece` for an "
+            "item with no pieces); `close` moves the item to History for good; `reassign` "
+            "puts a `piece` on another listed agent (`to`, as he names it). Each is recorded "
+            "as his, and its agents are told."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "item": {"type": "string", "description": "Its title as he said it, or its id."},
-                "action": {"type": "string", "enum": ["approve", "not_done", "add_work"]},
+                "action": {"type": "string", "enum": ["approve", "not_done", "add_work",
+                                                      "release_hold", "close", "reassign"]},
                 "words": {"type": "string",
                           "description": "His note (not_done) or the work to add (add_work), "
                                          "in his words."},
+                "piece": {"type": "string",
+                          "description": "The piece's key (release_hold, reassign), from "
+                                         "work_status."},
+                "to": {"type": "string",
+                       "description": "The agent to put the piece on (reassign), as he names it."},
             },
             "required": ["item", "action"],
         },
     },
     {
+        "name": "package_run_reports",
+        "description": (
+            "What each package run took and how well it went (the run reports beside each "
+            "run: timing.json and quality.json; a Work item's Overview shows the same): for "
+            "a Work item, every package made for it, or one package by its id; per run, each "
+            "step's seconds (a step over a few minutes is flagged too slow), its calls, pages, "
+            "retries, time-limit and rate-limit hits, app servers and tokens in, cached and "
+            "out; then the swarm's passes, items repeated versus fixed, his reader's "
+            "questions raised versus answered, facts sourced versus unanswered, the sender's "
+            "questions grouped, and his verdict with his Reject words mapped to the labels. "
+            "What was left is the swarm's own words, walled."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "work": {"type": "string", "description": "The Work item's id."},
+                "package": {"type": "string", "description": "The package's id."},
+            },
+        },
+    },
+    {
         "name": "package_inbox",
         "description": (
-            "The packages agents have sent him, waiting in his package inbox (the Queue tab's "
-            "Packages section): each one's id, title, who sent it, how many of its decisions "
-            "are answered, and where it stands (not opened, opened, partly answered, answered, "
-            "sent back, closed). With `package`, that one in full with every question it asks, "
+            "The packages agents have sent him, waiting in his package inbox (the Inbox tab's "
+            "Open packages list): each one's id, title, who sent it, its Work item, how many of "
+            "its decisions are answered, and where it stands (not opened, opened, partly "
+            "answered, answered, sent back, closed: signed off, dismissed, superseded or "
+            "withdrawn by its sender). With `package`, that one in full with every question it asks, "
             "its options, the recommendation and what is recorded. With `closed`, the closed "
             "ones. Arrivals are never announced: read this when he asks what packages he has. "
             "Titles and questions are the sender's words. With understanding_offset=0, read only the author's "
@@ -2807,12 +2910,17 @@ TOOL_SPECS = [
             "capture back with read_capture and send it with steer_session only on his yes. "
             "A Work item decision that names the package gets the answer he gave in the "
             "package, or is closed as signed off without one. The package is closed and its "
-            "view on his screen closes. Ask about unanswered questions first only if he "
-            "seems to have missed them."),
+            "view on his screen closes. While any question is unanswered nothing is signed "
+            "off: it says which, and you ask him once whether he is done with it anyway; "
+            "only on his yes call it again with confirm true (anything waiting on those "
+            "questions then ends as closed unanswered), as the page's Done anyway does."),
         "inputSchema": {
             "type": "object",
             "properties": {"package": {"type": "string",
-                                       "description": "Its id, or its title or sender as he said it."}},
+                                       "description": "Its id, or its title or sender as he said it."},
+                           "confirm": {"type": "boolean",
+                                       "description": "He said he is done with it although "
+                                                      "questions are unanswered."}},
             "required": ["package"],
         },
     },
@@ -2834,6 +2942,14 @@ TOOL_SPECS = [
             "Start the brain again after it stopped (its login expired, or it crashed "
             "repeatedly) — Diagnostics' Start brain on the brain's row — only when he asks. "
             "It does nothing while the brain is running or already starting."),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "install_session_skill",
+        "description": (
+            "Install (or bring up to date) the talk-to-jarvis skill in every Claude Code and "
+            "Codex home on this Mac, so agents' sessions can reach him: Diagnostics, Setup's "
+            "Install skill. Only when he asks."),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -2989,18 +3105,25 @@ def _image_block(raw) -> dict | None:
     return {"type": "image", "data": data, "mimeType": mime}
 
 
-def _forward(tool: str, arguments: dict) -> tuple[bool, str, dict | None]:
+def _forward(tool: str, arguments: dict, role: str = "", endpoint: str | None = None,
+             token: str | None = None) -> tuple[bool, str, dict | None]:
     """Call the server. Every failure becomes a spoken-able sentence, never a
     traceback: the brain has to say something useful either way.
 
     Third element is an MCP image content block when the server sent one.
+    `role` names the role a role's tool server calls for (role_mcp.py);
+    `endpoint` and `token`, the channel when it is not this process's own
+    (a role's call run again in-process, role_mcp.replay).
     """
-    body = json.dumps({"tool": tool, "arguments": arguments}).encode()
-    endpoint = _endpoint()
+    request = {"tool": tool, "arguments": arguments}
+    if role:
+        request["role"] = role
+    body = json.dumps(request).encode()
+    endpoint = endpoint or _endpoint()
     req = urllib.request.Request(
         endpoint, data=body, method="POST",
         headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {_token()}"})
+                 "Authorization": f"Bearer {token if token is not None else _token()}"})
     try:
         with urllib.request.urlopen(
                 req, timeout=TIMEOUT_FOR.get(tool, TIMEOUT_SEC),
@@ -3030,12 +3153,19 @@ def _error(rid, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
 
 
-def handle(msg: dict) -> dict | None:
+def handle(msg: dict, tools: list | None = None, call=None,
+           server_name: str = "jarvis") -> dict | None:
     """One JSON-RPC message in, at most one reply out.
 
     Per the JSON-RPC 2.0 spec a notification — a message with no "id"
     member at all — gets NO reply, for any method, success or error alike.
+
+    `tools` and `call` (name, arguments -> (ok, text, image block)) are the
+    brain's (TOOL_SPECS, `_forward`) unless another server built on this
+    one names its own (agent_mcp.py, the agent's).
     """
+    tools = TOOL_SPECS if tools is None else tools
+    call = _forward if call is None else call
     method = msg.get("method")
     is_notification = "id" not in msg
     rid = msg.get("id")
@@ -3046,11 +3176,11 @@ def handle(msg: dict) -> dict | None:
         reply = {"jsonrpc": "2.0", "id": rid,
                  "result": {"protocolVersion": PROTOCOL_VERSION,
                             "capabilities": {"tools": {}},
-                            "serverInfo": {"name": "jarvis", "version": "1.0.0"}}}
+                            "serverInfo": {"name": server_name, "version": "1.0.0"}}}
     elif method == "ping":
         reply = {"jsonrpc": "2.0", "id": rid, "result": {}}
     elif method == "tools/list":
-        reply = {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOL_SPECS}}
+        reply = {"jsonrpc": "2.0", "id": rid, "result": {"tools": tools}}
     elif method == "tools/call":
         params = msg.get("params") or {}
         name = params.get("name", "")
@@ -3058,7 +3188,7 @@ def handle(msg: dict) -> dict | None:
         if not isinstance(args, dict):
             reply = _result(rid, False, "Arguments must be an object.")
         else:
-            ok, text, image = _forward(name, args)
+            ok, text, image = call(name, args)
             reply = _result(rid, ok, text, image)
     else:
         reply = _error(rid, -32601, f"Unknown method: {method}")
@@ -3066,7 +3196,10 @@ def handle(msg: dict) -> dict | None:
     return None if is_notification else reply
 
 
-def main() -> None:
+def main(handler=None) -> None:
+    """Serve JSON-RPC on stdin/stdout with `handler` (the brain's `handle`
+    unless another server names its own)."""
+    handler = handle if handler is None else handler
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -3078,7 +3211,7 @@ def main() -> None:
         if not isinstance(msg, dict):
             continue
         try:
-            reply = handle(msg)
+            reply = handler(msg)
         except Exception as e:            # never die mid-conversation
             reply = _error(msg.get("id"), -32603, f"Internal error: {e}")
         if reply is not None:

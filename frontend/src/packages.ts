@@ -18,7 +18,8 @@
  * page to show it with a `package_page` frame on the voice socket
  * (jarvis.ts). The page's own request opens it here at once as well.
  *
- * Showing it is the centre's `package` detail (uiNavigation.ts): the
+ * Showing it is the centre's `package` detail (uiNavigation.ts), taking
+ * over the page as it opens (`takeOverShown`): the
  * registered `package.open` and `package.close` commands are the only
  * way it opens or closes, run by Open page, by Close, by the frame (as the
  * brain's: the server sends it for the brain's tool, and a page that asked
@@ -39,16 +40,23 @@ import { registerRevealer } from "./uiNavigationReveal";
 import { liveRead, type LiveStore } from "./liveRead";
 import { t, type Said } from "./locale";
 import { createStore } from "./store";
-import { bind, detailSlot, registerClose, runBinding } from "./uiNavigation";
+import { bind, detailSlot, registerClose, runBinding, takeOverShown } from "./uiNavigation";
 import { dispatch, registerCommand } from "./uiRegistry";
 
 /** What a page asks in the view's head (package_inbox.page_vote): the
- *  standard vote's answer (Got it, or I have questions with his words;
- *  `question` is null when it carries none), and the questions its story
- *  declares, each with whether it applies yet and his answer. */
+ *  standard vote's answer (Approve, or Reject with his words saying what to
+ *  change; `question` is null when it carries none), and the questions its
+ *  story declares, each with whether it applies yet and his answer. An
+ *  answer given before Got it was retired comes as any other id, read back
+ *  by `answer_name` and never asked again. */
 export interface PageVote {
   question: string | null;
-  answer: "got-it" | "questions" | "later" | "none" | null;
+  /** The vote's own question and why it is his, heading its card. */
+  words?: string;
+  reason?: string;
+  answer: "approve" | "reject" | "later" | "none" | string | null;
+  /** His answer by its name, as recorded ("" while unanswered). */
+  answer_name?: string;
   note: string;
   asks?: HeaderQuestion[];
 }
@@ -57,6 +65,8 @@ export interface HeaderQuestion {
   id: string;
   question: string;
   context: string;
+  /** Why it is his to answer (the story's `reason`). */
+  reason?: string;
   options: { id: string; name: string; says: string }[];
   recommended: string;
   /** Asked only once another question has one of its answers (asks_when). */
@@ -71,6 +81,10 @@ export interface HeaderQuestion {
   note_required?: string[];
   stale?: boolean;
   answered_revision?: string | null;
+  /** A view set: every view's revision his approval is of, and those of
+   *  the set his answer was given to. */
+  revisions?: (string | null)[];
+  answered_revisions?: (string | null)[] | null;
 }
 
 export interface PackageInfo {
@@ -88,12 +102,91 @@ export interface PackageInfo {
   sources: string[];
   /** Its story's outline, when it tells one. */
   story: StoryOutline | null;
+  /** A deck's own slides in its order and numbering (each question one),
+   *  which the border moves through; null for
+   *  a page that is not a deck, whose border moves through its story. */
+  pages?: DeckPage[] | null;
   /** The standard vote a page (not a deck) carries, with his answer so far
    *  (package_inbox.page_vote), or null. */
   vote?: PageVote | null;
+  /** Whether JARVIS proved its page's layout fits (a deck); false for a
+   *  hand-made page, whose border says "Layout not checked". Missing from an
+   *  older JARVIS's frame. */
+  layout_checked?: boolean;
   /** The room its page is made for: "wide" offers to take over the page.
    *  Missing from an older JARVIS's frame: the centre. */
   layout?: "centre" | "wide";
+  /** An architecture view set's views in order (language_projection.views_shown):
+   *  the frame shows one at a time, and the chapters move between them. */
+  views?: PackageViewInfo[] | null;
+}
+
+/** One view of an architecture view set: one checked document. */
+export interface PackageViewInfo {
+  /** Its document id, which a story slide names as its `view`. */
+  id: string;
+  title: string;
+  language: string;
+  /** Its page in the package ("views/<id>/index.html"; the first's "index.html"). */
+  entry: string;
+  /** The element ids it declares: the same id is the same element in every view. */
+  declarations: string[];
+}
+
+export interface DeckPage {
+  /** The control that brings the slide up in the deck ("#go-3"). */
+  opener: string;
+  title: string;
+  /** The decision the slide asks, or null. */
+  asks: string | null;
+  /** The view of a view set the slide is told over, or null. */
+  view?: string | null;
+}
+
+/** What the border moves through: a deck's own slides, else its story's
+ *  slides, each with the opener that brings it up. */
+export function navigation(info: PackageInfo): DeckPage[] {
+  if (info.pages?.length) return info.pages;
+  const story = info.story;
+  if (!story) return [];
+  return story.slides.map((title, i) => ({ opener: story.openers?.[i]?.[0] ?? "", title,
+                                           asks: story.asks?.includes(i + 1) ? title : null,
+                                           view: story.views?.[i] ?? null }));
+}
+
+/** The view a view set shows: `chosen` while it is one of its views, else
+ *  the first; null for any other package. */
+export function viewShown(info: PackageInfo, chosen: string | null): PackageViewInfo | null {
+  const views = info.views;
+  if (!views?.length) return null;
+  return views.find((v) => v.id === chosen) ?? views[0];
+}
+
+/** Where a view's files are in the package ("" for the first). */
+export function viewFolder(view: PackageViewInfo | null): string {
+  return view ? view.entry.slice(0, view.entry.length - "index.html".length) : "";
+}
+
+/** The element ids a beat points at precisely: each `[data-declaration="..."]`
+ *  in its targets, as the story helper's selectors quote it. */
+export function declarationsIn(targets: string[]): string[] {
+  const found: string[] = [];
+  for (const selector of targets) {
+    for (const m of selector.matchAll(/\[data-declaration="((?:[^"\\]|\\.)*)"\]/g)) {
+      const id = m[1].replace(/\\(.)/g, "$1");
+      if (!found.includes(id)) found.push(id);
+    }
+  }
+  return found;
+}
+
+/** The story slide that tells navigation slide `page` (1-based): the one
+ *  whose openers hold its opener, else the same number. */
+export function storySlideOf(info: PackageInfo, page: number): number {
+  if (!info.pages?.length) return page;
+  const opener = info.pages[page - 1]?.opener;
+  const found = (info.story?.openers ?? []).findIndex((list) => opener !== undefined && list.includes(opener)) + 1;
+  return found || 1;
 }
 
 export interface StoryOutline {
@@ -102,6 +195,18 @@ export interface StoryOutline {
   slides: string[];
   /** The slides that ask a question and wait for his answer. */
   asks?: number[];
+  /** For each question a slide waits on, the part of the page it is about
+   *  (that slide's targets; empty: the whole page). PackageFocus.tsx lights
+   *  it while the question is his. */
+  focus?: Record<string, string[]>;
+  /** What each slide's beats click, in order (a deck's #go-N): the border
+   *  opens a slide with its first, and counts itself on the slide whose
+   *  openers include the one the page says it shows (`slide.shown`). */
+  openers?: string[][];
+  /** A view set's story: the view each slide is told over (a document id). */
+  views?: (string | null)[];
+  /** The one concrete input a view set's story walks through every view. */
+  scenario?: string;
 }
 
 /** A beat of a story, as its audio frames carry it (package_story.py). */
@@ -109,10 +214,14 @@ export interface StoryCue {
   package: string;
   beat: string;
   slide: number;
+  /** The beat's words, as JARVIS speaks them (shown beside its targets). */
+  say?: string;
   targets: string[];
   actions: Record<string, string>[];
   /** The beat's last chunk: the cue ends when it has played. */
   last?: boolean;
+  /** The view of a view set it is told over: the frame shows it first. */
+  view?: string;
 }
 
 /** What the server last said of a story (story_teller.py): telling,
@@ -123,7 +232,43 @@ export interface StoryState {
   state: "telling" | "waiting" | "paused" | "finished" | "stopped";
   slide: number;
   slides: number;
+  /** The beat of the slide being heard, or to go on from. */
+  beat?: number;
   question?: string;
+}
+
+/** What a package's frame shows (package_place.View): the deck slide on
+ *  screen (its opener), where each scrolled part is, the part he selected
+ *  with its words and his selection in them, and what had keyboard focus.
+ *  The frame's helper reports it (package_story.js `place`). */
+export interface FrameView {
+  page: string | null;
+  scroll: { at: string; x: number; y: number }[];
+  part: string | null;
+  words: string;
+  selection: [number, number] | null;
+  selected: string;
+  focused: string | null;
+}
+
+/** A place he asked from (story_teller.py's Ask), as the server tells the
+ *  page: the last is the one Return goes back to. */
+export interface AskedPlace {
+  package: string;
+  state: string;
+  slide: number | null;
+  beat: number | null;
+  speaking: boolean;
+  page: string | null;
+}
+
+/** Going back to a place (the server's `package_return`): the view to bring
+ *  up in its frame, and what the story had revealed there first. */
+export interface ReturnTo {
+  package: string;
+  view: FrameView;
+  revealed: Record<string, string>[];
+  seq: number;
 }
 
 /** Whether a story in this state is running: Stop ends it. */
@@ -137,6 +282,18 @@ export const storyCue = createStore<StoryCue | null>(null);
 
 /** The story the server last spoke of, or none. */
 export const storyState = createStore<StoryState | null>(null);
+
+/** The places he can go back to, the last on top (`package_asks`). */
+export const packageAsks = createStore<AskedPlace[]>([]);
+
+/** A place being gone back to, until its frame has brought it up. */
+export const returnTo = createStore<ReturnTo | null>(null);
+let returns = 0;
+
+/** The server's `package_return` frame. */
+export function returnToPlace(msg: Omit<ReturnTo, "seq">): void {
+  returnTo.set({ ...msg, seq: ++returns });
+}
 
 /** Moves on every "packages" hint on /ws/sessions: one was unpacked. */
 export const packagesChanged = createStore(0);
@@ -229,7 +386,9 @@ function pagePackage(id: string): PackageInfo | undefined {
 
 registerCommand("package.open", {
   availability: ({ packageId }) => pagePackage(packageId) ? { available: true } : { available: false, reason: "no-entity" },
-  execute: ({ packageId }) => ({ status: "completed", effects: packageSlot.show(pagePackage(packageId)!) }),
+  // Shown, it takes over the page: the document uses the whole display.
+  execute: ({ packageId }) => ({ status: "completed",
+                                 effects: [...packageSlot.show(pagePackage(packageId)!), ...takeOverShown()] }),
 });
 
 registerClose("package.close", packageSlot, (shown) => {
@@ -315,14 +474,16 @@ export async function openLocalPackage(path: string): Promise<Said | null> {
   }
 }
 
-/** Tell its story from `slide` (from 1), resume it from the first question
- *  with no answer, or stop it: null once done, else why not. */
-export async function tellStory(id: string, action: "tell" | "resume" | "stop",
-                                slide?: number): Promise<Said | null> {
+/** Tell its story from `slide` (from 1), resume it from the place kept (else
+ *  the first question with no answer), stop it, Ask (keep where he is, with
+ *  what its frame shows) or Return (to the last place kept): null once done,
+ *  else why not. */
+export async function tellStory(id: string, action: "tell" | "resume" | "stop" | "ask" | "return",
+                                slide?: number, view?: FrameView | null): Promise<Said | null> {
   try {
     await answer(await fetch(`${base(id)}/story`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(slide ? { action, slide } : { action }),
+      body: JSON.stringify({ action, ...(slide ? { slide } : {}), ...(view ? { view } : {}) }),
     }));
     return null;
   } catch (e) {
@@ -330,16 +491,31 @@ export async function tellStory(id: string, action: "tell" | "resume" | "stop",
   }
 }
 
+// What a frame shows, sent to the server once it has stayed the same this
+// long (an Ask sends it at once).
+const VIEW_SETTLES_MS = 300;
+let viewTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Tell the server what package `id`'s frame shows now, so an Ask made by
+ *  voice keeps it too; sent once it settles. */
+export function reportView(id: string, view: FrameView): void {
+  clearTimeout(viewTimer);
+  viewTimer = setTimeout(() => {
+    void fetch(`${base(id)}/view`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ view }),
+    }).catch(() => undefined);
+  }, VIEW_SETTLES_MS);
+}
+
+/** His Ask: keep where he is in package `id` (what its frame shows now). */
+export function askAbout(id: string, view: FrameView | null): Promise<Said | null> {
+  clearTimeout(viewTimer);
+  return tellStory(id, "ask", undefined, view);
+}
+
 /** Where its entry is served, to its frame. */
 export function entryUrl(info: PackageInfo): string {
   return packageFileUrl(info, info.entry ?? "");
-}
-
-/** What a package asks in its head now, as the server reads it again after
- *  an answer (a follow-up may apply once its parent is answered). */
-export async function packageVote(id: string): Promise<PageVote | null> {
-  const list = (await answer<{ packages: PackageInfo[] }>(await fetch("/api/packages"))).packages;
-  return list.find((p) => p.id === id)?.vote ?? null;
 }
 
 /** A package's Markdown member, read through the same route as its frame's

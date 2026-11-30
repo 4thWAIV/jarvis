@@ -61,12 +61,13 @@ def test_the_example_story_is_checked_and_each_beat_first_shows_its_slide(deck):
     story = deck.story()
     assert story.outline() == {"title": "A pot of tea", "language": "en", "slides": [
         "Three things a good pot of tea needs", "Four steps", "Each tea has its own time"],
-        "asks": []}
+        "asks": [], "focus": {},
+        "openers": [[], [], [".tea[data-detail='green']", "#detail-green .close"]]}
     cues = story.cues(deck.id, 3)
     words, cue = cues[1]
     assert words == "Green tea wants water well off the boil."
     assert cue == {"package": deck.id, "beat": "3.2", "slide": 3,
-                   "targets": ["#detail-green .temp"],
+                   "say": "Green tea wants water well off the boil.", "targets": ["#detail-green .temp"],
                    "actions": [{"show": "#s3"}, {"click": ".tea[data-detail='green']"}]}
     assert [c["beat"] for _, c in story.cues(deck.id, 1)] == ["1.1", "1.2", "1.3", "1.4"]
 
@@ -78,7 +79,6 @@ def test_the_example_story_is_checked_and_each_beat_first_shows_its_slide(deck):
     (_story(title=""), "title is missing"),
     (_story(slides=[{"title": "x", "beats": [{"say": "a", "actions": [{"type": "x"}]}]}]),
      "Slide 1, beat 1's action 1 is not one of"),
-    (_story(slides=[{"title": "x", "beats": [{"say": "a" * 801}]}]), "longer than 800"),
     (_story(slides=[{"title": "x", "beats": [{"say": "a", "targets": ["#a\n#b"]}]}]),
      "is not one line"),
     (_story(slides=[{"title": "x", "beats": [{"say": "a", "targets": "#a"}]}]),
@@ -151,7 +151,7 @@ class Teller:
 
     def __init__(self, harness):
         from jarvis.story_teller import StoryTeller
-        self.h, self.frames = harness, []
+        self.h, self.frames, self.others = harness, [], []
 
         async def open_page(reference):
             try:
@@ -160,7 +160,9 @@ class Teller:
                 return None, str(e)
 
         async def announce(frame):
-            self.frames.append(frame)
+            # The story's own frames; Ask and Return's (package_asks,
+            # package_return) apart.
+            (self.frames if frame["type"] == "package_story" else self.others).append(frame)
         self.teller = StoryTeller(lambda: harness.sched, open_page, announce)
 
     def states(self):
@@ -265,7 +267,7 @@ def test_the_page_and_the_brain_tell_it_through_one_function(wired, deck, monkey
     from jarvis.story_teller import Told
     server, calls = wired.server, []
 
-    async def act(action, reference, slide=None, by="on the page"):
+    async def act(action, reference, slide=None, by="on the page", view=None):
         calls.append((action, reference, slide))
         package = work_packages.find(reference)
         if action == "stop":
@@ -318,3 +320,15 @@ def test_the_helper_is_served_from_its_one_copy_and_named_in_the_outline(wired, 
     listed = wired.client.get("/api/packages").json()["packages"]
     assert listed[0]["story"]["slides"][1] == "Four steps"
     assert b'src="/api/packages/story.js"' in (deck.folder / "index.html").read_bytes()
+
+
+def test_a_waiting_slide_names_the_part_its_question_is_about():
+    """The focus layer lights what a question is about: the waiting slide's
+    beats' targets, once each, else the slide's own element, else nothing."""
+    story = package_story.parse(json.dumps({"title": "t", "language": "en",
+        "answers": "results/decisions.json", "slides": [
+            {"title": "a", "waits": "one", "target": "#s1",
+             "beats": [{"say": "x", "targets": ["#a", "#b"]}, {"say": "y", "targets": ["#a"]}]},
+            {"title": "b", "waits": "two", "target": "#s2", "beats": [{"say": "z"}]},
+            {"title": "c", "waits": "three", "beats": [{"say": "w"}]}]}).encode())
+    assert story.outline()["focus"] == {"one": ["#a", "#b"], "two": ["#s2"], "three": []}

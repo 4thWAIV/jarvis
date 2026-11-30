@@ -2165,7 +2165,7 @@ export const UI_CONTRACT = {
     },
     {
       "id": "package.open",
-      "label": "Open a page work package in the centre",
+      "label": "Open a page work package in the centre; it takes over the page as it opens",
       "view": "main.package",
       "args": {
         "packageId": {
@@ -2189,6 +2189,9 @@ export const UI_CONTRACT = {
         },
         {
           "effect": "layout.restored"
+        },
+        {
+          "effect": "layout.taken-over"
         }
       ],
       "family": "packages"
@@ -3308,7 +3311,16 @@ export const UI_CONTRACT = {
         "engineRun",
         "engineBuild",
         "engineAgentPackage",
+        "engineEditor",
+        "engineOwners",
+        "engineTimsReader",
+        "engineRetrieval",
+        "engineMarking",
+        "engineClassification",
+        "engineExtraction",
+        "engineSummarization",
         "engineOverride",
+        "engineOwnersOtherBrain",
         "weatherLocationLabel",
         "weatherLatitude",
         "weatherLongitude",
@@ -3550,6 +3562,7 @@ export const UI_CONTRACT = {
         "workMessages",
         "general",
         "read",
+        "packages",
         "waiting",
         "active",
         "history",
@@ -3602,6 +3615,27 @@ export const UI_CONTRACT = {
         "reply",
         "open",
         "package"
+      ],
+      "presentations": [
+        {
+          "view": "right.queue",
+          "reveal": {
+            "command": "right.tab.select",
+            "args": {
+              "tab": "queue"
+            }
+          }
+        }
+      ],
+      "family": "queue"
+    },
+    {
+      "kind": "inboxPackage",
+      "entity": "package",
+      "label": "A package an agent sent him that is still open, in the Inbox: its title, sender, Work item, questions unanswered, where it stands, and Open",
+      "parts": [
+        "row",
+        "open"
       ],
       "presentations": [
         {
@@ -4073,6 +4107,7 @@ export const UI_CONTRACT = {
         "blocking",
         "reports",
         "review",
+        "acts",
         "needs",
         "tab.messages",
         "tab.overview",
@@ -4119,6 +4154,7 @@ export const UI_CONTRACT = {
             "blocking",
             "reports",
             "review",
+            "acts",
             "needs",
             "tab.messages",
             "tab.overview",
@@ -4580,7 +4616,9 @@ export const UI_CONTRACT = {
         "answer",
         "agent",
         "expand",
-        "restore"
+        "restore",
+        "sendNow",
+        "cancel"
       ],
       "presentations": [
         {
@@ -4696,7 +4734,9 @@ export const UI_CONTRACT = {
         "answer",
         "agent",
         "expand",
-        "restore"
+        "restore",
+        "sendNow",
+        "cancel"
       ],
       "presentations": [
         {
@@ -4728,15 +4768,26 @@ export const UI_CONTRACT = {
         "resume",
         "stop",
         "vote",
-        "gotIt",
-        "questions",
+        "approve",
+        "reject",
         "words",
         "send",
         "source",
         "check",
         "readable",
         "asks",
-        "explanation"
+        "explanation",
+        "focus",
+        "focusClose",
+        "pause",
+        "questionBack",
+        "questionNext",
+        "doneAsk",
+        "doneAnyway",
+        "doneNotYet",
+        "ask",
+        "goBack",
+        "signOff"
       ],
       "presentations": [
         {
@@ -5000,7 +5051,9 @@ export const UI_CONTRACT = {
         "name",
         "state",
         "readback",
-        "restore"
+        "restore",
+        "teamServer",
+        "brains"
       ],
       "presentations": [
         {

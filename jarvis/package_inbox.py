@@ -9,8 +9,9 @@ asking JARVIS on a turn he drove).
 
 One document per arrival in JARVIS's records (`records`, the document
 engine), `/packages/<inbox id>.package`, and every change to it one version
-recording its event (no words of the package). The entries are the backlog
-the Queue's Packages section lists and the brain's `package_inbox` reads.
+recording its event (no words of the package). The open entries are the
+backlog the Inbox's Open packages list (InboxPackages.tsx) and the brain's
+`package_inbox` read.
 This module is the only writer: one write per change (`records.atomic`),
 the revision moved inside it, written before any hint.
 
@@ -20,13 +21,18 @@ States, in order:
 
 closed with why: `signed_off` (he is done with it: whatever he answered, or
 that he has reviewed it, goes back to its sender, `signed_off_at` its
-time), `dismissed` (he set it aside, nothing sent back) or `superseded` (a
+time), `dismissed` (he set it aside, nothing sent back), `withdrawn` (its
+sender took it back while it was open, `withdraw`) or `superseded` (a
 newer one of the same name came from the same sender while it was open).
 Whatever way it closes, nothing is left waiting on it in the same write
-(wait_links): signed off or set aside, every wait on it ends and its Work
-item's vote (`understood-<inbox id>`) closes with it; replaced, every wait
-on it waits on the newer one instead (`superseded_by`, which also takes its
-Work item when it names none) and its vote closes.
+(wait_links): signed off, set aside or withdrawn, every wait on it ends (a
+wait on one of its questions left unanswered as "closed unanswered",
+`closing_answer`) and its Work item's vote (`approve-package-<inbox id>`,
+or `understood-<inbox id>` from before Got it was retired) closes with it;
+replaced, every wait on it waits on the newer one instead
+(`superseded_by`, which also takes its Work item when it names none) and
+its vote closes. Signing one off with questions unanswered is asked once
+first (`unanswered`, server._sign_off_package).
 A package unpacked here outside the inbox gets a row when he signs it off
 (`adopt`), so every package is signed off the same way.
 
@@ -50,8 +56,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
-from jarvis import (decision_stamp, package_story, record_cells, records, wait_links,
-                    work_packages)
+from jarvis import (decision_stamp, language_projection, package_story, record_cells, records,
+                    wait_links, work_packages)
 from jarvis.work_packages import Package, PackageError
 
 ARRIVED, OPENED, ANSWERING, ANSWERED, CLOSED = (
@@ -59,8 +65,9 @@ ARRIVED, OPENED, ANSWERING, ANSWERED, CLOSED = (
 STATES = (ARRIVED, OPENED, ANSWERING, ANSWERED, CLOSED)
 # Not closed: in the backlog.
 OPEN_STATES = STATES[:-1]
-SIGNED_OFF, DISMISSED, SUPERSEDED = "signed_off", "dismissed", "superseded"
-CLOSED_WHY = (SIGNED_OFF, DISMISSED, SUPERSEDED)
+SIGNED_OFF, DISMISSED, SUPERSEDED, WITHDRAWN = (
+    "signed_off", "dismissed", "superseded", "withdrawn")
+CLOSED_WHY = (SIGNED_OFF, DISMISSED, SUPERSEDED, WITHDRAWN)
 
 # How a change came about, as each event records it.
 BY_VOICE, ON_THE_PAGE, BY_THE_SENDER, BY_JARVIS = (
@@ -193,7 +200,8 @@ class Question:
     answer: Optional[dict]              # {"answer", "choice", "note", "at", "recommended",
     #                                     and for his approval "subject"}
     # His approval of an architecture design (APPROVAL_ID) only: the answer
-    # was given to a revision or kit no longer current, so it counts for
+    # was given to a revision no longer current, or under a kit whose
+    # language files differ from the kit in force's, so it counts for
     # nothing (`current_subject`).
     stale: bool = False
 
@@ -202,14 +210,14 @@ class Question:
             return SPECIAL[option_id]
         return next((o["name"] for o in self.options if o["id"] == option_id), option_id)
 
-    def answered_id(self) -> str:
+    def answered_id(self, *, note_label: str = "his words") -> str:
         """His answer by its id (an option's, later or none), with his own
         words after it, and for his approval the revision it was given to
         and whether it is stale; "" while unanswered. Ids and hashes only:
         no word of the deck."""
         if not self.answer:
             return ""
-        return self.answer["answer"] + (f" (his words: {self.answer['note']})"
+        return self.answer["answer"] + (f" ({note_label}: {self.answer['note']})"
                                         if self.answer.get("note") else "") + self._given_to()
 
     def _given_to(self) -> str:
@@ -217,8 +225,10 @@ class Question:
         subject = (self.answer or {}).get("subject")
         if not subject:
             return ""
-        said = f", given to revision {subject.get('revision')} of {subject.get('document_id')}"
-        return said + (" (stale: a newer revision or kit has been checked since)"
+        said = ", given to " + " and ".join(
+            f"revision {view.get('revision')} of {view.get('document_id')}"
+            for view in subject_views(subject))
+        return said + (" (stale: a newer revision has been checked since, or the kit's language changed)"
                        if self.stale else "")
 
     def counts(self) -> bool:
@@ -268,6 +278,21 @@ def deck(package: Package) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+def deck_pages(package: Package) -> Optional[list[dict]]:
+    """A decision package's slides as its border moves through them, in the
+    deck's own order and numbering (the shared deck's `pages`, over the deck
+    as it is asked now, `current_deck`); None for any other package or one
+    whose data cannot be read."""
+    data = current_deck(deck(package), _record(package))
+    if not isinstance(data, dict):
+        return None
+    from jarvis import decision_package
+    try:
+        return decision_package.builder().pages(data)
+    except (decision_package.Refused, KeyError, TypeError, ValueError):
+        return None
+
+
 def _record(package: Package, name: str = RECORD) -> dict:
     """Its answers as results/<name> (decisions.json by default) holds them
     now; {} when there are none or the file cannot be read."""
@@ -284,15 +309,27 @@ def _text(value) -> str:
 
 
 def questions(package: Package) -> list[Question]:
+    """Everything a package asks him, in order: a deck's decisions (or,
+    with no deck, its story's questions, `_story_questions`), then the
+    standard vote when it carries it outside its slides (`carries_vote`),
+    asked at the package view's Done; [] for a package that asks nothing."""
+    asked = _asked(package)
+    if carries_vote(package) and not any(q.id in VOTE_IDS for q in asked):
+        asked.append(_standard_vote(package))
+    return asked
+
+
+def _asked(package: Package) -> list[Question]:
     """The deck's decisions in its order, each with whether it applies (a
     follow-up only once its parent's answer opens it, as decide.py says)
-    and the answer recorded; [] for a package that asks none."""
-    data = deck(package)
+    and the answer recorded; else its story's questions."""
+    record = _record(package) if is_decision_package(package) else {}
+    # An old deck's retired vote is asked as the approval (current_deck).
+    data = current_deck(deck(package), record)
     raw = [d for d in (data or {}).get("decisions") or [] if isinstance(d, dict)
            and ID.fullmatch(_text(d.get("id")))]
     if not raw:
         return _story_questions(package)
-    record = _record(package)
     options = {d["id"]: [{"id": _text(o.get("id")), "name": _text(o.get("name")),
                           "says": _text(o.get("says"))}
                          for o in d.get("options") or []
@@ -330,6 +367,16 @@ def questions(package: Package) -> list[Question]:
             for d in raw]
 
 
+def unanswered(package: Optional[Package]) -> list[Question]:
+    """The questions that apply with no answer that stands (none given, or
+    his approval of a revision no longer current): what signing it off now
+    leaves unanswered, and the waits its close ends as closed unanswered.
+    [] for a package that asks nothing, or none here."""
+    if package is None:
+        return []
+    return [q for q in questions(package) if q.applies and not q.counts()]
+
+
 def counts(asked: list[Question]) -> tuple[int, int]:
     """(answered, total) over the questions that apply."""
     applying = [q for q in asked if q.applies]
@@ -344,25 +391,58 @@ def title_of(package: Package) -> str:
 
 
 # ── every package carries his vote ───────────────────────────────────────
-# Tim's rule: packages carry votes for him. make_package gives a deck or page
-# that asks nothing the standard vote, `understood`, at its end: a deck as one
-# more decision (`understood`), a hand-made page as its story's last slide
-# (`understood_slide`), waiting on its answers file, each in the deck's or
-# story's language. JARVIS reads a page's
-# `understood` from that file (`questions`) and records his answer there
+# Tim's rule: packages carry votes for him. make_package gives every deck
+# and page the standard vote, last, his approval of the package
+# (`approve-package`: Approve, or Reject with his words saying what to
+# change), at its end: a deck as one more decision (`vote`), a hand-made
+# page as its story's last slide (`vote_slide`), waiting on its answers
+# file, each in the deck's or story's language. JARVIS reads a page's vote
+# from that file (`questions`) and records his answer there
 # (`record_story_answer`), since a page has no decide.py. An agent or a
-# conversation package cannot carry one, so it may not name a Work item;
-# make_package and the inbox route refuse in `no_vote`'s words.
+# conversation package carries none, and may still name a Work item.
+#
+# Got it is retired (Tim, 2026-11-14: "I do not want any more Got it
+# packages"). The old vote (`understood`: `got-it`, `questions`) is never
+# offered, accepted or recorded again: a package that still carries it is
+# read as carrying the approval (`current_deck`, package_story.current), so
+# an open one asks Approve or Reject and records his answer under
+# `approve-package`; an answer already given to the old vote stays on record
+# and is read back as history (`LEGACY_*`), never asked again.
 
-UNDERSTOOD_ID, GOT_IT, HAS_QUESTIONS = "understood", "got-it", "questions"
+VOTE_ID, VOTE_APPROVE, VOTE_REJECT = package_story.VOTE_QUESTION, "approve", "reject"
+# The retired vote: read only, so what was answered before stays readable.
+LEGACY_VOTE_ID = package_story.LEGACY_VOTE_QUESTION
+LEGACY_GOT_IT, LEGACY_HAS_QUESTIONS = "got-it", "questions"
+# Every id the vote has had: what a package may not declare as its own.
+VOTE_IDS = (VOTE_ID, LEGACY_VOTE_ID)
 # The vote's words in each language a deck or story may be in (en, es).
 _VOTE_WORDS = {
+    "en": {"short": "Approve it?", "question": "Do you approve this, or do you want changes?",
+           "approve": ("Approve", "It is right as it stands."),
+           "reject": ("Reject", "Say what to change: your words go back to the sender."),
+           "reason": "Approve once you have read it and it is right; Reject says what to "
+                     "change.",
+           "text_only": "Whether he approves it is a reply, not a choice between looks.",
+           "say": "That is all of it. Do you approve it, or do you want changes?",
+           "needs_words": "Reject needs your words: say what to change."},
+    "es": {"short": "¿Lo aprueba?", "question": "¿Aprueba esto, o quiere cambios?",
+           "approve": ("Aprobar", "Está bien tal como está."),
+           "reject": ("Rechazar",
+                      "Diga qué cambiar: sus palabras vuelven a quien lo envió."),
+           "reason": "Apruebe cuando lo haya leído y esté bien; Rechazar dice qué cambiar.",
+           "text_only": "Si lo aprueba es una respuesta, no una elección entre imágenes.",
+           "say": "Eso es todo. ¿Lo aprueba, o quiere cambios?",
+           "needs_words": "Rechazar necesita sus palabras: diga qué cambiar."},
+}
+# The retired vote's words, exactly as packages built before carry them:
+# only to read an answer given to it, and for the architecture gate to know
+# a story composed before (package_story.compose's `legacy`).
+_LEGACY_VOTE_WORDS = {
     "en": {"short": "Got it?", "question": "Is it clear, or do you have questions?",
            "got": ("Got it", "It is clear: nothing to ask."),
            "asks": ("I have questions",
                     "Say what you want to ask: your words go back to the sender."),
            "reason": "Choose Got it once you have read it; your questions go back to the sender.",
-           "text_only": "Whether he understood it is a reply, not a choice between looks.",
            "say": "That is all of it. Got it, or do you have questions?"},
     "es": {"short": "¿Entendido?", "question": "¿Está claro, o tiene preguntas?",
            "got": ("Entendido", "Está claro: no hay nada que preguntar."),
@@ -370,7 +450,6 @@ _VOTE_WORDS = {
                     "Diga lo que quiere preguntar: sus palabras vuelven a quien lo envió."),
            "reason": "Elija Entendido cuando lo haya leído; sus preguntas vuelven a quien lo "
                      "envió.",
-           "text_only": "Si lo entendió es una respuesta, no una elección entre imágenes.",
            "say": "Eso es todo. ¿Entendido, o tiene preguntas?"},
 }
 
@@ -379,24 +458,194 @@ def _vote_words(language: str) -> dict:
     return _VOTE_WORDS.get(language, _VOTE_WORDS["en"])
 
 
-def understood(language: str) -> dict:
-    """The standard vote as a deck's decision, in `language`."""
+def vote(language: str) -> dict:
+    """The standard vote as a deck's decision, in `language`: Approve, or
+    Reject with his words (`needs_words`, which the deck and decide.py
+    hold it to)."""
     w = _vote_words(language)
-    return {"id": UNDERSTOOD_ID, "short": w["short"], "question": w["question"],
-            "options": [{"id": GOT_IT, "name": w["got"][0], "says": w["got"][1]},
-                        {"id": HAS_QUESTIONS, "name": w["asks"][0], "says": w["asks"][1]}],
-            "recommended": GOT_IT, "reason": w["reason"], "text_only": w["text_only"]}
+    return {"id": VOTE_ID, "short": w["short"], "question": w["question"],
+            "options": [{"id": VOTE_APPROVE, "name": w["approve"][0], "says": w["approve"][1]},
+                        {"id": VOTE_REJECT, "name": w["reject"][0], "says": w["reject"][1]}],
+            "recommended": VOTE_APPROVE, "reason": w["reason"], "text_only": w["text_only"],
+            "needs_words": [VOTE_REJECT]}
 
 
-def understood_slide(language: str) -> dict:
+def vote_slide(language: str) -> dict:
     """The standard vote as a story's last slide, in `language`."""
     w = _vote_words(language)
-    return {"title": w["short"], "waits": UNDERSTOOD_ID, "beats": [{"say": w["say"]}]}
+    return {"title": w["short"], "waits": VOTE_ID, "beats": [{"say": w["say"]}]}
+
+
+def legacy_vote_slide(language: str) -> dict:
+    """The retired vote's slide, exactly as stories composed before carry
+    it: never added to a package, only recognised."""
+    w = _LEGACY_VOTE_WORDS.get(language, _LEGACY_VOTE_WORDS["en"])
+    return {"title": w["short"], "waits": LEGACY_VOTE_ID, "beats": [{"say": w["say"]}]}
+
+
+def needs_words(question_id: str, option: str, note: str, language: str = "en") -> str:
+    """Why his answer cannot be recorded without his words (Reject on the
+    vote with none), or ""."""
+    if question_id == VOTE_ID and option == VOTE_REJECT and not note.strip():
+        return _vote_words(language)["needs_words"]
+    return ""
+
+
+def bare_reject(words: str) -> bool:
+    """Whether `words` are only the vote's Reject, in either language, with
+    nothing saying what to change (an answer on a Work item, free text)."""
+    from jarvis import spoken_words
+    said = spoken_words.folded_words(words)
+    return said in ([spoken_words.fold(w["reject"][0]).lower()] for w in _VOTE_WORDS.values())
+
+
+def _legacy_question(record_entry, language: str) -> Optional["Question"]:
+    """An answer given to the retired vote before, as a Question to read
+    back (never to ask): None when there is none."""
+    w = _LEGACY_VOTE_WORDS.get(language, _LEGACY_VOTE_WORDS["en"])
+    options = [{"id": LEGACY_GOT_IT, "name": w["got"][0], "says": w["got"][1]},
+               {"id": LEGACY_HAS_QUESTIONS, "name": w["asks"][0], "says": w["asks"][1]}]
+    answer = _story_answer(record_entry, options, LEGACY_GOT_IT)
+    if answer is None:
+        return None
+    return Question(LEGACY_VOTE_ID, w["question"], "", options, LEGACY_GOT_IT, w["reason"],
+                    True, answer)
+
+
+def current_deck(data: Optional[dict], record: Optional[dict] = None) -> Optional[dict]:
+    """A deck's data as it is asked now: a decision of the retired vote
+    (`understood`) not answered before becomes the approval vote, in the
+    deck's language, so nothing asks Got it again. One answered before is
+    kept as it was, to be read back. Anything else is unchanged."""
+    if not isinstance(data, dict):
+        return data
+    decisions = data.get("decisions")
+    if not isinstance(decisions, list) or not any(
+            isinstance(d, dict) and d.get("id") == LEGACY_VOTE_ID for d in decisions):
+        return data
+    if isinstance((record or {}).get(LEGACY_VOTE_ID), dict):
+        return data
+    language = data.get("language") if data.get("language") in _VOTE_WORDS else "en"
+    return {**data, "decisions": [vote(language) if isinstance(d, dict) and
+                                  d.get("id") == LEGACY_VOTE_ID else d for d in decisions]}
+
+
+def deck_data_shown(package: Package, raw: bytes) -> bytes:
+    """deck-data.js as the deck's own page is served it: an old deck's
+    retired vote shown as the approval (`current_deck`), so its page asks
+    Approve or Reject and saves his answer under `approve-package`. The
+    bytes unchanged for any other deck, or one that cannot be read."""
+    try:
+        text = raw.decode("utf-8")
+        start = text.index(DATA_PREFIX) + len(DATA_PREFIX)
+        data, end = json.JSONDecoder().raw_decode(text, start)
+    except (UnicodeDecodeError, ValueError):
+        return raw
+    shown = current_deck(data, _record(package))
+    if shown is data:
+        return raw
+    return (text[:start] + json.dumps(shown, ensure_ascii=False, indent=1)
+            + text[end:]).encode("utf-8")
+
+
+def legacy_deck(package: Package) -> bool:
+    """Whether a decision package's own deck-data.js still asks the retired
+    vote, so its decide.py cannot record the approval (`record_vote`)."""
+    data = deck(package) or {}
+    return any(isinstance(d, dict) and d.get("id") == LEGACY_VOTE_ID
+               for d in data.get("decisions") or [])
+
+
+def _deck_asks_vote(package: Package) -> bool:
+    """Whether a deck's own decide.py records the standard vote: one built
+    before the vote moved to Done, which asks it as its last decision."""
+    data = deck(package) or {}
+    return any(isinstance(d, dict) and d.get("id") == VOTE_ID
+               for d in data.get("decisions") or [])
+
+
+def records_vote_itself(package: Package) -> bool:
+    """Whether JARVIS writes his answer to the standard vote (`record_vote`)
+    rather than the package's own decide.py: every page, a deck that does
+    not ask the vote on a slide (it is asked at Done), and an old deck
+    that still asks the retired vote."""
+    return not is_decision_package(package) or not _deck_asks_vote(package)
+
+
+# ── the standard vote, asked at Done ─────────────────────────────────────
+# The vote is asked at the package view's Done (PackageView.tsx), never as
+# a slide of its own: its package.json names it (`vote`), which the shared
+# deck writes for every deck and make_package for every page. A deck or story built before, which still asks it on a slide,
+# carries it there, and that slide still answers it. His answer is kept
+# where the package's other answers are: its story's answers file, else
+# results/decisions.json (and decisions.js, which a deck reads back).
+
+def carries_vote(package: Package) -> bool:
+    """Whether the package carries the standard vote outside its slides."""
+    return package.manifest.vote == VOTE_ID
+
+
+def _vote_record_name(package: Package) -> str:
+    story = None if is_decision_package(package) else _story_of(package)
+    return story.answers.split("/", 1)[1] if story is not None and story.answers else RECORD
+
+
+def _language_of(package: Package) -> str:
+    """The vote's language: its deck's or story's, else the one in force."""
+    from jarvis import spoken_words
+    data = deck(package)
+    if data is not None:
+        language = data.get("language")
+    else:
+        story = _story_of(package)
+        language = story.language if story is not None else None
+    return language if language in _VOTE_WORDS else (
+        spoken_words.active_language() if spoken_words.active_language() in _VOTE_WORDS else "en")
+
+
+def _standard_vote(package: Package) -> "Question":
+    """The standard vote of a package that carries it outside its slides,
+    with his answer; an answer given before to the retired vote is read
+    back as it was."""
+    language = _language_of(package)
+    record = _record(package, _vote_record_name(package))
+    if not isinstance(record.get(VOTE_ID), dict):
+        before = _legacy_question(record.get(LEGACY_VOTE_ID), language)
+        if before is not None:
+            return before
+    shown = vote(language)
+    options = [{k: o[k] for k in ("id", "name", "says")} for o in shown["options"]]
+    return Question(VOTE_ID, shown["question"], "", options, VOTE_APPROVE, shown["reason"],
+                    True, _story_answer(record.get(VOTE_ID), options, VOTE_APPROVE))
+
+
+def record_vote(package: Package, question: "Question", option: str, note: str) -> None:
+    """His answer to the standard vote, written by JARVIS where the package
+    keeps its answers (`records_vote_itself`): Approve, or Reject with his
+    words. Refused (PackageError) for anything else."""
+    if question.id != VOTE_ID or not records_vote_itself(package):
+        raise PackageError(f"{package.id}'s own decide.py records {question.id}.")
+    if option not in (VOTE_APPROVE, VOTE_REJECT):
+        raise PackageError(f"{VOTE_ID} takes {VOTE_APPROVE} or {VOTE_REJECT}.")
+    wanting = needs_words(VOTE_ID, option, note, _language_of(package))
+    if wanting:
+        raise PackageError(wanting)
+    name = _vote_record_name(package)
+    record = _record(package, name)
+    record[VOTE_ID] = {
+        "answer": option, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "choice": question.option_name(option), "note": note,
+        "recommended": option == question.recommended}
+    text = json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    work_packages.save_result(package, name, text.encode("utf-8"))
+    if is_decision_package(package):
+        work_packages.save_result(package, "decisions.js", (
+            "window.JARVIS_DECISIONS = " + text.rstrip() + ";\n").encode("utf-8"))
 
 
 # ── his approval of an architecture design ───────────────────────────────
-# Not the standard vote: `understood` is acknowledgement only and never counts
-# as approval. The factory alone adds this question (package_story.compose),
+# Not the standard vote: `approve-package` approves the package as a whole,
+# never this exact checked revision of a design. The factory alone adds this question (package_story.compose),
 # only to an architecture package whose handoff asks for his approval
 # ("approval": true), and the gate holds it there. One answer for the whole
 # design: approve, or request changes with his note (which may name
@@ -423,6 +672,9 @@ _APPROVAL_WORDS = {
            "say": "¿Aprueba este diseño tal como está, o quiere cambios?"},
 }
 SUBJECT = ("document_id", "revision", "source_revision", "kit_digest")
+# A view set's further views, in a subject as in the package's
+# communication.
+SET = language_projection.SET
 
 
 def approval_slide(language: str) -> dict:
@@ -441,12 +693,28 @@ def _approval_question(language: str) -> tuple[str, list[dict], str]:
 
 def subject_of(package: Package) -> Optional[dict]:
     """The checked canonical revision an architecture package puts to him:
-    {document_id, revision, source_revision, kit_digest}; None for any
-    other package."""
+    {document_id, revision, source_revision, kit_digest}, and for a view
+    set its further views' the same way in `set` (the exact set: his
+    approval is of every view's revision at once); None for any other
+    package."""
     communication = package.manifest.communication or {}
     if communication.get("kind") != "architecture":
         return None
-    return {key: communication.get(key) for key in SUBJECT}
+    subject = {key: communication.get(key) for key in SUBJECT}
+    if communication.get(SET):
+        subject[SET] = [{key: (view or {}).get(key) for key in SUBJECT}
+                        for view in communication[SET]]
+    return subject
+
+
+def subject_views(subject) -> list[dict]:
+    """Every view's revision a subject names, its own first: one for a
+    single document, each view of a set in order."""
+    if not isinstance(subject, dict):
+        return []
+    further = subject.get(SET)
+    return [{key: subject.get(key) for key in SUBJECT},
+            *(further if isinstance(further, list) else [])]
 
 
 def asks_approval(package: Package) -> bool:
@@ -459,18 +727,6 @@ def asks_approval(package: Package) -> bool:
 
 # Where make_package keeps a page's answers when its story names none.
 STORY_ANSWERS = f"{work_packages.RESULTS}/{RECORD}"
-# The runs that can carry a vote.
-VOTING_RUNS = (work_packages.PAGE,)
-
-
-def asks_a_question(deck_data: Optional[dict],
-                    story: Optional[package_story.Story]) -> bool:
-    """Whether a deck's content or a story asks him at least one question."""
-    if isinstance(deck_data, dict) and any(isinstance(d, dict)
-                                           for d in deck_data.get("decisions") or []):
-        return True
-    return story is not None and story.answers is not None and any(
-        s.waits for s in story.slides)
 
 
 def _story_of(package: Package) -> Optional[package_story.Story]:
@@ -480,17 +736,12 @@ def _story_of(package: Package) -> Optional[package_story.Story]:
         return None
 
 
-def asks_him(package: Package) -> bool:
-    """`asks_a_question` for an unpacked package: its deck's decisions (a
-    decision package only) or its story's waiting slides."""
-    return bool(questions(package)) or asks_a_question(None, _story_of(package))
-
-
 def _story_questions(package: Package) -> list[Question]:
     """A package with no deck: the questions its story asks in the package
     view's head, in its slides' order, each with whether it applies yet
     (`asks_when`) and the answer its answers file holds: the questions it
-    declares (package_story) and the standard `understood`; [] when it has
+    declares (package_story) and the standard vote (`approve-package`, or an
+    answer given before to the retired `understood`); [] when it has
     none. A question a slide waits on that the story does not declare is
     its own page's, never answered here."""
     story = _story_of(package)
@@ -507,12 +758,20 @@ def _story_questions(package: Package) -> list[Question]:
                                   story.applies(slide, record),
                                   _story_answer(record.get(declared.id), options,
                                                 declared.recommended)))
-        elif slide.waits == UNDERSTOOD_ID:
-            vote = understood(story.language)
-            options = [{k: o[k] for k in ("id", "name", "says")} for o in vote["options"]]
-            asked.append(Question(UNDERSTOOD_ID, vote["question"], "", options, GOT_IT,
-                                  vote["reason"], True,
-                                  _story_answer(record.get(UNDERSTOOD_ID), options, GOT_IT)))
+        elif slide.waits == VOTE_ID:
+            # An answer given before to the retired vote this slide was is
+            # read back as it was (package_story.current made it this one);
+            # with none, the approval is asked.
+            before = None if isinstance(record.get(VOTE_ID), dict) else \
+                _legacy_question(record.get(LEGACY_VOTE_ID), story.language)
+            if before is not None:
+                asked.append(before)
+                continue
+            shown = vote(story.language)
+            options = [{k: o[k] for k in ("id", "name", "says")} for o in shown["options"]]
+            asked.append(Question(VOTE_ID, shown["question"], "", options, VOTE_APPROVE,
+                                  shown["reason"], True,
+                                  _story_answer(record.get(VOTE_ID), options, VOTE_APPROVE)))
         elif slide.waits == APPROVAL_ID and subject_of(package) is not None:
             question, options, reason = _approval_question(story.language)
             answer = _story_answer(record.get(APPROVAL_ID), options, APPROVE)
@@ -528,11 +787,14 @@ def _story_questions(package: Package) -> list[Question]:
 
 def current_subject(subject) -> bool:
     """Whether a checked canonical revision is still the one in force: the
-    newest checked revision of its document, under the kit in force. False
-    when it cannot be told (fail closed: a stale approval satisfies
-    nothing)."""
-    from jarvis import language_projection
-    return language_projection.current_subject(subject)
+    newest checked revision of its document, checked by a kit with the
+    language files of the kit in force (language_projection); for a view
+    set, every view's. False when it cannot be told (fail closed: a stale
+    approval satisfies nothing)."""
+    views = subject_views(subject)
+    if isinstance(subject, dict) and SET in subject and not isinstance(subject[SET], list):
+        return False
+    return bool(views) and all(language_projection.current_subject(view) for view in views)
 
 
 def _story_answer(entry, options: list[dict], recommended: str) -> Optional[dict]:
@@ -549,10 +811,13 @@ def _story_answer(entry, options: list[dict], recommended: str) -> Optional[dict
 def record_story_answer(package: Package, question: Question, option: str,
                         note: str) -> None:
     """His answer to a question a story asks in the view's head (one it
-    declares, or its `understood`), written into its answers file as
+    declares, or its vote), written into its answers file as
     decide.py writes a deck's (the story waiting on it goes on). Refused
     (PackageError) for a package whose story does not ask it there, or not
     yet (a question that does not apply)."""
+    if question.id == VOTE_ID and carries_vote(package) and not any(
+            q.id in VOTE_IDS for q in _story_questions(package)):
+        return record_vote(package, question, option, note)     # asked at Done
     story = _story_of(package)
     asked = next((q for q in _story_questions(package) if q.id == question.id), None)
     if story is None or story.answers is None or asked is None:
@@ -561,6 +826,13 @@ def record_story_answer(package: Package, question: Question, option: str,
         raise PackageError(f"{question.id} is not asked yet: it follows another answer.")
     if asked.id == APPROVAL_ID and option not in (APPROVE, REQUEST_CHANGES):
         raise PackageError(f"{APPROVAL_ID} takes {APPROVE} or {REQUEST_CHANGES}.")
+    if asked.id == LEGACY_VOTE_ID:
+        raise PackageError("Got it is retired: that answer is history and is never recorded "
+                           "again.")
+    if asked.id == VOTE_ID and option not in (VOTE_APPROVE, VOTE_REJECT):
+        raise PackageError(f"{VOTE_ID} takes {VOTE_APPROVE} or {VOTE_REJECT}.")
+    if needs_words(asked.id, option, note, story.language):
+        raise PackageError(needs_words(asked.id, option, note, story.language))
     if asked.id == APPROVAL_ID and option == REQUEST_CHANGES and not note.strip():
         raise PackageError("Request changes needs his words: say what to change (you may name "
                            "declarations or members).")
@@ -576,7 +848,7 @@ def record_story_answer(package: Package, question: Question, option: str,
         record, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
-def with_understood_slide(story: Optional[dict], language: str) -> dict:
+def with_vote_slide(story: Optional[dict], language: str) -> dict:
     """A page's story, as JSON, with the standard vote at its end in
     `language`: its answers file kept (STORY_ANSWERS when it names none) and
     the vote's slide last. With no story it is a story of that one slide,
@@ -584,32 +856,31 @@ def with_understood_slide(story: Optional[dict], language: str) -> dict:
     told = dict(story or {"language": language})
     told.setdefault("title", _vote_words(language)["short"])
     told["answers"] = told.get("answers") or STORY_ANSWERS
-    told["slides"] = [*(told.get("slides") or []), understood_slide(language)]
+    told["slides"] = [*(told.get("slides") or []), vote_slide(language)]
     return told
 
 
 def page_vote(package: Package) -> Optional[dict]:
-    """What a page package (not a deck, which asks on its own slide) asks
-    in the package view's head: the standard vote, with his answer and
-    words (`question` is None when it carries none), and in `asks` every
-    question its story declares and the factory's approval of an
-    architecture design, in order, with its options, whether it applies yet
-    and his answer; None for a package that asks nothing there. His
-    approval is `kind` "approval", never the vote: with the revision it puts
-    to him, the options that need his words, and whether his answer is
-    stale."""
-    if is_decision_package(package):
-        return None
-    asked = _story_questions(package)
-    vote = next((q for q in asked if q.id == UNDERSTOOD_ID), None)
-    declared = [q for q in asked if q.id != UNDERSTOOD_ID]
-    if vote is None and not declared:
+    """What a package asks in the package view's head: the standard vote
+    on the package itself, with his answer and words (`question` is None
+    when it carries none), for a deck and a page alike; and, for a page, in
+    `asks` every question its story declares and the factory's approval of
+    an architecture design, in order, with its options, whether it applies
+    yet and his answer (a deck asks its own questions on its slides). None
+    for a package that asks nothing there. His approval is `kind`
+    "approval", never the vote: with the revision it puts to him, the
+    options that need his words, and whether his answer is stale."""
+    deck_package = is_decision_package(package)
+    asked = questions(package)
+    standard = next((q for q in asked if q.id in VOTE_IDS), None)
+    declared = [] if deck_package else [q for q in asked if q.id not in VOTE_IDS]
+    if standard is None and not declared:
         return None
     subject = subject_of(package) or {}
 
     def ask(q: Question) -> dict:
         shown = {"id": q.id, "question": q.question, "context": q.context,
-                 "options": q.options, "recommended": q.recommended, "applies": q.applies,
+                 "reason": q.reason, "options": q.options, "recommended": q.recommended, "applies": q.applies,
                  "answer": q.answer["answer"] if q.answer else None,
                  "note": q.answer["note"] if q.answer else ""}
         if q.id == APPROVAL_ID:
@@ -617,26 +888,23 @@ def page_vote(package: Package) -> Optional[dict]:
                          note_required=[REQUEST_CHANGES], stale=q.stale,
                          answered_revision=(q.answer.get("subject") or {}).get("revision")
                          if q.answer else None)
+            if subject.get(SET):
+                # A view set: his approval is of every view's revision.
+                shown.update(revisions=[v.get("revision") for v in subject_views(subject)],
+                             answered_revisions=[v.get("revision") for v in
+                                                 subject_views(q.answer.get("subject"))]
+                             if q.answer else None)
         return shown
-    return {"question": vote.id if vote else None,
-            "answer": vote.answer["answer"] if vote and vote.answer else None,
-            "note": vote.answer["note"] if vote and vote.answer else "",
+    # An answer given before to the retired vote is read back by its name
+    # (`answer_name`), never asked again. The vote's own words and why it is
+    # his (`words`, `reason`) head its card in the package view.
+    return {"question": standard.id if standard else None,
+            "words": standard.question if standard else "",
+            "reason": standard.reason if standard else "",
+            "answer": standard.answer["answer"] if standard and standard.answer else None,
+            "answer_name": standard.answered_words() if standard and standard.answer else "",
+            "note": standard.answer["note"] if standard and standard.answer else "",
             "asks": [ask(q) for q in declared]}
-
-
-def no_vote(work_id: str, runs: str) -> str:
-    """The refusal: a package for a Work item that does not carry his vote."""
-    if runs not in VOTING_RUNS:
-        article = "an" if runs[:1] in "aeiou" else "a"
-        return (f"It names work item {work_id}, but {article} {runs} package cannot carry "
-                f"Tim's vote, "
-                f"and every package for a Work item must. Send it without --work, or send "
-                f"what he should answer as a deck or a page package, which carry the vote. "
-                f"Nothing was delivered.")
-    return (f"It names work item {work_id} but asks Tim nothing, and every package must carry "
-            f"his vote. Make it with python -m jarvis.make_package, which adds the standard "
-            f"vote (Got it / I have questions) to a deck or page that asks nothing. Nothing "
-            f"was delivered.")
 
 
 def summary(package: Package) -> str:
@@ -865,6 +1133,11 @@ def for_package(package_id: str) -> list[Entry]:
                                       key=lambda d: d["arrived_at"])]
 
 
+def every_for_work(work_id: str) -> list[Entry]:
+    """Every package sent for this work item, open or closed, oldest first."""
+    return [_entry(d) for d in sorted(_scan(work_id=work_id), key=lambda d: d["arrived_at"])]
+
+
 def for_work(work_id: str) -> list[Entry]:
     """The open packages sent for this work item, oldest first."""
     return [_entry(d) for d in sorted(_open_ones(work_id=work_id),
@@ -983,12 +1256,33 @@ def _actor(how: str) -> str:
     return "user" if how in (BY_VOICE, ON_THE_PAGE) else "jarvis"
 
 
+# How each close ends the waits on the package (wait_links' words for it).
+_CLOSED_HOW = {SIGNED_OFF: wait_links.SIGNED_OFF, DISMISSED: wait_links.DISMISSED,
+               WITHDRAWN: wait_links.WITHDRAWN}
+
+
+def closing_answer(entry: Entry, actor: str = "", unit=None) -> Optional["wait_links.Answer"]:
+    """What a closed entry's close is to the waits on it: signed off, set
+    aside or withdrawn, with when, whose act (`actor`, else the one its
+    `how` implies) and the questions it left unanswered (those waits end
+    "closed unanswered"); None while it is open, or replaced (its waits
+    are carried to the newer one)."""
+    how = _CLOSED_HOW.get(entry.closed_why or "")
+    if entry.is_open or how is None:
+        return None
+    at = (entry.signed_off_at or entry.closed_at) if entry.closed_why == SIGNED_OFF \
+        else entry.closed_at
+    left = {q.id for q in unanswered(work_packages.by_id(entry.package_id))}
+    return wait_links.answer(wait_links.PACKAGE, _refs(unit, entry.package_id), None, how, at,
+                             actor, left)
+
+
 def _ended(unit, entry: Entry, why: str, actor: str, now: float) -> "wait_links.Settled":
-    """It is closed, signed off or set aside (`why`): every wait on it ends
-    (wait_links.settle) and its Work item's vote closes, in the caller's
+    """It is closed, signed off, set aside or withdrawn (`why`): every wait
+    on it ends (wait_links.settle; one on a question left unanswered as
+    closed unanswered) and its Work item's vote closes, in the caller's
     unit (the close's own write)."""
-    moved = wait_links.settle(unit, wait_links.answer(
-        wait_links.PACKAGE, _refs(unit, entry.package_id), None, why, now, actor), now)
+    moved = wait_links.settle(unit, closing_answer(entry, actor, unit), now)
     if why != SIGNED_OFF:
         # Signed off, its vote is answered or closed by the sign-off itself
         # (server._inbox_sign_off_work), which knows his answer.
@@ -996,19 +1290,25 @@ def _ended(unit, entry: Entry, why: str, actor: str, now: float) -> "wait_links.
     return moved
 
 
-def vote_key(inbox_id: str) -> str:
-    """The Work decision a package's vote is asked as on its item."""
-    return f"{UNDERSTOOD_ID}-{inbox_id}"
+def vote_key(inbox_id: str, question: str = VOTE_ID) -> str:
+    """The Work decision a package's vote is asked as on its item:
+    `approve-package-<inbox id>`, or for an answer given before to the
+    retired vote, `understood-<inbox id>`."""
+    return f"{question}-{inbox_id}"
 
 
 def _close_vote(unit, entry: Entry, why: str, actor: str, now: float) -> "wait_links.Settled":
-    """Its Work item's vote on it (`understood-<inbox id>`), still open, is
-    closed with it: set aside or replaced, never answered."""
+    """Its Work item's vote on it (`approve-package-<inbox id>`, or one
+    asked before Got it was retired, `understood-<inbox id>`), still open,
+    is closed with it: set aside or replaced, never answered."""
+    moved = wait_links.Settled()
     if not entry.work_id:
-        return wait_links.Settled()
+        return moved
     from jarvis import work_store
-    return work_store.close_with_package(unit, entry.work_id, vote_key(entry.id), why, now,
-                                         actor)
+    for question in VOTE_IDS:
+        moved.add(work_store.close_with_package(unit, entry.work_id,
+                                                vote_key(entry.id, question), why, now, actor))
+    return moved
 
 
 def replacement(entry: Entry) -> Optional[Entry]:
@@ -1168,6 +1468,29 @@ def close(inbox_id: str, how: str, now: Optional[float] = None) -> Entry:
         return entry, _ended(unit, entry, DISMISSED, _actor(how), now)
 
     entry, moved = records.atomic(write, by=_caller(how), full_sync=True)
+    wait_links.tell(moved)
+    return entry
+
+
+def withdraw(inbox_id: str, session: str, now: Optional[float] = None) -> Entry:
+    """Its sender takes it back while it is open (Tim's rule,
+    sender-withdraws): only the session proven to have sent it
+    (`from_session`) may. Closed `withdrawn`, whatever he answered so far
+    kept in its record and nothing sent back; every wait on it ends and its
+    Work item's vote closes, in the same write, as the sender's act."""
+    now = time.time() if now is None else now
+
+    def write(unit) -> tuple[Entry, "wait_links.Settled"]:
+        doc = _take(unit, inbox_id)
+        if not session or doc["from_session"] != session:
+            raise InboxRefused(f"{doc['id']} was not sent by your session: only the session "
+                               f"that sent a package may withdraw it.")
+        _still_open(doc, "already ")
+        entry = _change(unit, doc, "withdrawn", BY_THE_SENDER, now, state=CLOSED,
+                        closed_at=now, closed_why=WITHDRAWN)
+        return entry, _ended(unit, entry, WITHDRAWN, "asker", now)
+
+    entry, moved = records.atomic(write, by=_caller(BY_THE_SENDER, session), full_sync=True)
     wait_links.tell(moved)
     return entry
 

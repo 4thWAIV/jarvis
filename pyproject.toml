@@ -47,6 +47,7 @@ jarvis = [
     "package_story.js",
     "presentation_assets/*",
     "language_authoring.md",
+    "default.deniceignore",
     "jarvis_home/*",
     "skills/**/*",
     "session_skills/**/*",

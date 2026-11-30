@@ -134,11 +134,20 @@ async def test_a_walkthrough_waits_for_his_answers_and_stops_and_resumes_on_time
             voice.ws.send(json.dumps({"type": "package_page",
                                       "package": packages_api.describe(package)}))
             await page.locator("#package-view iframe").wait_for()
-            assert await page.get_by_role("button", name="Got it").count() == 1, "the vote, once"
+            # The vote is asked at the check mark, once: nothing of it under
+            # the border until Done is pressed.
+            assert await page.get_by_role("button", name="Approve").count() == 0
+            await page.locator("#package-view .package-done").click()
+            assert await page.get_by_role("button", name="Approve").count() == 1, "the vote, once"
+            assert await page.get_by_role("button", name="Got it").count() == 0, "never Got it"
+            await page.keyboard.press("Escape")
+            await async_api.expect(page.locator("#package-view .package-signoff")).to_have_count(0)
             await page.locator("#package-view [data-package-menu=chapters]").click()
             slides = await page.locator("#package-view .package-border-overlay select option").all_inner_texts()
             await page.keyboard.press("Escape")
-            assert slides[-1].endswith("Got it?") and sum("Got it?" in s for s in slides) == 1
+            # The vote last and once, marked as a question in Chapters.
+            assert slides[-1].endswith("Approve it? (question)") and \
+                sum("Approve it?" in s for s in slides) == 1
 
             # Told from the start, it waits at his question.
             await page.locator("#package-view [data-story-action=tell]").click()
@@ -146,14 +155,14 @@ async def test_a_walkthrough_waits_for_his_answers_and_stops_and_resumes_on_time
             await _state(page, "Waiting for your answer on slide 2 of 5.")
             trace.append({"waiting": 2, "audio_frames": len(voice.audio)})
 
-            # Answered in the head: it goes on, passes over the follow-up his
-            # answer did not open, and waits at the vote.
-            ask = page.locator('.package-asks [data-question="kettle"]')
+            # Answered in the card the waiting story opened: it goes on,
+            # passes over the follow-up his answer did not open, and waits at
+            # the vote, whose card opens in turn.
+            ask = page.locator('#package-view .package-focus-card [data-question="kettle"]')
             await ask.get_by_role("button", name="Electric (recommended)").click()
-            await ask.locator(".package-vote-recorded").wait_for()
-            await page.locator('.package-asks [data-question="stove-kind"]').wait_for(
-                state="detached")
             await _state(page, "Waiting for your answer on slide 5 of 5.")
+            await page.locator("#package-view .package-focus-card .package-vote").wait_for()
+            assert await page.locator('[data-question="stove-kind"]').count() == 0
             told = sorted({m["cue"]["slide"] for m in voice.audio})
             assert told == [1, 2, 4, 5], f"the follow-up is passed over: {told}"
             trace.append({"answered": {"kettle": "electric"}, "slides_told": told})
@@ -194,7 +203,7 @@ async def test_a_walkthrough_waits_for_his_answers_and_stops_and_resumes_on_time
             await page.screenshot(path=str(out / "walkthrough-story.png"))
 
             record = json.loads((package.folder / "results" / "decisions.json").read_text())
-            assert record["kettle"]["answer"] == "electric" and "understood" not in record
+            assert record["kettle"]["answer"] == "electric" and "approve-package" not in record
             assert package_inbox.get(inbox_id).decisions_total == 2, \
                 "the question asked and the vote; the follow-up not opened"
             trace.append({"answers": {k: v["answer"] for k, v in record.items()}})

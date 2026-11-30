@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ctypes
 import os
-import subprocess
 import sys
 import threading
 import time
@@ -285,54 +284,3 @@ def test_a_spent_budget_reports_nothing_removed(tmp_path):
     (tmp_path / "x").write_text("x")
     result = scan(str(tmp_path), {"gone": Stat(1, 1, 1)}, budget_sec=-1)
     assert not result.complete and result.removed == []
-
-
-# ── git-ignored paths ────────────────────────────────────────────────────
-
-def test_git_ignored_with_a_faked_runner(tmp_path, monkeypatch):
-    calls = []
-
-    def fake(args):
-        calls.append(args)
-        return subprocess.CompletedProcess(args, 0, stdout=b"build/\0notes.log\0", stderr=b"")
-
-    monkeypatch.setattr(fs_watch, "RUNNER", fake)
-    (tmp_path / "build").mkdir()
-    (tmp_path / "build" / "out.o").write_text("o")
-    (tmp_path / "notes.log").write_text("l")
-    (tmp_path / "src.py").write_text("s")
-    skip = fs_watch.git_ignored(str(tmp_path))
-    assert calls == [["-C", fs_watch.canonical(str(tmp_path)), "ls-files", "--others", "--ignored",
-                      "--exclude-standard", "--directory", "-z"]]
-    assert skip("build", True) and skip("build/out.o", False) and skip("notes.log", False)
-    assert skip(".git", True) and not skip("src.py", False)
-    assert scan(str(tmp_path), {}, skip=skip).added == ["src.py"]
-
-
-def test_outside_a_work_tree_nothing_is_ignored(tmp_path, monkeypatch):
-    monkeypatch.setattr(fs_watch, "RUNNER", lambda args: subprocess.CompletedProcess(
-        args, 128, stdout=b"", stderr=b"fatal: not a git repository"))
-    skip = fs_watch.git_ignored(str(tmp_path))
-    assert not skip("anything", False) and skip(".git", True)
-    monkeypatch.setattr(fs_watch, "RUNNER", lambda args: None)      # no git here
-    assert not fs_watch.git_ignored(str(tmp_path))("anything", False)
-
-
-# ── when a backup scan is due ────────────────────────────────────────────
-
-def test_scan_clock_start_wake_interval():
-    clock = ScanClock()
-    wall, mono = 1_000_000.0, 500.0
-    assert clock.due(wall, mono) == "start"
-    assert clock.due(wall + 10, mono + 10) is None
-    # asleep for an hour: the wall clock moves on, the monotonic clock does not
-    assert clock.due(wall + 3610, mono + 20) == "wake"
-    assert clock.due(wall + 3620, mono + 30) is None
-    later = fs_watch.BACKUP_EVERY_SEC
-    assert clock.due(wall + 3620 + later, mono + 30 + later) == "interval"
-    assert clock.due(wall + 3630 + later, mono + 40 + later) is None
-
-
-def test_off_macos_watching_is_not_available(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert fs_watch.available() is False

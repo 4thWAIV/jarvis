@@ -1,7 +1,265 @@
 # The new JARVIS workspace
 
-Updated 2026-11-14. This guide describes functionality present in the checkout. The [roadmap](roadmap.md) describes the development direction and successor engines.
+Updated 2026-11-17. This guide describes functionality present in the checkout. The [roadmap](roadmap.md) describes the development direction and successor engines.
 
+## A slide's words are as large as the slide allows
+
+Every slide of a deck now draws its words at the largest size at which the
+slide still fits its frame, measured in the page and worked out again
+whenever the frame changes: a slide with two lines of text fills its space
+with large words, and a dense one comes down to the 13 px floor, never
+under it, nothing cut off. A slide with pictures among its words keeps the
+words at the deck size so the pictures have the room. The size each
+slide's words are drawn at is measured with its fit and given to the
+deck's reviewers as a fact: type size and fit are JARVIS's own to fix,
+never a question sent back to the agent that asked for the package, and
+a slide that cannot fit even at the floor goes back to the author to be
+split in two.
+
+## No more word counts on what agents write you
+
+JARVIS no longer refuses a package for the length of a title, a question,
+a reason or a slide, for a first slide that is not a summary, or for an SVG
+picture that does not state its own size (JARVIS reads it). An agent's
+message is no longer refused for asking you something without a package,
+and a package for a Work item is no longer refused for asking you nothing.
+Nor is a message refused for being long, a decision for a short reason
+why its options have no pictures, or a handoff, purpose or scenario for
+running past one line. What stays: every decision offers at least two
+options, every picture is big enough to read, and a package's spoken
+story runs about fifteen minutes at most.
+
+## Briefing judges remember what they asked
+
+The judges that check a briefing before it is written keep their own
+session from round to round. Each sees what it asked before and what the
+author said back, checks that its earlier ask was met, and may not fail a
+briefing for undoing something it asked for itself; it quotes that ask
+and the author may keep its answer.
+
+## Agents can look things up in JARVIS before they write to you
+
+Installing the talk-to-jarvis skill (Diagnostics, Setup's Install skill, or
+`python -m jarvis.session_skill install`) now also gives your Claude Code
+and Codex sessions JARVIS's own tools. With them an agent sends you a
+message, reports its work and workflows, and starts a package without a
+shell command, each signed with its own key exactly as its commands are. It
+can also read what JARVIS knows (what you said and decided, your messages,
+the Work list, packages, runs, workflows, the knowledge engine, projects
+and folders) through the same reading tools JARVIS itself uses, with other
+people's words kept apart the same way, so what it sends you starts from
+what you already know. Every agent you have accepted can read; nothing an
+agent does through these tools changes what you are looking at or what
+JARVIS treats as read.
+
+What agents may do is now one plain file, `agent-rights.json` in JARVIS's
+data folder: the rights every accepted agent has, and any agent's extra or
+removed rights by its session id or name. A change there applies to every
+agent at once; a file JARVIS cannot read is ignored (with a note in its
+log) in favour of the standard rights it ships with.
+
+## Agents ask before they guess
+
+An agent's package is now made as a job: the agent gets on with its work
+while a fresh author researches and writes the package, using JARVIS's own
+records of what you said and decided. When the author needs a fact only the
+sending agent has, it asks that agent and waits for the answer, then goes on
+in the same session. Anything still unknown after two rounds of questions
+reaches you marked UNANSWERED instead of being guessed.
+
+## Architecture in several views at once
+
+An architecture package can now carry several checked views of the same
+system, such as how the code is organised and where each part is placed,
+instead of only one. The package shows one view at a time: its story walks
+one concrete example through every view in turn, and Chapters name the
+view each chapter is on and move between them. Click an element in one
+view and it stays highlighted in every other view that shows it, and
+Chapters say which views do. When the package asks you to approve the
+design, your approval covers every view together, and it is shown as out
+of date once any one of them is revised.
+
+## Done tells you what is still unanswered
+
+Pressing Done on a package that still has questions without your answer
+now names them and asks you once whether you are done anyway. Done anyway
+signs it off as it is, and the sender is told which questions you left;
+Not yet leaves it open. Anything an agent was waiting on for those
+questions stops waiting, marked "closed unanswered" rather than looking
+like your answer. Asking JARVIS to sign a package off asks the same way.
+
+## Your open packages are listed in the Inbox
+
+The Inbox tab now lists every package agents have sent you that is still
+open: what it is, who sent it, the Work item it is for, how many of its
+questions are unanswered and whether you have opened it, each with Open.
+A package leaves the list once it is closed.
+
+## An agent can take back a package it sent
+
+An agent that sent you a package by mistake, or one no longer wanted, can
+withdraw it while it is still open. Only the session that sent it can. It
+leaves your Inbox, and anything waiting on it stops waiting.
+
+## Corrected evidence, and which version is running
+
+An agent can remove evidence it attached to a piece of work, such as a
+wrong commit, and the removal is kept on the item's record. Only the agent
+that added it can remove it. Settings, Updates now shows the exact commit
+JARVIS is running and says when the checkout has moved on so that a
+restart would run something newer; JARVIS can tell you the same.
+
+## Approve or reject a package at its check mark
+
+Approve and Reject are no longer a row under the package's bar or a slide
+at its end: they are on the check mark at the upper right. Press it and a
+small card opens with Approve, Reject (with your words on what to change)
+and a plain sign-off; Approve or Reject records your answer and signs the
+package off in one go. The package's own questions, when it asks any, open
+from a Questions icon in the bar, so the slides keep the whole space.
+
+## Ask about what you are looking at, then go back to exactly that point
+
+A package's bar has an Ask button. Press it, or start talking over JARVIS
+while he tells a package's story, and he stops at the sentence he was on
+and keeps exactly where you are: the slide, how far down the page you had
+scrolled, and the part you clicked or selected, which he is given so he can
+answer about it. You can ask from somewhere else in the package too, and
+each place is kept. Return, beside Ask with how many places are kept, takes
+you back one place at a time: the page comes back as it was first, then he
+says that interrupted sentence again from its start. A story that was
+paused or waiting for your answer stays so. Stop keeps your place too, so
+Return after a Stop goes back to the sentence it cut off, and Continue on a
+paused story goes on from that sentence rather than the start of the slide. If the
+package has been replaced by a newer version since you asked, JARVIS says
+so instead of taking you to a place that no longer exists.
+
+## Decks are the author's own words, with no slides JARVIS adds
+
+JARVIS no longer adds a "Before you decide" slide ahead of each question,
+and no longer refuses a deck whose first slide does not repeat most of the
+words of its purpose and conclusion, or a slide with more than 60 words.
+What a deck says, and in what order, is its author's to write; a deck still
+opens on words with JARVIS speaking over them, never on a question or a
+table. Decks draw in your system's own font, so nothing ships a font of its
+own.
+
+## Every briefing is prepared, edited and judged before it is written
+
+An agent now gives the package author only its question, the Work item and
+the evidence; it can no longer hand over a purpose, an audience note or a
+slide order. Before any slide, the author writes down whether you would
+want this at all, what you already know, the background you lack, the
+first ten questions you would ask with a source for each answer (or
+"unanswered"), and a score for every fact by how much it changes your
+answer. The briefing follows those scores, most relevant first. Three
+editors then cut talk about the briefing and hedges, tighten wording and
+replace vague claims with exact facts, logging every change; four judges
+ask whether you care, whether the decision is ready, whether the background
+is right and whether the order follows the scores. What fails goes back to
+the same author, at most three times, and a briefing that still fails never
+reaches you. Every package carries its prep, script and edits, and every
+judge's answer is recorded so it can be compared with your own verdict.
+
+## JARVIS lays out every deck and checks its pictures
+
+Decks are no longer laid out by the agent that wrote them or checked by
+photographing them in a browser. The agent writes the words, pictures and
+questions; JARVIS draws every slide in its own layouts and works out,
+before anything is sent, that every picture is real and readable at every
+size the package view can be, from the smallest centre view to a whole
+screen, and that the story points only at what the deck shows. Your JARVIS
+works it out again when a deck arrives and opens none that does not
+pass. A page an agent made by hand, which JARVIS did not lay
+out, says "Layout not checked" in its bar.
+
+## Every slide of a deck is in its navigation
+
+A deck's Chapters, Previous and Next now go through every slide the deck
+draws, numbered as the deck numbers them: each decision's explanation and
+its question are separate entries, each question marked, and the Approve or
+Reject slide is reachable too. Before, a decision's explanation and its
+question shared one chapter that opened on the explanation, and Next went
+straight past every question slide.
+
+## A slow start no longer leaves JARVIS without its records
+
+When the engine that holds JARVIS's records takes more than a minute to
+open them, as it can on a busy Mac, JARVIS no longer gives up and asks you
+to press Try again. The page says JARVIS is opening its records and for how
+long, and the workspace loads by itself the moment they are open. You see
+Try again only when the engine really fails: it keeps stopping, or it has
+not opened them after ten minutes.
+
+## You can reject any package
+
+Every package now ends with Approve and Reject on the package itself, even
+when it asks its own questions, and those two buttons sit in the bar above
+the package for a deck as well as a page. You can turn down a package
+because it is not good enough, with your words on what to change, without
+answering its questions first. Architecture packages that ask you to
+approve the design keep that question in the vote's place.
+
+## JARVIS sums up a whole message, however long
+
+Asking JARVIS to read you a message used to give him only the first nine
+hundred or so characters of it, so a long message from an agent or a
+person was cut short. He now takes a long message a page at a time and,
+once he has every page, tells you who it is from and what it is about and
+sums up the whole of it: what it says, what it asks of you and any package
+it carries. The Read button and asking him in your own words do exactly
+the same. A message counts as read only when you have heard his summary to
+its end.
+
+## An agent can send you a package about no Work item
+
+An agent that has work open can still send you a package or message that is
+about none of it: it says so with `--general`, and it lands in your Inbox
+instead of on a Work item. Leaving out both the Work item and `--general` is
+still refused, so an agent that forgot to name its item is still told to.
+
+## A deck fills its frame, and the border is its one navigation
+
+A decision deck or presentation now lays its slides out to the whole
+frame, edge to edge at any size, instead of drawing a fixed slide scaled
+into the middle of it: on a wide display its pictures and options take the
+extra room. Words stay between 13 and 25 px, so they are never tiny in a
+small frame or huge in a large one.
+
+The deck no longer draws its own slide numbers along the top or Previous,
+Next and a status line along the bottom. The border above it is the one
+way to move: its Previous, Next and Chapters change the deck's slide, and
+its count always says the slide you are on, however you got there (the
+arrow keys, the story, a question JARVIS is waiting on). How many
+questions are answered is on each question's slide and on the answers
+slide, a save shows under the frame, and an answer that needs your words
+says so on its own slide. A deck opened outside JARVIS keeps its own bars.
+
+## A package's presentation uses the whole display, and each question opens beside its part
+
+A package now opens taking over the page: everything but the slim rail of
+tab icons on the right goes to its presentation, the left column folding to
+the orb alone at the page's edge (Team server and Brains move into the bar
+along the top, and Restore layout brings the column back). There is no
+side column any more: the presentation takes the whole width below its
+icon border, and with nothing open nothing covers it. The border dims
+after a few seconds (still there, every button still works) and brightens
+when you move the pointer to it or tab into it.
+
+Questions open on demand, one card at a time. Questions, in the row under
+the border, opens the first one you have not answered; when the story
+waits on a question, its card opens by itself. The part of the
+presentation the question is about stays lit and everything else dims,
+and the card beside it, joined to it by a line, carries the question, why
+it is yours, the evidence, the options (the recommended one marked), a
+field for your words, and Approve and Reject for the package itself. A
+question about no one part gets its card in the middle of the view. The
+card says "Question 2 of 3", with Back and Next between them; Next after
+the last, or Escape, closes it and gives the keyboard back where it was.
+An architecture package's explanation opens the same way, as a card in the
+middle of the view that scrolls on its own. While JARVIS tells the story,
+each part he is talking about is lit and his words are shown beside it,
+with Pause and Stop.
 ## A package's author check is found wherever it is
 
 JARVIS confirms a package's fresh author checked it by reading that
@@ -10,7 +268,115 @@ screenshot review came after its check had its package held although the
 check was there. It now reads the whole transcript a line at a time and
 finds the check wherever it is; a 30 MB transcript takes about a tenth of a
 second.
+## Every package asks Approve or Reject; Got it is gone
 
+A package that asks you nothing of its own now ends with Approve or Reject
+instead of Got it. Approve records at once. Reject opens a field for what
+to change, and goes only with your words, which go back to the agent that
+sent it; on a package sent for a Work item they are also on that item, as
+your answer. In Spanish they are Aprobar and Rechazar. A package that
+already asks for your approval (a review of a Work item, a merge, an
+architecture design) asks it once, with no second vote.
+
+Got it can no longer be offered, chosen or recorded. A package that arrived
+before this and still waits on Got it asks Approve or Reject in its place,
+and every other question in it works as before; an answer you already gave
+to Got it stays on record as you gave it.
+## Status briefings lead with what needs you, built from the Work record
+
+An agent preparing a status presentation on your Work items now builds it
+from the items' own records, not from what it remembers:
+`python -m jarvis.status_briefing --work <id> --out <folder>`. For each item
+the presentation starts with what needs you (decisions, packages waiting,
+held and stalled pieces, who is on each and since when), then what is
+moving, then what finished since a given time, and every fact carries its
+evidence: the commit, pull request or file the agent reported. An item that
+needs nothing of you says so in one line. `--check` shows first which
+pieces have no note or no evidence on record.
+## Work that is stuck has an owner and a way out, on the page and by voice
+
+A piece of work held on something nobody will answer no longer needs its
+agent or a terminal. A Work item's header has Release hold (a held piece goes
+on), Reassign piece (to another agent on your list) and Close item (it moves
+to History), beside Approve, Not done yet and Add work; JARVIS does the same
+when you ask by voice, and each is recorded as yours. A hold with no link to
+an answer that has lasted over a day, and a stalled item, now show in Updates
+waiting naming who holds it.
+
+A message waiting in the queue behind an earlier one has Send now and Cancel
+on the agent's thread (and by voice). Send now still waits while the session
+is in the middle of a turn, and says so.
+
+A message to a person that could not go after you approved it now shows as
+failed in the Inbox, with the reason and Retry, and in Updates waiting,
+instead of sitting as approved forever.
+
+Diagnostics now watches the Work view and the agent keys' loop: a Work view
+that could not be built shows on the Work tracker row and is tried again.
+## More things that block work now tell you and can be fixed from the dashboard
+
+Diagnostics has a new Setup row listing every startup check that did not
+pass: the talk-to-jarvis skill your agents need to reach you, Accessibility,
+Screen Recording and the rest, each in plain words. When the skill is
+missing or out of date, Setup has Install skill, and JARVIS installs it
+when you ask by voice; no terminal command is needed.
+
+When messages between people keep failing to get through, the Team server
+row says so (it never turns red for it) and an update appears in Updates
+waiting, gone once a delivery succeeds. When the knowledge engine's file
+reader keeps crashing and restarting, the Knowledge engine row is degraded
+and says how often and with what exit code.
+
+A run you started from the dashboard that fails or runs out of time is now
+an update too, as runs JARVIS starts always were. If you chose Spanish but
+its speech model is missing, so JARVIS started in English, an update says
+so until the language changes. A work-item key a few days from its 30-day
+end is an update naming its Work item, and the item's Overview has Renew
+beside Revoke (JARVIS renews it by voice too). A workflow blocker reported
+by something other than an agent's own key is an update on the workflow,
+cleared once the blocker is.
+## A new language kit no longer voids your architecture approval, and says when it arrives
+
+The architecture language kit is published again on every change its
+publisher makes, and most releases change nothing in the language itself.
+Your approval of an architecture design used to count for nothing as soon
+as any new kit came into force, so the package had to be made and asked
+again with nobody telling you why. Now your approval, and a question still
+waiting for it, stand while the new kit's language files (`metalang.yaml`,
+`arch.yaml`, `propose.yaml`) are the same as those the design was checked
+under. A kit that changes any of them still makes the approval stale, and
+that kit waits for your review in Settings, Updates as before.
+
+When JARVIS brings in a new kit by itself, it now tells you: one update in
+Updates waiting (shown, never spoken) naming the kit now in force and the
+one it replaced, so a kit never changes unseen.
+## JARVIS no longer rewrites records when nothing changed
+
+Every record keeps every version, and a few writers rewrote whole records
+when only a time had moved, so their history grew without end (one day's
+usage record reached hundreds of megabytes). Now each writes only when
+something you can see changed: a weekly usage reading is kept when its
+figures change, or once every ten minutes otherwise, so the burn-down
+still has a point every ten minutes; the messaging sync position is
+written only when it moves; and the folder catalog's "last checked",
+"seen" and discovery times are kept in memory, still shown as they are,
+and written at most every fifteen minutes.
+## The knowledge engine stops timing out on records with long histories
+
+The earlier fix read a record's newest version without its history, but
+only on some paths: reading one record through the engine's item route,
+and every list of records, still unpacked every version each record has
+ever had. Listing the brains' usage for the day took nearly five seconds of
+the engine's time, reading those 24 records eight, and the server asks for
+such lists many times a minute, so the engine sat at full CPU and the
+page's and the brain's reads timed out. Every read of the newest records
+now leaves the history alone: on a copy of the live records the same set of
+lists and reads costs the engine 2.4 seconds instead of 14, and the usage
+records are read in 0.07 seconds instead of 8. When the engine is busy,
+its health now says which requests keep it busy (each kind of request's
+count and time over the last five minutes), and `kill -USR1` on the engine
+writes what every one of its threads is doing to
+`knowledge-engine-stacks.log` beside its log.
 ## Decks use the whole slide
 
 A deck's words grow with the space it has, and a slide with pictures gives

@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from jarvis import agent_keys, package_signature
 from tests.agent_key_fixtures import Agent
-from tests.author_fixtures import sign_authored
+from tests.signing_fixtures import sign_as_agent
 from tests.test_agent_keys import DIAG, ORIGIN, PLAN, keygen, wired  # noqa: F401
 from tests.test_work_packages import make_zip, marks  # noqa: F401
 
@@ -31,7 +31,7 @@ def signed_zip(tmp_path: Path, agent: Agent, manifest=SKILL, statements=(),
                files=None) -> bytes:
     raw = tmp_path / f"raw-{manifest['name']}-{manifest['version']}.zip"
     raw.write_bytes(make_zip(files or {"SKILL.md": "Say the notes."}, manifest))
-    sign_authored(raw, raw, agent, agent.session_id, statements)
+    sign_as_agent(raw, raw, agent, agent.session_id, statements)
     return raw.read_bytes()
 
 
@@ -173,7 +173,7 @@ def test_a_key_not_onboarded_is_held_with_its_work_item_in_error_until_he_switch
     assert arrived and arrived[0].from_session == PLAN and arrived[0].work_id == wid
     assert package_inbox.get(error.id).state == "closed"
     assert work_store.get(wid).state != "error"
-    assert [d.key for d in work_store.get(wid).decisions] == [f"understood-{arrived[0].id}"], \
+    assert [d.key for d in work_store.get(wid).decisions] == [f"approve-package-{arrived[0].id}"], \
         "released, its vote is asked on the item"
     assert not Path(held.path).exists()
 
@@ -224,7 +224,8 @@ def test_a_decision_package_needs_its_signed_check_statement(wired, marks, tmp_p
     deck = {**SKILL, "name": "a-deck"}
     files = {"SKILL.md": "x", "deck-data.js": "window.DECK = {}", "scripts/decide.py": "x"}
     r = send(client, agent, signed_zip(tmp_path, agent, deck, files=files), session=PLAN)
-    assert r.status_code == 409 and "not passed its check" in r.json()["error"]
+    assert r.status_code == 409 and "has not been proven" in r.json()["error"], \
+        "a deck with no layout proof needs the old checked statement"
     ok = signed_zip(tmp_path, agent, {**deck, "version": "1.0.1"}, files=files,
                     statements=(package_signature.DECISION_CHECKED,))
     assert send(client, agent, ok, session=PLAN).status_code == 200
@@ -300,7 +301,7 @@ def test_a_work_key_in_an_agent_package_reports_on_its_item_alone_and_ends_with_
     raw = tmp_path / "agent.zip"
     raw.write_bytes(make_zip({"BRIEF.md": "Build it."}, AGENT_PKG))
     grant = make_package.add_work_key(raw, wid)
-    sign_authored(raw, raw, agent, PLAN, work_key=grant)
+    sign_as_agent(raw, raw, agent, PLAN, work_key=grant)
     r = send(client, agent, raw.read_bytes(), session=PLAN, work=wid)
     assert r.status_code == 200, r.text
     package = work_packages.find(r.json()["package"]["id"])
@@ -334,6 +335,48 @@ def test_a_work_key_in_an_agent_package_reports_on_its_item_alone_and_ends_with_
     assert agent_key_store.get(key.fingerprint).state == "revoked"
     assert worker.post(client, f"/api/work/{wid}/events",
                        {"kind": "update", "summary": "x"}).status_code == 403
+
+
+def test_a_work_key_near_its_end_is_one_silent_update_and_he_renews_it(wired):
+    """A live work-item key within WORK_KEY_WARN_SEC of its end is a silent
+    `work_key` item naming its Work item; his Renew on the item's Overview
+    (the renew route, from the page) and the brain's acting `renew_work_key`
+    both give it another 30 days through `_renew_work_key`, the same
+    `agent_key_store.renew_work_key` as the issuer's `agent_key renew`, and
+    the update goes."""
+    import inspect
+    from types import SimpleNamespace
+    from jarvis import agent_key_store
+    from tests.test_brain_page_parity import _call
+    server, hints, store, folder, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    wid = _start_work(client, agent, folder)
+    worker = Agent(home, "s-worker")
+    key = agent_key_store.add_work_key(worker.public, wid, f"agent:{PLAN}")
+    assert "agent_key_store.renew_work_key(" in inspect.getsource(server._renew_work_key)
+    assert "_renew_work_key(" in inspect.getsource(server.api_renew_work_key)
+    assert "_renew_work_key(" in inspect.getsource(server.tool_renew_work_key)
+
+    server._look_after_agent_keys()
+    assert store.get("work_key", key.fingerprint) is None, "a month left: nothing to say"
+    near = key.expires_at - server.WORK_KEY_WARN_SEC + 60
+    server._look_after_agent_keys(near)
+    server._look_after_agent_keys(near + 5)
+    item = store.get("work_key", key.fingerprint)
+    assert item.event == "expiring" and not item.audible and item.state == "pending"
+    assert item.untrusted == {"work": "Keys"} and item.facts["item"] == wid
+    assert [h["event"] for h in store.history(item.id)] == ["expiring"], "said once"
+
+    r = client.post(f"/api/agent-keys/work-keys/{key.fingerprint}/renew", headers=ORIGIN)
+    assert r.status_code == 200, r.text
+    assert r.json()["expires_at"] > key.expires_at
+    assert store.get("work_key", key.fingerprint).state == "resolved"
+    assert {"type": "work"} in hints
+    said = _call(SimpleNamespace(server=server, client=client), "renew_work_key", item=wid)
+    assert said["text"].startswith("Renewed, sir"), said
+    assert client.post("/api/agent-keys/work-keys/SHA256:nope/renew",
+                       headers=ORIGIN).status_code == 409
 
 
 def test_an_agent_grants_a_work_key_into_a_folder(wired, monkeypatch, capsys, tmp_path):

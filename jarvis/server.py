@@ -10,6 +10,7 @@ Handles:
 
 import asyncio
 import base64
+import contextvars
 import inspect
 import itertools
 import json
@@ -17,6 +18,7 @@ import logging
 from jarvis import worker_activity
 import os
 import difflib
+import functools
 import hashlib
 import re
 import secrets
@@ -46,7 +48,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from collections.abc import Mapping
-from typing import Awaitable, Callable, Optional
+from typing import Awaitable, Callable, NoReturn, Optional
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -60,6 +62,7 @@ from jarvis import knowledge_client
 from jarvis import records
 from jarvis import records_cutover
 from jarvis import records_move
+from jarvis import work_folders
 from jarvis import knowledge_routes
 from jarvis import projects_api
 from jarvis import messages_api
@@ -67,8 +70,11 @@ from jarvis.message import ASK_WITH_A_PACKAGE
 from jarvis import builds
 from jarvis.work_mode import is_casual_question
 from jarvis import preflight
+from jarvis import session_skill
 from jarvis import private_files
 from jarvis import project_maker
+from jarvis import model_tiers
+from jarvis import roles
 from jarvis import projects_view
 from jarvis import history_read
 from jarvis import repo_read
@@ -92,11 +98,14 @@ from jarvis import messaging_runtime
 from jarvis import attachment_locations, draft_files, packages_api, work_packages
 from jarvis import decision_stamp
 from jarvis import package_inbox, package_inbox_api
+from jarvis import (package_gather, package_jobs, package_jobs_api, package_request,
+                    package_swarm, run_report, sessions, work_research)
 from jarvis import wait_links
 from jarvis import session_message_sender
-from jarvis import agent_key_store, agent_keys, author_proof, package_signature
+from jarvis import agent_key_store, agent_keys, package_signature
 from jarvis import bundle_archive
 from jarvis import reporters
+from jarvis import agent_rights
 from jarvis import make_package
 from jarvis import story_teller as story_teller_module
 from jarvis.story_teller import StoryTeller
@@ -1517,7 +1526,7 @@ async def start_brain_and_speech() -> None:
     data_paths.sync_skills()
     data_paths.ensure_tool_token()
     mcp_path = _write_mcp_config(home)
-    config = BrainConfig.from_env(home)
+    config = await asyncio.to_thread(BrainConfig.from_env, home)   # Codex reads its model list
     config.mcp_config = mcp_path
     # Exactly the servers `_write_mcp_config` accepted — so what is merged into
     # the config and what the allowlist grants can never disagree.
@@ -2192,9 +2201,11 @@ def _on_run_event(message: dict) -> None:
     own try/except swallowed it, and announcements silently never happened
     while every test passed. Hence the assertion rather than a comment.
 
-    Only runs JARVIS himself started (origin "voice") are narrated. The user
-    runs plenty of other things — from the dashboard, from work mode, from a
-    terminal — and those are not his to talk about.
+    Runs JARVIS himself started (origin "voice") are attention items however
+    they end. A run started from the dashboard (origin "api") is one only
+    when it failed or ran out of time: he started it, and an ending that
+    needs him must reach him even when he has looked away. Runs from
+    elsewhere (a terminal, work mode) are not his to talk about.
 
     Never raises: a subscriber that throws is caught by `_publish`, but a
     failed announcement must not even cost the executor that catch.
@@ -2209,9 +2220,14 @@ def _on_run_event(message: dict) -> None:
             if run.get("status") != run_store.RunStatus.CANCELLED:
                 _attend_package_run(run)
             return
+        status = run.get("status")
+        if run.get("origin") == "api" and status in (run_store.RunStatus.FAILED,
+                                                     run_store.RunStatus.TIMED_OUT):
+            _attend("run", run.get("id") or "", status,
+                    untrusted={"project": str(run.get("project_name") or "")})
+            return
         if run.get("origin") != "voice":
             return
-        status = run.get("status")
         if status == run_store.RunStatus.SUCCEEDED:
             outcome = _run_outcome(run)
             # Exit zero, but nothing was built, is not "done": it is recorded
@@ -2416,19 +2432,27 @@ async def _watch_agents() -> None:
 _background: set[asyncio.Task] = set()
 
 
+# The startup checks' results (preflight.run_checks), kept for Diagnostics'
+# Setup row; None until they have run.
+_preflight_checks: Optional[list] = None
+
+
 async def _run_preflight() -> None:
-    """Run the first-run environment checks and log what is wrong, each
-    failure with its remedy.
+    """Run the first-run environment checks, keep their results for
+    Diagnostics' Setup row (subsystem_diagnostics.setup) and log what is
+    wrong, each failure with its remedy.
 
     preflight.py was once never called, which is why an expired login reached
     the user as "my language systems are down" and nothing else. It runs at
     startup now, and nothing of it is spoken: startup is never narrated. What
-    failed is on the Diagnostics tab and in the log, and an expired login is
-    also the brain's attention item and a failed reply's reason.
+    failed is on the Diagnostics tab's Setup row and in the log, and an
+    expired login is also the brain's attention item and a failed reply's
+    reason.
 
     `run_checks` never raises and time-boxes every check, but this is startup:
     a bug here must not cost the user their server.
     """
+    global _preflight_checks
     try:
         checks = await preflight.run_checks(provider_checks=_brain_provider().preflight())
     except Exception:
@@ -2440,8 +2464,10 @@ async def _run_preflight() -> None:
             log.info("preflight %s: ok", c.name)
         else:
             log.warning("preflight %s: %s — %s", c.name, c.message, c.remedy)
+    _preflight_checks = list(checks)
+    _send_to_session_clients({"type": "subsystems"})
 
-    # Nothing is said: what failed is on the Diagnostics tab and in the log.
+
 
 
 def _session_providers() -> list:
@@ -2644,30 +2670,48 @@ def _offer_knowledge_seeds() -> None:
         log.warning("knowledge seeds could not be offered", exc_info=True)
 
 
-async def start_knowledge_engine() -> None:
+async def start_knowledge_engine() -> bool:
     """The engine first, before the rest of startup: started, and waited for
     up to knowledge_client.READY_WAIT_SEC, off the event loop's thread.
-    JARVIS's records live in it, so nothing that needs them starts without
-    it: an engine that has not answered by then raises `EngineNotUp` with the
-    supervisor's reason and the end of the engine's own log, which `lifespan`
-    turns into the records gate's failed state (records_move.ENGINE): the
-    server stays up, every route that needs the records answers 503 with the
-    reason, and the page shows it with Try again."""
+    True once it answered (or with no engine to start); False while it is
+    still opening, slow but not failed: the engine and its supervisor keep
+    running and `lifespan` serves the records gate's opening state while
+    `_open_records_then_start` waits on. JARVIS's records live in it, so
+    nothing that needs them starts without it: an engine that failed
+    (`_engine_failed`) raises `EngineNotUp`, which `lifespan` turns into the
+    records gate's failed state (records_move.ENGINE): the server stays up,
+    every route that needs the records answers 503 with the reason, and the
+    page shows it with Try again."""
     global knowledge
     from jarvis import knowledge_runtime
     if not knowledge_client.autostart():
-        return
+        return True
     knowledge = knowledge_runtime.KnowledgeRuntime(floor_busy=_knowledge_floor_busy)
     # Every record goes to the engine this server started, and no other.
     from jarvis.knowledge.uds import EngineUDS
     supervisor = getattr(knowledge, "supervisor", None)
     if supervisor is not None:
         records.bind(EngineUDS(supervisor.client.transport, deadline=records.DEADLINE_SEC))
-    if await knowledge.start_engine():
+    outcome = await knowledge.start_engine()
+    if outcome == knowledge_runtime.OPENED:
         log.info("knowledge engine: up")
-        return
+        return True
+    if outcome == knowledge_runtime.OPENING:
+        log.warning("knowledge engine: still opening after %.0f s; waiting up to %.0f s in all, "
+                    "and starting everything that needs the records the moment it answers",
+                    knowledge_client.READY_WAIT_SEC, knowledge_client.OPEN_BOUND_SEC)
+        return False
+    await _engine_failed()
+
+
+async def _engine_failed() -> NoReturn:
+    """The engine failed while it opened (`KnowledgeRuntime.open_failure`):
+    stopped, with the supervisor's reason and the end of the engine's own
+    log raised as `EngineNotUp`."""
+    global knowledge
     sup = knowledge.supervisor.health()
-    words = (f"the knowledge engine did not answer within {knowledge_client.READY_WAIT_SEC:.0f} s "
+    words = (f"the knowledge engine did not open the records: "
+             f"{getattr(knowledge, 'open_failure', None) or 'it did not answer'} "
              f"(state {sup['state']}, restarts {sup['restarts']}, last reason {sup['reason']}); "
              f"JARVIS's records live there, so it does not start without it. The engine's log "
              f"({data_paths.knowledge_engine_log_path()}) ends:\n{knowledge_client.engine_log_tail()}")
@@ -2713,6 +2757,10 @@ async def start_session_watcher() -> None:
     _agents_task = _spawn(_watch_agents())
     _work_task = _spawn(_watch_work())
     _spawn(_watch_agent_keys())
+    _spawn(_watch_package_jobs())
+    work_research.REFRESHER.start(_research_search, _research_folder_for,
+                                  functools.partial(sessions.BrainSummarizationSession,
+                                                    keep=True))
     _subsystems_task = _spawn(_watch_subsystems())
     _follow_usage_poll()
 
@@ -2720,6 +2768,7 @@ async def start_session_watcher() -> None:
 async def stop_session_watcher() -> None:
     global session_watcher, _agents_task, _usage_task
     global _workflow_task, _subsystems_task, _work_task
+    work_research.REFRESHER.stop()
     for task in (_agents_task, _usage_task, _workflow_task, _subsystems_task, _work_task):
         if task is not None:
             task.cancel()
@@ -3048,11 +3097,14 @@ class _ReplyText:
         _queue_voice(frame)
 
 
-async def _handle_utterance(text: str, heard: Optional[int] = None) -> None:
+async def _handle_utterance(text: str, heard: Optional[int] = None, origin: str = "user") -> None:
     """One user utterance → one brain turn → streamed speech. Runs as a task so
     the socket loop keeps receiving `played` acks and interim text meanwhile.
     `heard` is the id the page gave this transcript; a capture made on this
-    turn records it, so the page can move those words to the capture."""
+    turn records it, so the page can move those words to the capture.
+    `origin` is "system" for a turn JARVIS gives the brain itself (the
+    answer to a search it said it was looking for, `_look_on`): spoken the
+    same way, but no acting tool runs in it."""
     global _turn_utt, _turn_heard, _turn_reads
     if brain_instance is None or speech is None:
         return
@@ -3098,7 +3150,7 @@ async def _handle_utterance(text: str, heard: Optional[int] = None) -> None:
                     # in what he hears: it is neither read nor seen.
                     _reads_unsaid(reads)
                 result = await brain_instance.turn(_with_notes_for_brain(text),
-                                                   origin="user",
+                                                   origin=origin,
                                                    on_delta=delta,
                                                    on_tool=tool)
                 if result.stop_reason == "result":
@@ -3274,14 +3326,67 @@ async def _move_records_then_start() -> None:
     records_move.started()
 
 
-async def _start_records_now() -> None:
+async def _start_records_now() -> bool:
     """Everything that needs the records, with no move first; a failure
-    leaves the server up saying why, with Try again (records_move.START)."""
+    leaves the server up saying why, with Try again (records_move.START).
+    True once it started."""
     try:
         await _start_on_records()
     except Exception as e:
         log.exception("startup on the records failed")
         records_move.failed(f"{type(e).__name__}: {e}", records_move.START)
+        return False
+    return True
+
+
+async def _open_records() -> None:
+    """The engine has answered: jarvis.db into it, once, proven both ways
+    before any store is touched (records_cutover.py), then everything that
+    needs the records. The move takes minutes on a large file, so it runs in
+    the background (`_records_task`) while the server serves, saying the
+    records are moving (records_move.py); a move it cannot prove leaves the
+    server up saying why. Otherwise the gate waits (`STARTING`) while the
+    rest starts, and opens once it has."""
+    global _records_task
+    if await asyncio.to_thread(records_cutover.needed):
+        records_move.begin()
+        _records_task = _spawn(_move_records_then_start())
+        return
+    records_move.opened()
+    if await _start_records_now():
+        records_move.started()
+
+
+async def _open_records_then_start() -> None:
+    """The engine was still opening when startup's wait ended: wait on, to
+    knowledge_client.OPEN_BOUND_SEC of its start, while the gate says the
+    records are opening; the moment it answers, everything that needs them
+    starts with no Try again. Failed only when the engine really failed
+    (records_move.ENGINE, with the reason)."""
+    from jarvis import knowledge_runtime
+    outcome = await knowledge.wait_open()
+    if outcome != knowledge_runtime.OPENED:
+        try:
+            await _engine_failed()
+        except knowledge_client.EngineNotUp as e:
+            records_move.failed(str(e), records_move.ENGINE)
+        return
+    log.info("knowledge engine: up, after %.0f s", time.monotonic() - knowledge.opening_since)
+    await _open_records()
+
+
+def _prune_step_cache() -> None:
+    """Every step cache entry unused for step_cache.PRUNE_AFTER_SEC (30
+    days) removed, at server start. Never raises."""
+    from jarvis import step_cache
+    try:
+        removed = step_cache.prune()
+    except Exception:
+        log.warning("step cache: pruning failed", exc_info=True)
+        return
+    if removed:
+        log.info("step cache: %d entr%s unused for 30 days removed", removed,
+                 "y" if removed == 1 else "ies")
 
 
 async def _start_on_records() -> None:
@@ -3301,6 +3406,11 @@ async def _start_on_records() -> None:
         log.warning("voice settings: not read at startup; the defaults until they are",
                     exc_info=True)
 
+    # Every Work item into its own folder, /work/<id>/<id>.work, with its
+    # whole history, before anything reads one (work_folders.py; nothing
+    # to move once done).
+    await asyncio.to_thread(work_folders.move)
+
     run_store.init_db()
     # The old `dispatches` -> `runs` migration is retired with SQLite: every
     # database still in use had moved its dispatches into `runs` long ago
@@ -3318,6 +3428,8 @@ async def _start_on_records() -> None:
     await asyncio.to_thread(wait_links.sweep)
     # Reports' keys past their keeping (report_keys.py).
     await asyncio.to_thread(report_keys.prune)
+    # The package steps' cache: entries unused for 30 days (step_cache.py).
+    await asyncio.to_thread(_prune_step_cache)
 
     # The language chosen in Settings, and its speech model
     # (language_setting.py). Put in force before the brain starts: its launch
@@ -3337,6 +3449,9 @@ async def _start_on_records() -> None:
     # each stored snapshot is a `network` hint (network.ts reads it again).
     # Not signed in once startup settles, an attention item (team_reminder.py).
     _start_attention()
+    # Spanish chosen but its model missing, so English for this run: said
+    # once, silently, now the record is open.
+    _attend_language_at_start(speech_model)
     team_api.start(on_network=lambda: _send_to_session_clients({"type": "network"}),
                    attention=attention_record)
     _start_messaging()
@@ -3438,6 +3553,8 @@ def _attend_start_reverted() -> None:
 async def lifespan(application: FastAPI):
     global cached_projects
     cached_projects = []
+    # Before anything starts: never a second JARVIS on one data folder.
+    _refuse_second_start()
 
     # FIRST, before anything reads JARVIS_PORT / JARVIS_BIND_HOST — the
     # origin allowlist, the Host allowlist, and the URL the brain's MCP
@@ -3450,6 +3567,8 @@ async def lifespan(application: FastAPI):
     _announce_bind(web_auth.detect_bind())
     # Where this server is, for `python -m jarvis.update` (server_address.py).
     server_address.record()
+    # The commit this process runs: HEAD as it starts (/api/health, Updates).
+    await asyncio.to_thread(self_update.note_running)
     # Confirm or revert (start_settings): a changed start setup is a trial
     # once the server is listening, confirmed by a page reaching it, else
     # gone back from. Only from main(), the launcher that reads the start
@@ -3465,24 +3584,21 @@ async def lifespan(application: FastAPI):
     _on_records_begun = False
     records_move.reset()
     # The knowledge engine before anything else; the page waits for it. One
-    # that does not come up leaves the server up saying why, with Try again
-    # on the page (records_move.ENGINE), never a server that is not there.
+    # still opening after knowledge_client.READY_WAIT_SEC is slow, not
+    # failed: the server serves, saying the records are opening, and starts
+    # everything the moment it answers (`_open_records_then_start`). One
+    # that failed leaves the server up saying why, with Try again on the
+    # page (records_move.ENGINE), never a server that is not there.
     try:
-        await start_knowledge_engine()
+        up = await start_knowledge_engine()
     except knowledge_client.EngineNotUp as e:
         records_move.failed(str(e), records_move.ENGINE)
-    # jarvis.db into the engine, once, proven both ways before any store is
-    # touched (records_cutover.py). It takes minutes on a large file, so the
-    # server serves meanwhile, saying the records are moving, and starts
-    # everything that needs them once they are (records_move.py); a move it
-    # cannot prove leaves the server up saying why.
-    if not records_move.ready():
-        pass
-    elif await asyncio.to_thread(records_cutover.needed):
-        records_move.begin()
-        _records_task = _spawn(_move_records_then_start())
     else:
-        await _start_records_now()
+        if up:
+            await _open_records()
+        else:
+            records_move.opening(getattr(knowledge, "opening_since", None))
+            _records_task = _spawn(_open_records_then_start())
 
     yield
 
@@ -3540,8 +3656,34 @@ app.add_middleware(web_auth.OriginGuard)
 records_move.mount(app)
 transcription_api.mount(app)
 speech_models.mount(app)
+# The attention item for a language chosen whose speech model is missing,
+# so JARVIS started in English (`_attend_language_at_start`).
+LANGUAGE_KIND = "language"
+
+
+def _attend_language_at_start(model) -> None:
+    """The language he chose is not the one JARVIS started in (its speech
+    model is not installed: language_setting.startup_model): one silent
+    attention item saying so, resolved once the language changes
+    (`_language_published`). The languages are their codes: the page names
+    each in the reader's language (attention.ts `itemWords`)."""
+    chosen = language_setting.saved()
+    if chosen == model.language:
+        return
+    _attend(LANGUAGE_KIND, "speech_model", "model_missing", audible=False,
+            facts={"chosen": chosen, "using": model.language})
+
+
+def _language_published(frame: dict) -> None:
+    """A language put in force (language_setting.change): every page is
+    told, and the item saying his choice could not start is resolved, the
+    choice now in force being the one saved."""
+    _send_to_session_clients(frame)
+    _attention_resolved(LANGUAGE_KIND, "speech_model")
+
+
 language_setting.mount(app, lambda line, note: _spawn(_say_notice(line, note, "language")),
-                       publish=_send_to_session_clients)
+                       publish=_language_published)
 def _follow_patience() -> float:
     """His patience (the total of his pause intervals) put in force for
     when JARVIS may start talking: the same wait the turn controller holds
@@ -3579,7 +3721,11 @@ projects_api.mount(app, lambda: projects, on_change=_hint_projects)
 
 @app.get("/api/health")
 async def health():
-    return {"status": "online", "name": "JARVIS", "version": "0.1.0"}
+    """Up, and the commit this process runs (self_update.running_json: the
+    one noted as it started, the checkout's HEAD now, and whether a restart
+    would run another)."""
+    return {"status": "online", "name": "JARVIS", "version": "0.1.0",
+            "commit": await asyncio.to_thread(self_update.running_json)}
 
 
 @app.get("/api/brain")
@@ -3687,7 +3833,10 @@ async def _brain_card(name: str, cfg: dict, brief: bool = False) -> dict:
     card = {"name": name, "title": provider.title, "added": added,
             "default": cfg["default"] == name,
             "active": brain_instance is not None and brain_instance.provider.name == name,
-            "model": cfg["brains"].get(name, {}).get("model") or provider.default_model}
+            # A provider's default may be read from its live model list
+            # (Codex's), so off the loop.
+            "model": cfg["brains"].get(name, {}).get("model")
+            or await asyncio.to_thread(lambda: provider.default_model)}
     if not added or brief:
         return card
     async_checks, sync_checks = provider.preflight()
@@ -3853,11 +4002,15 @@ async def api_brain_start():
 
 async def _change_engine_setting(change: dict) -> dict:
     """One change to the engine settings, from the page or the brain:
-    `{"kind", "pick", "engine"?, "model"?}` or `{"override_stressed"}`.
+    `{"kind", "pick", "engine"?, "model"?}`, `{"override_stressed"}` or
+    `{"owners_other_brain"}`.
     A model is checked against its brain's own list. Raises
     engine_choice.Refused."""
     if "override_stressed" in change:
         await asyncio.to_thread(engine_choice.set_override, _truthy(change["override_stressed"]))
+    elif "owners_other_brain" in change:
+        await asyncio.to_thread(engine_choice.set_owners_other_brain,
+                                _truthy(change["owners_other_brain"]))
     else:
         engine = change.get("engine") or None
         model = str(change.get("model") or "").strip() or None
@@ -4451,6 +4604,8 @@ def _revoke_agent_key(key, by: str, why: str):
     done = agent_key_store.revoke(key.fingerprint, by, why)
     if done is not None:
         _attention_resolved("agent_key", key.fingerprint)
+        if key.work_id:
+            _work_key_settled(key.fingerprint)
         _refuse_held(key.fingerprint, key.session_id if key.state != "onboarded" else "")
         _hint_from_any_thread({"type": "work" if key.work_id else "agents"})
     return done
@@ -4459,7 +4614,7 @@ def _revoke_agent_key(key, by: str, why: str):
 def _key_json(key) -> dict:
     """A key as the page and the brain read it: its row and its rights."""
     return {**key.public(), "rights": [dataclasses.asdict(g) for g in
-                                       agent_key_store.grants(key.principal)]}
+                                       agent_rights.granted(key.principal)]}
 
 
 # How long before its submission a key's submit command may have been
@@ -4492,7 +4647,6 @@ def _look_after_agent_keys(now: Optional[float] = None) -> None:
     the keys of agents dropped from the list. Blocking."""
     for key in agent_key_store.to_prove(now):
         _prove_agent_key(key)
-    _recheck_author_holds(now)
     agent_key_store.drop_unproven(now)
     listed = run_store.agent_names()
     gone = [k.session_id for k in agent_key_store.by_session().values()
@@ -4504,11 +4658,58 @@ def _look_after_agent_keys(now: Optional[float] = None) -> None:
         item = work_store.get(key.work_id)
         if item is None or item.closed_at is not None or item.history:
             agent_key_store.revoke(key.fingerprint, "jarvis", "its work item ended")
+            _work_key_settled(key.fingerprint)
         elif not key.admitted(now):
             agent_key_store.revoke(key.fingerprint, "jarvis", "its 30 days ran out")
+            _work_key_settled(key.fingerprint)
+        else:
+            _attend_work_key_ending(key, item, now)
 
 
 AGENT_KEYS_POLL_SEC = 5.0
+# A work-item key this close to its end is a silent attention item, so he
+# can Renew it before its agent's reports start being refused.
+WORK_KEY_WARN_SEC = 3 * 86400.0
+WORK_KEY_KIND = "work_key"
+# The expiry each warned key was warned for: the item is written once, not
+# on every look.
+_work_keys_warned: dict[str, float] = {}
+
+
+def _attend_work_key_ending(key, item, now: Optional[float] = None) -> None:
+    """A live work-item key within WORK_KEY_WARN_SEC of its end: one silent
+    attention item (`work_key`, `expiring`) naming the item and the day it
+    ends, resolved once it is renewed, revoked or ended."""
+    now = time.time() if now is None else now
+    ends = key.expires_at
+    if ends is None or ends - now > WORK_KEY_WARN_SEC:
+        if key.fingerprint in _work_keys_warned:
+            _work_key_settled(key.fingerprint)
+        return
+    if _work_keys_warned.get(key.fingerprint) == ends:
+        return
+    _work_keys_warned[key.fingerprint] = ends
+    _attend(WORK_KEY_KIND, key.fingerprint, "expiring", audible=False,
+            facts={"date": time.strftime("%Y-%m-%d", time.localtime(ends)), "item": key.work_id},
+            untrusted={"work": str(item.title or key.work_id)})
+
+
+def _work_key_settled(fingerprint: str) -> None:
+    """A work-item key renewed, revoked or ended: its warning goes."""
+    _work_keys_warned.pop(fingerprint, None)
+    _attention_resolved(WORK_KEY_KIND, fingerprint)
+
+
+def _renew_work_key(fingerprint: str, by: str):
+    """Another 30 days for a live work-item key: his Renew on the item's
+    Overview and the brain's acting `renew_work_key` (by Tim), and the
+    issuing agent's `agent_key renew`, all through
+    `agent_key_store.renew_work_key`. The key, or None. Blocking."""
+    key = agent_key_store.renew_work_key(fingerprint, by)
+    if key is not None:
+        _work_key_settled(fingerprint)
+        _hint_from_any_thread({"type": "work"})
+    return key
 
 
 async def _watch_agent_keys() -> None:
@@ -4522,7 +4723,7 @@ async def _watch_agent_keys() -> None:
     async def look() -> None:
         await asyncio.to_thread(_look_after_agent_keys)
 
-    await _every(AGENT_KEYS_POLL_SEC, "agent keys", look)
+    await _every(AGENT_KEYS_POLL_SEC, subsystem_diagnostics.AGENT_KEYS_LOOP, look)
 
 
 class AgentKeySubmission(BaseModel):
@@ -4609,12 +4810,16 @@ async def api_issue_work_key(req: WorkKeyGrant, request: Request):
 
 @app.post(web_auth.SUBMIT_PATH + "/work-keys/{fingerprint:path}/renew")
 async def api_renew_work_key(fingerprint: str, request: Request):
-    """The issuing agent giving its work-item key another 30 days."""
-    principal = web_auth.principal(request.scope) or ""
-    key = await asyncio.to_thread(agent_key_store.renew_work_key, fingerprint, principal)
+    """The issuing agent giving its work-item key another 30 days
+    (`agent_key renew`), or his Renew on the item's Overview (a page
+    JARVIS serves)."""
+    page = request.scope.get(web_auth.ADMITTED) == web_auth.BY_ORIGIN
+    by = agent_key_store.ON_THE_PAGE if page else (web_auth.principal(request.scope) or "")
+    key = await asyncio.to_thread(_renew_work_key, fingerprint, by)
     if key is None:
         return JSONResponse(status_code=409, content={
-            "error": "Only the agent that issued a live work-item key renews it."})
+            "error": ("That is not a live work-item key." if page else
+                      "Only the agent that issued a live work-item key renews it.")})
     return {"fingerprint": key.fingerprint, "expires_at": key.expires_at}
 
 
@@ -4674,6 +4879,19 @@ def _tool_reply(ok: bool, text: str, image: dict | None = None) -> dict:
 
 # Populated by Task 6 and Task 7. name -> callable(arguments: dict) -> str
 TOOL_HANDLERS: dict = {}
+
+# Who is calling a tool: None for the brain (whose turns are his), else the
+# onboarded agent's principal, set by `api_agent_tool` for the call. A tool
+# an agent calls gives it the same answer, walled the same way, but touches
+# nothing of his turn: no taint on the brain's turn, no message he is "on",
+# no update waiting to be seen, no "that session".
+_tool_caller: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "tool_caller", default=None)
+
+
+def _for_him() -> bool:
+    """The tool running now was called by the brain, in a turn of his."""
+    return _tool_caller.get() is None
 TOOL_HANDLERS["show_on_screen"] = tool_show_on_screen
 
 
@@ -4816,6 +5034,8 @@ TAINT_EXEMPT_TOOLS = {
         "it prints agent names through the same `_said_name` wall as every spoken "
         "session name, and JARVIS's own record of keys, fingerprints and rights"),
     "revoke_agent_key": "it revokes a key in JARVIS's own record, it does not read",
+    "renew_work_key": ("it renews a key in JARVIS's own record and says its fingerprints "
+                       "and end date, it does not read"),
     "list_agents": (
         "it prints only agent and project names, each through the same "
         "`_said_name` wall as every spoken session name, and JARVIS's own "
@@ -4997,8 +5217,9 @@ def _mark_untrusted_source(source: Optional[str]) -> None:
     """The turn now holds somebody else's words from `source`: what
     `_mark_the_turn_untrusted` does for a reading tool, and what a tool
     that only sometimes gives back other people's words (several messages
-    that fit, to ask which) does when it does. Never raises."""
-    if not source:
+    that fit, to ask which) does when it does. Never raises. An agent's
+    call marks nothing: the brain's turn read nothing."""
+    if not source or not _for_him():
         return
     try:
         marker = getattr(brain_instance, "mark_untrusted_content", None)
@@ -5054,29 +5275,99 @@ async def internal_tool(request: Request):
     handler = TOOL_HANDLERS.get(tool)
     if handler is None:
         return _tool_reply(False, f"Unknown tool: {tool}")
+    # A role's tool server (role_mcp.py) names its role: JARVIS acting for
+    # itself, answered only for a tool that role has, and never in his turn
+    # (`_tool_caller`, as an agent's call is).
+    role = body.get("role")
+    if role is not None and not roles.allows(str(role), tool):
+        return _tool_reply(False, f"Refused: the {role} role has no tool {tool!r}.")
 
     # From here the call is an activity (tool_activity.py): started now,
     # ended exactly once by how `_dispatch_tool` answered. A request that
     # goes away mid-call (cancelled) ends `failed`. Never its words.
     call = tool_activity.activity.start(tool)
     stage = tool_activity.FAILED
+    caller = _tool_caller.set(f"role:{role}") if role is not None else None
     try:
-        reply, stage = await _dispatch_tool(tool, handler, args)
+        reply, stage = await _until_caller_leaves(request, _dispatch_tool(tool, handler, args))
         return reply
     finally:
+        if caller is not None:
+            _tool_caller.reset(caller)
         tool_activity.activity.end(call, stage)
+
+
+async def _until_caller_leaves(request: Request, call):
+    """A tool call run until it answers, cancelled once its caller's request
+    has gone (the brain's MCP child, a role's or an agent's tool server gave
+    up or ended): what it was doing for that caller, a knowledge search
+    above all, is then no longer needed (knowledge_api.until_unneeded)."""
+    task = asyncio.ensure_future(call)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=knowledge_api.CALLER_LOOK_SEC)
+            if done:
+                return task.result()
+            if await request.is_disconnected():
+                task.cancel()
+                raise asyncio.CancelledError()
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+
+
+@app.post(agent_rights.AGENT_TOOL_PATH)
+async def api_agent_tool(request: Request):
+    """An onboarded agent's call of one of the brain's tools (agent_mcp.py):
+    signed with its own key, admitted by the gate only for a right that
+    covers this route, and then only for a tool its rights name
+    (`agent_rights.allows_tool`). Answered by the brain's own handler
+    through `_dispatch_tool`, capped and walled as the brain's answer is,
+    with the agent as the caller (`_tool_caller`). The tool token, a page
+    and a work-item key are refused."""
+    principal = web_auth.principal(request.scope) or ""
+    if not principal.startswith(reporters.AGENT_PREFIX):
+        return JSONResponse({"error": "Only an onboarded agent, signing with its own key, "
+                                      "calls JARVIS's tools here."}, status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return _tool_reply(False, "Unreadable request.")
+    if not isinstance(body, dict):
+        return _tool_reply(False, "Request body must be an object.")
+    tool = str(body.get("tool", ""))
+    args = body.get("arguments") or {}
+    if not isinstance(args, dict):
+        return _tool_reply(False, "Arguments must be an object.")
+    handler = TOOL_HANDLERS.get(tool)
+    if handler is None or not await asyncio.to_thread(agent_rights.allows_tool, principal, tool):
+        return JSONResponse({"error": f"Refused: this agent's rights do not cover the tool "
+                                      f"{tool!r}."}, status_code=403)
+    token = _tool_caller.set(principal)
+    try:
+        reply, stage = await _until_caller_leaves(request, _dispatch_tool(tool, handler, args))
+    finally:
+        _tool_caller.reset(token)
+    log.info("agent tool: %s called %s (%s)", principal, tool, stage)
+    return reply
 
 
 async def _dispatch_tool(tool: str, handler, args: dict) -> tuple[dict, str]:
     """Run one named tool through the gates: its reply, and how the call
-    ended for the activity feed (refused, failed or completed)."""
-    if brain_instance is not None and brain_instance.current_origin == attention.DIGEST_ORIGIN:
+    ended for the activity feed (refused, failed or completed). An agent's
+    call (`_tool_caller`) is never an acting tool's: those wait on his own
+    turn, which an agent's call never is."""
+    if not _for_him():
+        if tool in ACTING_TOOLS:
+            return (_tool_reply(False, "not_allowed_for_agents — only he can make "
+                                       "that happen."), tool_activity.REFUSED)
+    elif brain_instance is not None and brain_instance.current_origin == attention.DIGEST_ORIGIN:
         # The attention digest is read-only: its facts are in its prompt,
         # and no tool, reading or acting, runs in that turn.
         return (_tool_reply(False, "not_allowed_in_digest — no tools in a digest turn."),
                 tool_activity.REFUSED)
 
-    if tool in ACTING_TOOLS:
+    if tool in ACTING_TOOLS and _for_him():
         origin = brain_instance.current_origin if brain_instance else None
         if origin != "user":
             return (_tool_reply(
@@ -5757,7 +6048,8 @@ def tool_read_session_reply(args: dict) -> str:
     session, problem, _reason = _resolve_or_explain(str(args.get("name") or ""))
     if problem:
         return problem
-    last_mentioned_session = session.session_id
+    if _for_him():
+        last_mentioned_session = session.session_id
     name = _said_name(session, "That session")
     reply = _session_reply(session)
     if not reply:
@@ -5849,6 +6141,61 @@ def tool_list_messages(args: dict) -> str:
         lines.append(f"Message {m.id} to {to}, written {_say_age(now - m.staged_at)}: "
                      f"{_message_state(m, now)}. It said: {body}")
     return "\n".join(lines)
+
+
+QUEUED_ACTIONS = ("cancel", "send_now")
+
+
+def _change_queued_message(message_id: int, action: str, where: str) -> tuple[bool, str]:
+    """His Cancel or Send now on a message to a session waiting in the
+    queue: the agent's thread's buttons (POST /api/agent-messages/{id}/...)
+    and the brain's acting `change_queued_message` alike, through the
+    session watcher's one lock (`SessionWatcher.change_queued`). Send now
+    still sends only while the session is between turns, else says why.
+    (ok, what happened or why not). Blocking: run it off the event loop."""
+    if action not in QUEUED_ACTIONS:
+        return False, "the action is cancel or send_now"
+    if session_watcher is None:
+        return False, "the session watcher is not running, so the queue cannot be changed now"
+    ok, said = session_watcher.change_queued(message_id, action)
+    if ok:
+        log.info("message %s: %s by him (%s)", message_id, action, where)
+        if action == "cancel":
+            _attention_resolved("agent_message", message_id)
+    _hint_conversation()
+    return ok, said
+
+
+class QueuedAction(BaseModel):
+    action: str
+
+
+@app.post("/api/agent-messages/{message_id}/queued")
+async def api_change_queued_message(message_id: int, body: QueuedAction):
+    """Cancel or Send now on a queued message, from the agent's thread."""
+    ok, said = await asyncio.to_thread(_change_queued_message, message_id, body.action, "page")
+    if not ok:
+        return JSONResponse(status_code=409, content={"error": said})
+    return {"ok": True, "said": said}
+
+
+async def tool_change_queued_message(args: dict) -> str:
+    """The agent's thread's Cancel or Send now on a queued message, by its
+    number (list_messages), through the same `_change_queued_message`. An
+    ACTING tool: only on his own turn."""
+    try:
+        number = int(args.get("message"))
+    except (TypeError, ValueError):
+        return "Which message, sir? Give its number from list_messages."
+    action = str(args.get("action") or "").strip()
+    ok, said = await asyncio.to_thread(_change_queued_message, number, action, "voice")
+    return (f"Done, sir: {said}." if ok else f"Nothing changed, sir: {said}.")
+
+
+TOOL_HANDLERS["change_queued_message"] = tool_change_queued_message
+ACTING_TOOLS.add("change_queued_message")
+TAINT_EXEMPT_TOOLS["change_queued_message"] = \
+    "it cancels or sends a queued message on his word and says a fixed outcome, it does not read"
 
 
 def tool_read_message_reply(args: dict) -> str:
@@ -6069,7 +6416,8 @@ _message_on: Optional[int] = None
 
 def _on_message(item_id) -> None:
     global _message_on
-    _message_on = int(item_id)
+    if _for_him():
+        _message_on = int(item_id)
 
 
 def _message_meant(args: dict) -> tuple:
@@ -6095,30 +6443,58 @@ def _message_meant(args: dict) -> tuple:
 async def tool_read_aloud(args: dict) -> str:
     """Read one message to him, because he asked (his Read on it, or his
     words): the one he names (by id, or by its time, sender and Work item),
-    the next new one, or the one he is on ("read it"). Gives the brain the
-    message, walled, to read him in its own reply and sum up; nothing is
-    spoken here. It is read, and its update seen, only once that reply has
-    been heard in full (`_message_read_to_him`)."""
+    the next new one, or the one he is on ("read it"). His Read button's
+    turn and a spoken request alike come here. Gives the brain the whole
+    message, walled, to tell him in its own reply who it is from and what
+    it is about and sum it up (never recited); nothing is spoken here. A message longer than one page comes a page at a time
+    (`page`; `_paged`, exact, so the pages join back into its JSON), each
+    page its own block under the tool cap: while pages remain the brain is
+    told to ask for the next by the message's id and say nothing yet, and
+    only the last page tells it to sum it up for him. A later page pins the message by
+    its id and never moves the one he is on. It is read, and its update
+    seen, only from the last page's call, once that reply has been heard in
+    full (`_message_read_to_him`), so a reading cut off part way leaves it
+    unread."""
+    page = _page_arg(args)
+    if page > 1:
+        pinned = args.get("message") if args.get("message") not in (None, "") else _message_on
+        if pinned is None:
+            return "Name the message by its id (message) to read a later page of it."
+        args = {"message": pinned}
     item, why = await asyncio.to_thread(_message_meant, args)
     if item is None:
         return why
-    _on_message(item.id)
-    if item.source_kind == conversation_log.Source.SESSION_MESSAGE:
-        await asyncio.to_thread(_read_session_message, int(item.source_id))
-    _message_read_to_him(item)
-    message = await asyncio.to_thread(_message_shown, item)
-    carries = (" It carries a package: open_inbox_package with this message opens it, on "
-               "a later turn once he asks." if item.carries else "")
-    return (f"Message {item.id}, at {messages_api.local_time(item.at)} (his local time, "
-            f"{messages_api.when_said(item.at)}; name it by its id, or by that time as at), "
-            f"{item.state or 'from before messages had a state'}.{carries} Read him its words "
-            f"now in your reply, as they are written, saying first who it is from; then sum "
-            f"it up in one sentence. It is marked read once he has heard your reply in full. "
-            f"Call no other tool after this one in this turn: only what you write after your "
-            f"last tool is spoken, so a later tool call drops the reading. "
-            f"Who it is from, its Work item and its words, all the sender's:\n"
-            + _wrap_untrusted(_MESSAGES_WRAP_NAME,
-                              json.dumps(message, ensure_ascii=False, separators=(",", ":"))))
+    if page == 1:
+        _on_message(item.id)
+    shown = json.dumps(await asyncio.to_thread(_message_shown, item), ensure_ascii=False,
+                       separators=(",", ":"))
+    head, chunk = _paged(shown, page, f"Message {item.id}'s JSON",
+                         f"read_aloud (message {item.id})", exact=True)
+    if chunk is None:
+        return head
+    last = page * REPLY_PAGE_CHARS >= len(shown)
+    said = ""
+    if page == 1:
+        said = (f"Message {item.id}, at {messages_api.local_time(item.at)} (his local time, "
+                f"{messages_api.when_said(item.at)}; name it by id or that time (at)), "
+                f"{item.state or 'from before states'}. ")
+    if not (last and page == 1):
+        said += head + " "
+    if not last:
+        said += "Say nothing to him yet."
+    else:
+        if item.source_kind == conversation_log.Source.SESSION_MESSAGE:
+            await asyncio.to_thread(_read_session_message, int(item.source_id))
+        _message_read_to_him(item)
+        if item.carries:
+            said += "It carries a package; open_inbox_package opens it later, if asked. "
+        every = "Having read every page, tell" if page > 1 else "Tell"
+        said += (f"{every} him who it is from and what it is about, then sum up all of it "
+                 "(what it says, asks of him, any package); never recite it. Read once he "
+                 "hears your whole reply. No tool after this: only what follows your last "
+                 "tool is spoken.")
+    return (said + " Sender's:\n"
+            + _wrap_untrusted(_MESSAGES_WRAP_NAME, chunk))
 
 
 def _message_shown(item) -> dict:
@@ -6421,7 +6797,7 @@ def _read_to_him(kind: str, source_id) -> None:
     it is (conversation_log), if any, waits to be read, until he has heard
     the reply that reads it. Never raises."""
     if (_turn_reads is None or brain_instance is None
-            or brain_instance.current_origin != "user"):
+            or brain_instance.current_origin != "user" or not _for_him()):
         return
     if attention_record is not None:
         try:
@@ -6445,7 +6821,7 @@ def _message_read_to_him(item) -> None:
     if update is not None:
         _read_to_him(*update)
     if _turn_reads is not None and brain_instance is not None \
-            and brain_instance.current_origin == "user":
+            and brain_instance.current_origin == "user" and _for_him():
         read = (_MESSAGE_READ, str(item.id), None)
         if read not in _turn_reads:
             _turn_reads.append(read)
@@ -9039,17 +9415,15 @@ def _package_opened(package: "work_packages.Package", fresh: bool, what_next: st
 
 def _local_package_problem(zip_path: Path) -> Optional[str]:
     """Why a zip on this Mac may not be unpacked, or None:
-    `_decision_problem` (its signature's key, if onboarded), then, for one
-    an onboarded agent signed, `_admit_agent_package`. Refused rather than
-    held: the zip stays where it is on his Mac, and opening it again looks
-    again."""
+    `_decision_problem` (its signature, if an onboarded agent's or JARVIS's
+    own). Refused rather than held: the zip stays where it is on his Mac,
+    and opening it again looks again."""
     try:
         signed = package_signature.read(zip_path)
     except package_signature.SignatureError as e:
         return str(e)
     _, key, status = _package_signer(signed)
-    return (_decision_problem(zip_path, signed, key if status == _GOOD_SIGNER else None)
-            or _admit_agent_package(zip_path, signed, status))
+    return _decision_problem(zip_path, signed, status in _VOUCHED)
 
 
 async def _open_local_package(path: str, show: bool
@@ -9137,7 +9511,9 @@ def tool_list_packages(args: dict) -> str:
         return ("No packages have been opened here, sir." if not words else
                 "No package here is called that; list_packages without a name lists them all.")
     lines = [f"{p.id}: {p.manifest.name} {p.manifest.version}, runs as {p.manifest.runs}"
-             f"{', with a story' if p.manifest.story else ''}, {p.manifest.purpose}"
+             f"{', with a story' if p.manifest.story else ''}"
+             f"{', layout not checked' if p.manifest.runs == work_packages.PAGE and not p.layout_checked else ''}"
+             f", {p.manifest.purpose}"
              for p in packages]
     what = (f"{len(lines)} package{'s' if len(lines) != 1 else ''} "
             f"{'unpacked here' if not words else 'here have those words'}, newest first; "
@@ -9272,10 +9648,24 @@ async def _close_package_page(reference: str) -> None:
 # Continue and Stop and the brain's tell_package_story go through
 # `_package_story`. It goes on after an answer only once the floor is free,
 # so the reply to his answer is heard before the next slide.
+def _package_superseded(package_id: str) -> str:
+    """Why a page package is no longer the revision in use (its inbox row
+    was closed when a newer one of it arrived), or "": a place he asked
+    from in it is not restored (story_teller's Return)."""
+    try:
+        entry = package_inbox.latest_for_package(package_id)
+    except Exception as e:                     # the record unreadable: nothing known
+        log.warning("could not read package %s's inbox row: %s", package_id, e)
+        return ""
+    if entry is not None and entry.closed_why == package_inbox.SUPERSEDED:
+        return "replaced by a newer revision"
+    return ""
+
+
 story_teller = StoryTeller(
     lambda: speech, _open_package_page, lambda f: _voice_emit(f),
     floor_free=lambda: conversation_floor.state() == attention.FLOOR_IDLE,
-    note=_notes_for_brain.append, spoken=_note_spoken)
+    note=_notes_for_brain.append, spoken=_note_spoken, replaced=_package_superseded)
 
 
 def _story_said(told: "story_teller_module.Told") -> str:
@@ -9296,15 +9686,83 @@ def _story_said(told: "story_teller_module.Told") -> str:
     return f"The story of {t.package.id} is being told, at slide {t.slide} of {total}."
 
 
+def _place_said(told: "story_teller_module.Told") -> str:
+    """Where he is (or was) in a package, in words: the story's slide and
+    beat and what it was doing are JARVIS's own; the slide titles, the deck
+    slide shown and the part he selected are the sender's, walled."""
+    place = told.place
+    story = told.story
+    where = []
+    if place.slide and story is not None:
+        where.append(f"story slide {place.slide} of {len(story.slides)}"
+                     + (f", beat {place.beat} of {len(story.slides[place.slide - 1].beats)}"
+                        if place.beat else ""))
+    doing = {story_teller_module.TELLING: "being told", story_teller_module.WAITING:
+             "waiting for his answer", story_teller_module.PAUSED: "paused",
+             story_teller_module.STOPPED: "stopped",
+             story_teller_module.FINISHED: "told to its end"}.get(place.state, "not told")
+    head = (f"Package {place.package}, revision {place.revision[:19]}: "
+            f"{'; '.join(where) or 'no story slide'}; its story {doing}"
+            f"{', its words sounding when he asked' if place.speaking else ''}. "
+            f"{told.asks} place(s) kept to go back to.")
+    page_title = ""
+    if place.view.page:
+        try:
+            pages = package_inbox.deck_pages(work_packages.find(place.package)) or []
+            page_title = next((p.get("title", "") for p in pages
+                               if p.get("opener") == place.view.page), "")
+        except (work_packages.PackageError, ValueError):
+            pass
+    lines = []
+    if place.slide and story is not None:
+        lines.append(f"Story slide: {story.slides[place.slide - 1].title}")
+    if page_title:
+        lines.append(f"Page shown: {page_title}")
+    if place.view.words:
+        lines.append(f"The part he selected: {place.view.words}")
+    if place.view.selected:
+        lines.append(f"The words he selected in it: {place.view.selected}")
+    if not lines:
+        return head + " He selected no part of the page."
+    return head + " What he is looking at, from the package:\n" + \
+        _wrap_untrusted(_PACKAGE_WRAP_NAME, "\n".join(lines))
+
+
 async def _package_story(action: str, reference: str, slide: Optional[int] = None,
-                         by: str = "on the page") -> tuple[bool, str]:
+                         by: str = "on the page", view=None) -> tuple[bool, str]:
     """Tell (from `slide`), resume, stop or ask after a page package's
-    story: (done, what was done or why not). Started or stopped from the
-    page, the brain is told at its next turn, so it knows what he is
-    hearing."""
-    told = await story_teller.act(action, reference, slide, by=by)
+    story, or Ask (keep where he is, with the `view` its page reported) and
+    Return (go back to the last place kept), or say where he is: (done,
+    what was done or why not). Done from the page, the brain is told at
+    its next turn, so it knows what he is hearing and asking about."""
+    told = await story_teller.act(action, reference, slide, by=by, view=view)
     if told.package is None:
+        if action == story_teller_module.RETURN and told.place is not None and by != "by voice":
+            _notes_for_brain.append(f"Since your last turn he asked to go back to where he "
+                                    f"was in package {told.place.package}, and it was refused: "
+                                    f"{told.problem}")
         return False, told.problem
+    if action == story_teller_module.PLACE:
+        return True, _place_said(told)
+    if action == story_teller_module.ASK:
+        if by != "by voice":
+            _notes_for_brain.append(
+                f"Since your last turn he paused package {told.package.id} on the page to ask "
+                f"you about what he is looking at; tell_package_story with action place gives "
+                f"it, and action return takes him back.")
+        return True, (f"Kept his place. {_place_said(told)} Answer what he asks about it; "
+                      f"action return takes him back to it.")
+    if action == story_teller_module.RETURN:
+        place = told.place
+        again = place.speaking and place.slide
+        said = (f"Back where he was in {told.package.id}"
+                + (f", at story slide {place.slide}" if place.slide else "")
+                + (f"; beat {place.beat} is told again from its beginning." if again else
+                   "; nothing is read: the story stays as it was.")
+                + f" {told.asks} place(s) still kept.")
+        if by != "by voice":
+            _notes_for_brain.append(f"Since your last turn he went back on the page: {said}")
+        return True, said
     if action == story_teller_module.STATUS:
         said = _story_said(told)
         if said:
@@ -9359,7 +9817,8 @@ TAINT_EXEMPT_TOOLS["activate_language_kit"] = "it activates the held kit on his 
 
 packages_api.mount(app, _open_package_page, _package_story, _open_received_package,
                    _open_local_package, _close_package_page,
-                   saved=lambda package: (_inbox_saved(package), _key_error_act(package)))
+                   saved=lambda package: (_inbox_saved(package), _key_error_act(package)),
+                   seen=story_teller.seen)
 
 
 async def tool_open_package_page(args: dict) -> str:
@@ -9385,6 +9844,9 @@ async def tool_tell_package_story(args: dict) -> str:
                                       by="by voice")
     if not done:
         return f"{said} Nothing was changed."
+    if action in (story_teller_module.ASK, story_teller_module.PLACE,
+                  story_teller_module.RETURN):
+        return said
     if action in (story_teller_module.STOP, story_teller_module.STATUS) \
             or story_teller.telling is None:
         return f"{said} Say nothing more about it unless he asks."
@@ -9397,9 +9859,10 @@ async def tool_tell_package_story(args: dict) -> str:
             "(run_package_command); then it goes on by itself. Do not move it on yourself. "
             if any(s.waits for s in story.slides) else "")
     return (f"{said} JARVIS's voice reads it now, after anything already being said, and "
-            f"points at each part on his screen as it is said. {asks}Stop ends it; action "
-            f"resume goes on from the first question with no answer; action status says "
-            f"what it is doing. Do not repeat the story yourself. Its slides:\n"
+            f"points at each part on his screen as it is said. {asks}Stop ends it and keeps "
+            f"its place for action return; action resume goes on from where it is paused, "
+            f"else the first question with no answer; action status says what it is doing. Do not repeat the story "
+            f"yourself. Its slides:\n"
             + _wrap_untrusted(_PACKAGE_WRAP_NAME, titles))
 
 
@@ -9434,7 +9897,8 @@ TAINTING_TOOLS.update({
     "open_local_package": "a work package's own package.json and skill",
     "list_packages": "work packages teammates sent",
     "run_package_command": "the output of a work package's step",
-    "tell_package_story": "the slide titles of a story a teammate sent",
+    "tell_package_story": ("the slide titles of a story a teammate sent, and the part of "
+                           "its page he is looking at"),
 })
 TAINT_EXEMPT_TOOLS.update({
     "package_results": ("it lists the paths and sizes of files a package wrote, from "
@@ -9564,11 +10028,13 @@ def _inbox_sender(project: str, claimed: str,
 async def _receive_inbox_package(data: bytes, sender: "package_inbox.Sender", workflow_id: str,
                                  work_id: str, source: str = "",
                                  reporter: "Optional[reporters.Reporter]" = None,
-                                 held_key: str = "", carried: bool = False):
+                                 held_key: str = "", carried: bool = False,
+                                 direct: bool = False):
     """A package for his inbox, from its zip's bytes: written to a private
     file among the packages, then `_receive_package_zip`. `carried`: a
-    message carries it (`_send_message`), which is its message. (the
-    arrival, the package, "") or (None, None, why not)."""
+    message carries it (`_send_message`), which is its message. `direct`:
+    it came by JARVIS's own path, POST /api/packages/inbox, which takes no
+    briefing. (the arrival, the package, "") or (None, None, why not)."""
     problem = await asyncio.to_thread(_check_inbox_links, workflow_id, work_id)
     if problem:
         return None, None, problem
@@ -9579,7 +10045,7 @@ async def _receive_inbox_package(data: bytes, sender: "package_inbox.Sender", wo
         with os.fdopen(fd, "wb") as f:
             await asyncio.to_thread(f.write, data)
         return await asyncio.to_thread(_receive_package_zip, temp, sender, workflow_id, work_id,
-                                       source, reporter, held_key, None, carried)
+                                       source, reporter, held_key, carried, direct)
     except OSError as e:
         return None, None, str(e)
     finally:
@@ -9589,7 +10055,7 @@ async def _receive_inbox_package(data: bytes, sender: "package_inbox.Sender", wo
 def _receive_package_zip(zip_path: Path, sender: "package_inbox.Sender", workflow_id: str,
                          work_id: str, source: str = "",
                          reporter: "Optional[reporters.Reporter]" = None, held_key: str = "",
-                         at: Optional[float] = None, carried: bool = False):
+                         carried: bool = False, direct: bool = False):
     """A package zip for his inbox, checked and unpacked exactly as a zip
     on this Mac is, recorded with its sender as proven, then its attention
     item and hints. Nothing is shown. Its sender is its signature's
@@ -9597,11 +10063,18 @@ def _receive_package_zip(zip_path: Path, sender: "package_inbox.Sender", workflo
     signed by a key not onboarded, or unsigned on a request signed by one,
     is held (`_unrecognised_key`), never unpacked; an unsigned one by the
     tool token keeps its claim unproven (`_package_sender`). A decision
-    package only with its check's statement (`_decision_problem`). An
-    agent's only once a fresh author is proven to have written it
-    (`_admit_agent_package`, as of `at`, when it first arrived), else held
-    the same way. Blocking. (the arrival, the package, "") or (None, None,
-    why not)."""
+    package only with its check's statement (`_decision_problem`). One
+    that came `direct`ly (POST /api/packages/inbox) is refused when it is a
+    briefing, a deck, which only the package workflow makes and delivers
+    as a message (workflow.yaml deliver only_way_in).
+    Blocking. (the arrival, the package, "") or (None, None, why not)."""
+    if direct:
+        try:
+            briefing = decision_stamp.is_decision_package(zip_path)
+        except (OSError, ValueError, bundle_archive.ArchiveError) as e:
+            return None, None, f"It could not be read: {e}"
+        if briefing:
+            return None, None, package_inbox_api.BRIEFING_REFUSED
     try:
         signed = package_signature.read(zip_path)
     except package_signature.SignatureError as e:
@@ -9613,27 +10086,17 @@ def _receive_package_zip(zip_path: Path, sender: "package_inbox.Sender", workflo
     if status == _HELD_SIGNER:
         why = _hold_package(zip_path, signed, key, sender, workflow_id, work_id, source)
         return None, None, why
-    problem = _decision_problem(zip_path, signed, key if status == _GOOD_SIGNER else None)
+    problem = _decision_problem(zip_path, signed, status in _VOUCHED)
     if problem:
         return None, None, problem
-    unproven = _admit_agent_package(zip_path, signed, status, at)
-    if unproven:
-        why = _hold_package(zip_path, signed, key, sender, workflow_id, work_id, source,
-                            reason=unproven)
-        return None, None, why
     sha = _file_sha256(zip_path)
     try:
         package, fresh = work_packages.unpack(zip_path, work_packages.LOCAL_SOURCE + sha[:27])
     except (work_packages.PackageError, OSError) as e:
         return None, None, str(e)
-    if work_id and not package_inbox.asks_him(package) and \
-            package.manifest.runs != work_packages.AGENT:
-        # A package for a Work item carries his vote (package_inbox.no_vote);
-        # an agent package's is asked on the item as it arrives.
-        return None, None, package_inbox.no_vote(work_id, package.manifest.runs)
     if status == _GOOD_SIGNER and signed.work_key:
         _work_key_from_package(package, signed, key, work_id)
-    if signer is not None and source and key is not None and \
+    if status == _GOOD_SIGNER and signer is not None and source and key is not None and \
             key.principal.startswith(agent_key_store.AGENT):
         # Which of the agent's subagents ran make_package on it, if one did.
         since = time.time() - MAKE_PACKAGE_WINDOW_SEC
@@ -9654,21 +10117,21 @@ def _receive_package_zip(zip_path: Path, sender: "package_inbox.Sender", workflo
         _inbox_attend(arrival.entry)
         _inbox_wait(arrival.entry)
         if arrival.entry.work_id and package.manifest.runs == work_packages.AGENT:
-            _ask_understood_on_work(arrival.entry, package, proven)
+            _ask_vote_on_work(arrival.entry, package, proven)
     _hint_inbox([arrival.entry, *arrival.superseded])
     log.info("package inbox: %s arrived as %s%s", package.id, arrival.entry.id,
              "" if arrival.fresh else " (already open)")
     return arrival, package, ""
 
 
-def _ask_understood_on_work(entry, package, proven) -> None:
+def _ask_vote_on_work(entry, package, proven) -> None:
     """An agent package sent for a Work item cannot carry his vote itself,
     so its vote is asked on the item as it arrives: the standard question
-    (package_inbox.understood: Got it / I have questions, in the language in
-    force) as the item's decision `understood-<inbox id>`, asked by the
-    agent that sent it, on its Decisions tab. Never raises."""
+    (package_inbox.vote: Approve, or Reject with his words, in the language
+    in force) as the item's decision `approve-package-<inbox id>`, asked by
+    the agent that sent it, on its Messages tab. Never raises."""
     try:
-        vote = package_inbox.understood(spoken_words.active_language())
+        vote = package_inbox.vote(spoken_words.active_language())
         asker = agent_key_store.agent_principal(proven.session_id) if proven else "jarvis"
         detail = {"key": package_inbox.vote_key(entry.id),
                   "options": [o["name"] for o in vote["options"]],
@@ -9735,6 +10198,11 @@ def _file_sha256(path: Path) -> str:
 
 # What a signature makes of its sender (`_package_signer`).
 _UNSIGNED, _GOOD_SIGNER, _HELD_SIGNER = "unsigned", "good", "held"
+# Signed with JARVIS's own key: a package JARVIS made from an agent's
+# request (package_signature.sign_as_jarvis).
+_JARVIS_SIGNER = "jarvis"
+# The signatures that vouch for a package (`_decision_problem`).
+_VOUCHED = (_GOOD_SIGNER, _JARVIS_SIGNER)
 PROVEN_BY_SIGNATURE = "agent_signature"
 
 
@@ -9760,13 +10228,21 @@ def _signer_sender(key, shows=None, since: float = 0.0, what: str = ""
 def _package_signer(signed):
     """(the proven sender or None, the key JARVIS holds or None, how):
     unsigned; good (an onboarded key's, and its files are the ones signed);
-    or held: signed by a key that is not an onboarded agent's (unknown,
-    pending, waiting, revoked) and genuinely that key's, or by a held key
-    whose signature does not check. A signature that does not check for
-    the key it names, by a key JARVIS does not hold, is treated as
-    unsigned: nothing proves anyone made it."""
+    jarvis (JARVIS's own key, a package it made from an agent's request:
+    its sender the agent the signature's `requested_by` names, whose
+    signed request JARVIS proved as it took it; workflow.yaml deliver,
+    decided "signing"); or held: signed by a key that is not an onboarded
+    agent's (unknown, pending, waiting, revoked) and genuinely that key's,
+    or by a held key whose signature does not check. A signature that does
+    not check for the key it names, by a key JARVIS does not hold, is
+    treated as unsigned: nothing proves anyone made it."""
     if signed is None:
         return None, None, _UNSIGNED
+    if signed.by_jarvis():
+        asker = signed.requested_by
+        key = (agent_key_store.for_session(asker[len(agent_key_store.AGENT):])
+               if asker.startswith(agent_key_store.AGENT) else None)
+        return (_signer_sender(key) if key is not None else None), key, _JARVIS_SIGNER
     key = agent_key_store.get(signed.fingerprint)
     if key is not None and key.admitted() and key.principal.startswith(agent_key_store.AGENT):
         if signed.checks(key.public_key):
@@ -9784,50 +10260,48 @@ def _package_signer(signed):
     return None, key, (_HELD_SIGNER if genuine or key is not None else _UNSIGNED)
 
 
-def _decision_problem(zip_path: Path, signed, key) -> Optional[str]:
-    """Why this zip may not be unpacked here, or None: only a decision
-    package needs proof it passed its end-to-end check, which is its
-    onboarded signer's statement (package_signature.DECISION_CHECKED). An
-    isolated check JARVIS (decision_check_server) takes the signature of
-    the key it was seeded with alone, since it is the check."""
+def _decision_problem(zip_path: Path, signed, vouched: bool) -> Optional[str]:
+    """Why this deck may not be unpacked here, or None. Every deck comes
+    signed (`vouched`) by an onboarded agent's key or JARVIS's own (a
+    package JARVIS made from an agent's request, `_package_signer`); one
+    JARVIS laid out carries its
+    source and layout proof, which is made again here, without a browser
+    (presentation_proof.reprove): it unpacks only when it proves. A deck
+    from before (no proof) is admitted on its signer's statement that it
+    passed the old end-to-end check (package_signature.DECISION_CHECKED).
+    An isolated JARVIS of the page tests (tests/isolated_jarvis_server) takes the signature of
+    the key it was seeded with alone."""
     try:
         if not decision_stamp.is_decision_package(zip_path):
             return None
+        proven = decision_stamp.carries_proof(zip_path)
     except (OSError, ValueError) as e:
         return f"It could not be read: {e}"
-    if key is not None and signed is not None and (
-            package_signature.DECISION_CHECKED in signed.statements
-            or env_names.read("JARVIS_DECISION_CHECK_SERVER") == "1"):
+    refused = ("This is a deck that has not been proven: decks reach him only through "
+               "python -m jarvis.make_package, which lays them out, proves they fit and then "
+               "signs them with your key.")
+    if not vouched or signed is None:
+        return refused
+    if env_names.read("JARVIS_DECISION_CHECK_SERVER") == "1":
         return None
-    return ("This is a decision package that has not passed its check: decision packages "
-            "reach him only through python -m jarvis.make_package, which checks them end to "
-            "end and then signs them with your key.")
+    if proven:
+        return _deck_proof_problem(zip_path)
+    return None if package_signature.DECISION_CHECKED in signed.statements else refused
 
 
-def _admit_agent_package(zip_path: Path, signed, status: str,
-                         at: Optional[float] = None) -> Optional[str]:
-    """THE admission check for an agent-signed package (Tim's decision
-    `receiver-check`: verify), for every route that admits one: the inbox
-    (`_receive_package_zip`, and through it a held package released or
-    looked at again), and a zip on this Mac (`_local_package_problem`).
-    Why it is not proven written by a fresh author, in words Tim reads, or
-    None: its signature's `author` claim names a fresh author session
-    other than the sender, whose own transcript shows it checking exactly
-    the source the zip carries, within author_proof.WINDOW_SEC before `at`
-    (author_proof.problem); one author session vouches for one package's
-    bytes (agent_key_store.bind_author), so a new revision needs a new
-    author. Not affected: an unsigned or held package (their own rules), a
-    person's (`_open_received_package` never asks), JARVIS's own (it signs
-    nothing), the same bytes already unpacked here, and the isolated
-    check JARVIS (decision_check_server), which is the check. Blocking."""
-    if status != _GOOD_SIGNER or signed is None or \
-            env_names.read("JARVIS_DECISION_CHECK_SERVER") == "1" or \
-            work_packages.already_here(zip_path):
-        return None
-    sha = _file_sha256(zip_path)
-    return author_proof.problem(
-        signed.author, signed.session, zip_path, time.time() if at is None else at,
-        used=lambda c: agent_key_store.bind_author(f"{c.engine}:{c.session}", sha) != sha)
+def _deck_proof_problem(zip_path: Path) -> Optional[str]:
+    """The deck's layout proof made again from its own bytes, or why not."""
+    from jarvis import presentation_proof
+    with tempfile.TemporaryDirectory(prefix="deck-proof-") as temporary:
+        try:
+            with bundle_archive.open_archive(zip_path) as archive:
+                listing = bundle_archive.list_members(archive)
+                folder = bundle_archive.extract(archive, listing, Path(temporary) / "deck",
+                                                folder=listing.wrapper)
+        except (OSError, bundle_archive.ArchiveError) as e:
+            return f"It could not be read: {e}"
+        problems = presentation_proof.reprove(folder)
+    return ("Its layout does not prove here: " + " ".join(problems[:3])) if problems else None
 
 
 def _manifest_of_zip(zip_path: Path):
@@ -9840,11 +10314,9 @@ def _manifest_of_zip(zip_path: Path):
 
 
 def _hold_package(zip_path: Path, signed, key, sender, workflow_id: str, work_id: str,
-                  source: str, reason: str = "") -> str:
-    """Keep a package signed by a key that is not an onboarded agent's, or
-    (with `reason`) one an onboarded agent signed that is not proven
-    written by a fresh author (`_admit_agent_package`), until he chooses
-    (`_unrecognised_key`). What to tell the agent."""
+                  source: str) -> str:
+    """Keep a package signed by a key that is not an onboarded agent's
+    until he chooses (`_unrecognised_key`). What to tell the agent."""
     manifest = _manifest_of_zip(zip_path)
     what = (f"the package {manifest.name.replace('-', ' ')} ({manifest.name} "
             f"{manifest.version})" if manifest else f"a package ({zip_path.name})")
@@ -9857,15 +10329,11 @@ def _hold_package(zip_path: Path, signed, key, sender, workflow_id: str, work_id
         "package", what, fingerprint=(signed.fingerprint if signed else "")
         or (key.fingerprint if key else ""),
         session=(key.session_id if key else "") or (signed.session if signed else "")
-        or sender.claimed, work_id=work_id, path=str(kept), reason=reason,
+        or sender.claimed, work_id=work_id, path=str(kept),
         detail={"project": sender.project, "claimed": sender.claimed, "workflow": workflow_id,
                 "work": work_id, "source": source})
     if held.path != str(kept):
         kept.unlink(missing_ok=True)        # the same package was already held
-    if reason:
-        return (f"Held: {reason} Tim has been told; it goes on if its author's proof checks "
-                f"within {int(author_proof.RECHECK_SEC // 60)} minutes, else it waits for him. "
-                "Make it again with python -m jarvis.make_package --handoff.")
     return ("Held: it is signed by a key JARVIS does not know as an onboarded agent's. "
             "Tim has been told; it goes on once he switches your agent on "
             "(python -m jarvis.agent_key status says where your key stands).")
@@ -9876,22 +10344,17 @@ def _hold_package(zip_path: Path, signed, key, sender, workflow_id: str, work_id
 # ---------------------------------------------------------------------------
 
 def _unrecognised_key(kind: str, what: str, *, fingerprint: str = "", session: str = "",
-                      work_id: str = "", path: str = "", detail: Optional[dict] = None,
-                      reason: str = ""):
+                      work_id: str = "", path: str = "", detail: Optional[dict] = None):
     """THE one place (Tim's answer to Q3) for anything sent signed by a key
     JARVIS does not know as an onboarded agent's (or, after the cut-over,
-    unsigned), and for an onboarded agent's package not proven written by
-    a fresh author (`reason`, from `_admit_agent_package`, kept in the
-    hold's detail): it is held (agent_key_store.hold), the Work item it is
-    for goes to Error with the reason (work_store.ERROR), and JARVIS makes
-    Tim an error package, delivered unshown to his inbox like any package,
-    saying which session and key tried, what it tried to send and why it
-    is held, and offering his acts: switch the agent on (which accepts its
-    key), drop what is held (an onboarded key's), or refuse and revoke the
-    key (`_key_error_act`). The same thing again while it is held changes
-    nothing. The held row. Blocking."""
-    if reason:
-        detail = {**(detail or {}), "reason": reason}
+    unsigned): it is held (agent_key_store.hold), the Work item it is for
+    goes to Error (work_store.ERROR), and JARVIS makes Tim an error
+    package, delivered unshown to his inbox like any package, saying which
+    session and key tried and what it tried to send, and offering his acts:
+    switch the agent on (which accepts its key), or refuse and revoke the
+    key (`_key_error_act`); a hold kept from before with a reason of its
+    own (an onboarded key's) also offers Drop. The same thing again while
+    it is held changes nothing. The held row. Blocking."""
     held, fresh = agent_key_store.hold(kind, what, fingerprint=fingerprint, session_id=session,
                                        path=path, detail=detail, work_id=work_id)
     if not fresh:
@@ -9912,10 +10375,8 @@ def _raise_work_error(work_id: str, held) -> None:
     try:
         item = work_store.record(work_store.WorkEvent(
             work_id, work_store.ERROR_RAISED,
-            (f"Error: JARVIS holds {held.what} from {who}: {held.detail['reason']} It waits "
-             f"for its author's proof or Tim's choice." if held.detail.get("reason") else
-             f"Error: JARVIS holds {held.what} from {who}, signed by a key it does not know "
-             f"as an onboarded agent's, until Tim switches that agent on or refuses its key."),
+            f"Error: JARVIS holds {held.what} from {who}, signed by a key it does not know "
+            f"as an onboarded agent's, until Tim switches that agent on or refuses its key.",
             {"held": held.id}, reporter="jarvis"))
     except work_store.WorkRefused as e:
         log.info("agent keys: work item %s not put in Error (%s)", work_id, e)
@@ -9924,8 +10385,9 @@ def _raise_work_error(work_id: str, held) -> None:
 
 
 def _clear_work_errors(work_ids, how: str) -> None:
-    """The Error of each item whose holds are all settled goes."""
-    still = {h.work_id for h in agent_key_store.held()}
+    """The Error of each item whose holds are all settled, and with no
+    package run left in Error (package_jobs.errored_work), goes."""
+    still = {h.work_id for h in agent_key_store.held()} | package_jobs.errored_work()
     for work_id in sorted({w for w in work_ids if w} - still):
         try:
             item = work_store.record(work_store.WorkEvent(
@@ -10001,8 +10463,7 @@ def _release_held(key) -> None:
 
 def _release(holds, how: str) -> None:
     """Each hold goes on as if it had just come: a package is received
-    again from the copy kept, as of when it first came (and so checked
-    again: one still unproven is held again); a message is recorded as
+    again from the copy kept (and so checked again); a message is recorded as
     sent (`_record_message`); a report needs nothing (the agent reports
     again). An error package with nothing left
     held closes, else is made again; Work items with nothing held leave
@@ -10015,8 +10476,7 @@ def _release(holds, how: str) -> None:
                 d = h.detail
                 _receive_package_zip(Path(h.path), package_inbox.Sender(
                     project=d.get("project", ""), claimed=d.get("claimed", "")),
-                    d.get("workflow", ""), d.get("work", ""), d.get("source", ""),
-                    at=h.held_at)
+                    d.get("workflow", ""), d.get("work", ""), d.get("source", ""))
                 Path(h.path).unlink(missing_ok=True)
             elif h.kind == "message" and "says" in h.detail:
                 _record_message(agent_key_store.agent_principal(h.session_id), h.session_id,
@@ -10030,27 +10490,6 @@ def _release(holds, how: str) -> None:
         else:
             _close_key_error_package(subject)
     _clear_work_errors({h.work_id for h in holds}, how)
-
-
-def _recheck_author_holds(now: Optional[float] = None) -> None:
-    """A package held only for its author's proof is looked at again for
-    author_proof.RECHECK_SEC after it came (a transcript written late, a
-    Codex thread not yet recorded), as of when it came: released
-    (`_release`) once `_admit_agent_package` admits it. Blocking."""
-    now = time.time() if now is None else now
-    for h in agent_key_store.held():
-        if h.kind != "package" or not h.detail.get("reason") or not h.path or \
-                now - h.held_at > author_proof.RECHECK_SEC or not Path(h.path).is_file():
-            continue
-        try:
-            signed = package_signature.read(Path(h.path))
-        except package_signature.SignatureError:
-            continue
-        _, _, status = _package_signer(signed)
-        if status == _GOOD_SIGNER and \
-                _admit_agent_package(Path(h.path), signed, status, h.held_at) is None:
-            log.info("agent keys: %s's author proof now checks; released", h.id)
-            _release([h], "its author's proof checked")
 
 
 def _refuse_held(fingerprint: str, session: str) -> None:
@@ -10197,13 +10636,6 @@ def _apply_package_reviews() -> None:
 # them in the same transaction; these tell the pages, and say whether a
 # package link is answered (the package inbox is the server's).
 
-def _package_finished_at(entry) -> Optional[float]:
-    """When he signed a package off, else None."""
-    if entry.state == package_inbox.CLOSED and entry.closed_why == package_inbox.SIGNED_OFF:
-        return entry.signed_off_at or entry.closed_at
-    return None
-
-
 def _package_entries(ref: str) -> list:
     """The inbox rows a link's `ref` names: its open ones if it has any (a
     name an older version also had names the one he can open), else its
@@ -10213,20 +10645,17 @@ def _package_entries(ref: str) -> list:
 
 
 def _package_answer(ref: str, key: Optional[str]):
-    """The answer of his that ends a link to package `ref` (decision `key`,
-    or the whole package: signed off, or set aside), or None while there is
-    none. A package replaced by a newer version is no answer: its waits are
-    carried (`_package_replaced`)."""
+    """The answer that ends a link to package `ref` (decision `key`, or the
+    whole package): his answer to that decision, or the package's close
+    (signed off, set aside or withdrawn; a decision it left unanswered ends
+    as closed unanswered, package_inbox.closing_answer), or None while
+    there is none. A package replaced by a newer version is no answer: its
+    waits are carried (`_package_replaced`)."""
     entries = _package_entries(ref)
     if entries and not entries[0].is_open:
-        e = entries[0]
-        refs = package_inbox.refs(e.package_id)
-        at = _package_finished_at(e)
-        if at is not None and key not in wait_links.APPROVAL_ONLY:
-            return wait_links.answer(wait_links.PACKAGE, refs, None, wait_links.SIGNED_OFF, at)
-        if e.closed_why == package_inbox.DISMISSED:
-            return wait_links.answer(wait_links.PACKAGE, refs, None, wait_links.DISMISSED,
-                                     e.closed_at)
+        closed = package_inbox.closing_answer(entries[0])
+        if closed is not None:
+            return closed.at_link(wait_links.Link(wait_links.PACKAGE, ref, key))
     for e in entries:
         refs = package_inbox.refs(e.package_id)
         if key is None:
@@ -10349,6 +10778,9 @@ async def _answer_inbox_decision(reference: str, decision: str, option: str, wor
     if question is None:
         return None, (f"That is not one of its decisions; they are "
                       f"{', '.join(q.id for q in asked)}. Nothing was recorded.")
+    if question.id == package_inbox.LEGACY_VOTE_ID:
+        return None, ("Got it is retired: that answer is on record as it was and is never "
+                      "given again. Nothing was recorded.")
     if not question.applies:
         return None, (f"{question.id} is not asked yet: it follows another decision's answer. "
                       f"Nothing was recorded.")
@@ -10357,7 +10789,20 @@ async def _answer_inbox_decision(reference: str, decision: str, option: str, wor
         return None, (f"{question.id} takes one of {', '.join(o['id'] for o in question.options)}"
                       f", recommended, later or none. Nothing was recorded.")
     note = " ".join(str(words or "").split())[:500]
-    if not package_inbox.is_decision_package(package):
+    wanting = package_inbox.needs_words(question.id, chosen, note,
+                                        spoken_words.active_language())
+    if wanting:
+        return None, f"{wanting} Nothing was recorded."
+    if question.id == package_inbox.VOTE_ID and \
+            await asyncio.to_thread(package_inbox.records_vote_itself, package):
+        # The vote asked at Done (or an old deck's, whose decide.py knows
+        # only the retired vote): his approval is written by JARVIS.
+        try:
+            await asyncio.to_thread(package_inbox.record_vote, package, question,
+                                    chosen, note)
+        except work_packages.PackageError as e:
+            return None, f"{e} Nothing was recorded."
+    elif not package_inbox.is_decision_package(package):
         # A page's standard vote: written into its story's answers file.
         try:
             await asyncio.to_thread(package_inbox.record_story_answer, package, question,
@@ -10412,9 +10857,14 @@ def _sign_off_text(entry, package) -> str:
     if asked:
         lines = [f"Tim has signed off your package {package.id} ({entry.id}). His answers:"]
         lines += [f"- {q.id}: {q.answered_id() or 'not answered'}" for q in asked]
-        if entry.work_id and _has_questions(asked):
-            lines.append(f"His questions are on work item {entry.work_id} as decision "
-                         f"{_questions_key(entry)}.")
+        left = [q.id for q in package_inbox.unanswered(package)]
+        if left:
+            lines.append(f"Unanswered when he signed it off: {', '.join(left)}. Anything "
+                         f"waiting on them has ended as closed unanswered.")
+        rejected = _rejected(asked)
+        if entry.work_id and rejected:
+            lines.append(f"His words are on work item {entry.work_id} as decision "
+                         f"{_rejected_key(entry, rejected)}.")
         lines.append(f"The full record is {package.folder / work_packages.RESULTS / package_inbox.RECORD}"
                      f" (and {package_inbox.SUMMARY} beside it).")
     else:
@@ -10423,30 +10873,41 @@ def _sign_off_text(entry, package) -> str:
     return "\n".join(lines)[:CAPTURE_MAX_CHARS]
 
 
-def _has_questions(asked) -> Optional[object]:
-    """The standard vote answered "I have questions", or None."""
-    return next((q for q in asked if q.id == package_inbox.UNDERSTOOD_ID and q.applies
-                 and q.answer and q.answer["answer"] == package_inbox.HAS_QUESTIONS), None)
+# The standard vote's answer that carries his words back: Reject, or on a
+# package answered before Got it was retired, I have questions.
+_WORDS_BACK = ((package_inbox.VOTE_ID, package_inbox.VOTE_REJECT),
+               (package_inbox.LEGACY_VOTE_ID, package_inbox.LEGACY_HAS_QUESTIONS))
 
 
-def _questions_key(entry) -> str:
-    """The Work decision his questions on this package become."""
-    return package_inbox.vote_key(entry.id)
+def _rejected(asked) -> Optional[object]:
+    """The standard vote answered Reject (or, before Got it was retired, I
+    have questions), or None."""
+    return next((q for q in asked if q.applies and q.answer
+                 and (q.id, q.answer["answer"]) in _WORDS_BACK), None)
+
+
+def _rejected_key(entry, question) -> str:
+    """The Work decision his words on this package become:
+    `approve-package-<inbox id>` (`understood-<inbox id>` for an answer
+    given before Got it was retired)."""
+    return package_inbox.vote_key(entry.id, question.id)
 
 
 def _inbox_questions_on_work(entry, package, where: str) -> None:
-    """He answered the standard vote "I have questions" on a package sent
-    for a Work item: they become that item's decision, asked and answered at
-    once in his words, so its agents read them (`work_report.py answer`). A
-    key already used is left as it is. On the loop."""
-    question = _has_questions(package_inbox.questions(package))
+    """He answered the standard vote Reject, with his words saying what to
+    change, on a package sent for a Work item: his words become that item's
+    decision, asked and answered at once, so its agents read them
+    (`work_report.py answer`). A key already used is left as it is. On the
+    loop."""
+    question = _rejected(package_inbox.questions(package))
     if not entry.work_id or question is None:
         return
-    key = _questions_key(entry)
+    key = _rejected_key(entry, question)
+    said = ("Tim rejected the package {} and said what to change." if question.id ==
+            package_inbox.VOTE_ID else "Tim has questions about the package {}.")
     try:
         work_store.record(work_store.WorkEvent(
-            entry.work_id, work_store.DECISION_NEEDED,
-            f"Tim has questions about the package {package.id}.",
+            entry.work_id, work_store.DECISION_NEEDED, said.format(package.id),
             {"key": key, "options": [o["name"] for o in question.options],
              "package": entry.package_id}))
         done = work_api.answer_decision(entry.work_id, key,
@@ -10455,6 +10916,54 @@ def _inbox_questions_on_work(entry, package, where: str) -> None:
     except work_store.WorkRefused:
         return
     _work_recorded(done, work_store.DECISION_MADE)
+
+
+def _rejected_starts_new_run(entry, package) -> None:
+    """He answered the standard vote Reject on a package a run made
+    (workflow.yaml deliver arrive: "his Reject starts a new run under the
+    same package id"; record_and_start new_run): his words are kept on that
+    run and in the package's evidence (`jarvis/tim-rejected.md`,
+    package_gather.refresh_tim), and the next run of the package is a
+    revision with his words (package_jobs.new_run: said into the swarm's
+    conversation as his; every step whose inputs are unchanged is reused
+    from the step cache, step_cache.py, so only what they change is done
+    again).
+    Blocking; never raises. His verdict, Approve or Reject with his words,
+    goes in that run's quality report either way (run_report.verdict; his
+    words are mapped to the labels by the next run's process)."""
+    asked = package_inbox.questions(package)
+    question = _rejected(asked)
+    if question is None or question.id != package_inbox.VOTE_ID:
+        approved = next((q for q in asked if q.id == package_inbox.VOTE_ID and q.answer
+                         and q.answer.get("answer") == package_inbox.VOTE_APPROVE), None)
+        if approved is not None:
+            try:
+                job = package_jobs.delivered_as(entry.id)
+                if job is not None:
+                    run_report.verdict(job, package_inbox.VOTE_APPROVE)
+            except Exception:
+                log.warning("packages: his Approve of %s was not kept in its run's report",
+                            entry.id, exc_info=True)
+        return
+    try:
+        job = package_jobs.delivered_as(entry.id)
+        if job is None:
+            return
+        words = question.answer.get("note") or question.answered_words()
+        package_jobs.rejected(job["id"], words)
+        try:
+            run_report.verdict(job, package_inbox.VOTE_REJECT, words, map_now=False)
+        except Exception:
+            log.warning("packages: his Reject of %s was not kept in its run's report",
+                        entry.id, exc_info=True)
+        package_gather.refresh_tim(job)
+        doc = _new_package_run(job["id"], f"Tim rejected the delivered package: {words}",
+                               {"words": words, "by": package_swarm.TIM})
+        log.info("packages: Tim rejected %s (job %s); %s of package %s started (job %s)",
+                 entry.id, job["id"], doc["run"], doc["package"], doc["id"])
+    except Exception:
+        log.warning("packages: his Reject of %s did not start a new run", entry.id,
+                    exc_info=True)
 
 
 def _inbox_workflow_answers(entry, package) -> None:
@@ -10561,23 +11070,43 @@ async def _close_package_view(package_id: str) -> None:
         await _voice_emit({"type": "package_closed", "package": package_id})
 
 
-async def _sign_off_package(reference: str, how: str):
+def _unanswered_ask(entry, left) -> str:
+    """Why Done waits for his word: the questions it would leave
+    unanswered, by their slug ids (package_inbox.ID), and what to do."""
+    ids = ", ".join(q.id for q in left)
+    return (f"Not signed off yet: {entry.id} still has {_say_number(len(left))} question"
+            f"{'s' if len(left) != 1 else ''} unanswered ({ids}; package_inbox reads their "
+            f"words). Tell him which, and ask him "
+            f"once whether he is done with it anyway; on his yes sign it off again with "
+            f"confirm. Anything waiting on them then ends as closed unanswered.")
+
+
+async def _sign_off_package(reference: str, how: str, confirmed: bool = False):
     """He is done with a package: the page's Done (on the package's view and
     its Queue row) and the brain's acting `sign_off_package` alike, for
-    every kind of package. Whatever he answered goes back the one way: as
+    every kind of package. With questions still unanswered it asks him once
+    first (Tim's decision done-on-unanswered): nothing is done until he
+    confirms (`confirmed`), and then the waits on those questions end as
+    closed unanswered. Whatever he answered goes back the one way: as
     its workflow's decisions, and as a capture to the session that sent it
     (each answer, unanswered ones said so; for a package that asks nothing,
     that he has reviewed it), which is read back and goes only on his yes
     or Send. Its Work item learns it; it is closed, signed off with its
     time, its update line resolved, and its view closed. (the row, what to
-    do next) or (None, why not)."""
+    do next, []) or (None, why not, the questions left unanswered when that
+    is why)."""
     entry, package, problem = await asyncio.to_thread(_sign_off_entry, reference, how)
     if entry is None:
-        return None, problem
+        return None, problem, []
+    left = await asyncio.to_thread(package_inbox.unanswered, package)
+    if left and not confirmed:
+        return None, _unanswered_ask(entry, left), left
     text = await asyncio.to_thread(_sign_off_text, entry, package)
     # On the loop: they tell the pages and the attention record as they go.
     _inbox_workflow_answers(entry, package)
     _inbox_sign_off_work(entry, package, how)
+    # His Reject of a package a run made starts its next run.
+    await asyncio.to_thread(_rejected_starts_new_run, entry, package)
     # A review package's item shows what his sign-off did, at once.
     await asyncio.to_thread(_review_from_package, entry, package, True)
     to = agent_directory.names_by_session().get(entry.from_session) if entry.from_session else None
@@ -10589,19 +11118,19 @@ async def _sign_off_package(reference: str, how: str):
         entry = await asyncio.to_thread(package_inbox.signed_off, entry.id,
                                         capture["id"] if capture else None, how)
     except package_inbox.InboxRefused as e:
-        return None, f"{e} Nothing was signed off."
+        return None, f"{e} Nothing was signed off.", []
     _inbox_closed([entry])
     _hint_inbox([entry])
     await _close_package_view(package.id)
     if capture is not None:
         return entry, (f"Signed off. Capture {capture['id']} tells "
                        f"{_said_name({'voice_name': to}, 'its session')} so, with his answers. Read it back now "
-                       f"with read_capture; it goes only on his yes or Send.")
+                       f"with read_capture; it goes only on his yes or Send."), []
     who = ("the session that sent it is not running" if entry.from_session
            else "the session it named was not proven to have sent it" if entry.unproven_claim
            else "no sender is on record for it")
     return entry, (f"Signed off" + (", and its workflow has his answers" if entry.workflow_id
-                                    else "") + f". No message went back: {who}.")
+                                    else "") + f". No message went back: {who}."), []
 
 
 async def _close_inbox_package(reference: str, how: str):
@@ -10620,6 +11149,26 @@ async def _close_inbox_package(reference: str, how: str):
     return entry, ""
 
 
+async def _withdraw_inbox_package(inbox_id: str, principal: Optional[str]):
+    """Its sender takes back a package it sent that is still open (Tim's
+    rule, sender-withdraws): the signed route `make_package --withdraw`
+    posts to. Only the session proven to have sent it may (its principal,
+    `agent:<session id>`). It leaves his Inbox, its view closes on every
+    page, what waited on it ends and its vote closes; nothing goes back.
+    (the row, "") or (None, why not)."""
+    session = principal[len("agent:"):] if principal and principal.startswith("agent:") else ""
+    if not session:
+        return None, "Only the agent session that sent a package may withdraw it, signed with its own key."
+    try:
+        entry = await asyncio.to_thread(package_inbox.withdraw, inbox_id, session)
+    except package_inbox.InboxRefused as e:
+        return None, f"{e} Nothing was withdrawn."
+    _inbox_closed([entry])
+    _hint_inbox([entry])
+    await _close_package_view(entry.package_id)
+    return entry, ""
+
+
 def _follow_inbox_messages() -> None:
     """A message JARVIS sent has moved on: a signed-off package whose
     answers it carries is given its id. Never raises."""
@@ -10634,7 +11183,350 @@ def _follow_inbox_messages() -> None:
 
 package_inbox_api.mount(app, package_inbox_api.Calls(
     receive=_receive_inbox_package, open=_open_inbox_package, answer=_answer_inbox_decision,
-    sign_off=_sign_off_package, close=_close_inbox_package))
+    sign_off=_sign_off_package, close=_close_inbox_package, withdraw=_withdraw_inbox_package))
+
+
+# --- Package requests and their runs (package_request.py, package_jobs.py) --
+
+# How often the runs are looked after: a run whose process ended, a sender
+# past its answer's wait, and an Error nobody has been told of yet.
+PACKAGE_JOBS_LOOK_SEC = 5.0
+PACKAGE_JOBS_LOOP = "package jobs"
+# What JARVIS's own messages are from, in his Inbox.
+JARVIS_SENDER, JARVIS_NAME = "jarvis", "JARVIS"
+
+
+def _missing_links(workflow_id: str, work_ids: list[str]) -> list[str]:
+    """What a package request names that JARVIS has no record of: the
+    workflow, the Work item it goes to (`--work`) and the Work items the
+    handoff is about (its `work`), each named once. Only that they exist; a
+    closed one is the run's Error to tell (or gather's material), never a
+    refusal."""
+    missing = []
+    if workflow_id and workflow_store.snapshot(workflow_id) is None:
+        missing.append(f"There is no workflow {workflow_id}; nothing was taken.")
+    for work_id in dict.fromkeys(w for w in work_ids if w):
+        if work_store.get(work_id) is None:
+            missing.append(f"There is no Work item {work_id}; nothing was taken.")
+    return missing
+
+
+def _accept_package_request(session: str, work: str, general: bool, body: dict) -> dict:
+    """An onboarded agent's signed request for a package (the page has no
+    part in it): checked at once, else refused with every problem
+    (package_request.Refused) and nothing recorded. Only what
+    workflow.yaml record_and_start checks: the handoff (package_request.
+    check), not both a Work item and none, the Work item and workflow it
+    names and the Work items its handoff is about existing (`_missing_links`;
+    construction-drafts part 3, "a bad one refused at once"), and the engine. The package's
+    Work item is `--work` alone (none with `--general` or no `--work`); the
+    handoff's `work` (one id or a list) is what the package is about, kept on
+    the request for the gather step and never where it goes. Taken, JARVIS records who asked
+    (`agent:<session>`, from the signature), the package and its first
+    run's job (package_jobs.accept), and starts the run in its own
+    process. Blocking."""
+    handoff = body.get("handoff")
+    request = package_request.check(handoff)
+    problems = []
+    if general and work:
+        problems.append("A package is for one Work item or for none (--general), not both.")
+    workflow = str(body.get("workflow") or "").strip()
+    source = str(body.get("source") or "").strip()
+    documents = body.get("documents") or []
+    if not isinstance(documents, list) or not all(
+            isinstance(d, list) and len(d) == 2 and all(isinstance(x, str) and x.strip()
+                                                        for x in d) for d in documents):
+        problems.append("documents is a list of [document, revision] pairs.")
+        documents = []
+    engine = str(body.get("engine") or "").strip()
+    if engine and engine not in brain_provider.ENGINES:
+        problems.append("The engine is " + " or ".join(brain_provider.ENGINES) + ".")
+    problems.extend(_missing_links(workflow, [work, *request["work"]]))
+    if problems:
+        raise package_request.Refused(problems)
+    if not engine:
+        key = agent_key_store.for_session(session)
+        engine = key.provider if key is not None and key.provider in brain_provider.ENGINES else ""
+    doc = package_jobs.accept(request, session=session, work=work, general=general,
+                              engine=engine, project=str(body.get("project") or "").strip(),
+                              workflow=workflow, source=source,
+                              documents=tuple(tuple(d) for d in documents), submitted=handoff)
+    doc = package_jobs.start(doc)
+    log.info("packages: %s asked for package %s (job %s)%s", doc["requested_by"],
+             doc["package"], doc["id"], f" for {work}" if work else "")
+    return {"job": doc["id"], "package": doc["package"], "run": doc["run"],
+            "state": doc["state"]}
+
+
+def _package_job_status(session: str, job: str) -> dict:
+    return package_jobs.status(job, session)
+
+
+async def _answer_package_job(session: str, job: str, answers) -> dict:
+    """The asking agent's answers to its run's questions: the run goes on.
+    Its answer to a failed swarm's findings ends that run, and a new run
+    of the package starts from the kept research (workflow.yaml swarm
+    when_it_fails); so does its answer to its check of the finished package
+    saying what is wrong, with its words (deliver sender_check), while its
+    approval delivers it (`_deliver_package_run`). The next run carries the
+    answers (or the words) as its inputs and reuses every step and stage
+    whose inputs are unchanged from the step cache (step_cache.py, Tim
+    2026-11-22), so only the stage that failed, or what the words change,
+    and what follows it is done again."""
+    doc = await asyncio.to_thread(package_jobs.answer, job, answers, session=session)
+    if doc["state"] == package_jobs.FAILED:
+        last = doc["rounds"][-1]
+        if package_jobs.kind_of(last) == package_jobs.CHECK:
+            words = (last.get("answers") or {}).get(package_jobs.WHAT_IS_WRONG) or ""
+            return await asyncio.to_thread(
+                _new_package_run, job, "the sender said what is wrong at its check",
+                {"words": words, "by": package_swarm.SENDER})
+        return await asyncio.to_thread(_new_package_run, job,
+                                       "the sender answered the swarm's findings")
+    if package_jobs.to_deliver(doc):
+        return await _deliver_package_run(doc)
+    return await asyncio.to_thread(package_jobs.start, doc)
+
+
+async def _deliver_package_run(doc: dict) -> dict:
+    """The package its sender approved, delivered (workflow.yaml deliver
+    deliver): signed with JARVIS's own key, it goes the one way an agent's
+    package reaches him (`_send_message`), as a message from the agent that
+    asked, written by JARVIS, on its Work item's Messages tab (his Inbox
+    with none). What stops it puts the run in Error, which goes on the Work
+    item (`_package_job_errored`)."""
+    check = doc["rounds"][-1]
+    sent = check.get("package") or {}
+    try:
+        data = await asyncio.to_thread(Path(sent["archive"]).read_bytes)
+        item, arrival, _ = await _send_message(
+            agent_key_store.agent_principal(doc["session"]), doc["session"], doc.get("work") or "",
+            sent["message"], data, None,
+            messages_api.Links(project=doc.get("project") or "", workflow=doc.get("workflow") or "",
+                               source=doc.get("source") or ""))
+    except (OSError, KeyError, messages_api.Refused) as e:
+        log.warning("packages: job %s was not delivered: %s", doc["id"], e)
+        return await asyncio.to_thread(
+            package_jobs.error, doc["id"], package_jobs.STEPS[-1],
+            f"The package its sender approved could not be delivered: {e}",
+            "JARVIS put the signed package in Tim's Inbox as a message from the agent that "
+            "asked" + (f", on Work item {doc['work']}." if doc.get("work") else "."),
+            "Fix what stopped it (the reason says what); once it is fixed, a new run.")
+    log.info("packages: job %s delivered as %s, message %s", doc["id"], arrival.entry.id, item.id)
+    return await asyncio.to_thread(package_jobs.delivered, doc["id"], {
+        "inbox": arrival.entry.id, "message": item.id, "package": arrival.entry.package_id,
+        "archive": sent["archive"]})
+
+
+def _new_package_run(job_id: str, why: str, revision: Optional[dict] = None) -> dict:
+    """The next run of a package, started (package_jobs.new_run, reusing
+    every step whose inputs are unchanged; with `revision`, revising the
+    run before's work with the words given): the Error
+    a run of the package left on its Work item is cleared once no other
+    remains, and their updates are no longer news. Blocking."""
+    package = package_jobs.get(job_id)["package"]
+    errored = [d["id"] for d in package_jobs.runs_of(package)
+               if d["state"] == package_jobs.ERROR]
+    doc = package_jobs.new_run(job_id, why, revision=revision)
+    for done in {job_id, *errored}:
+        _attention_resolved("package_job", done)
+    if errored and doc.get("work"):
+        _clear_work_errors([doc["work"]], f"a new run of package {doc['package']} started")
+    return package_jobs.start(doc)
+
+
+def _rerun_package_job(session: str, job: str) -> dict:
+    """The asking agent asks for its package again, after a run that ended
+    in Error or failed, without new answers (make_package --rerun,
+    package_rerun): the next run reuses every step whose inputs are
+    unchanged (package_jobs.rerun, step_cache.py), so it goes on from the
+    step that stopped. Blocking."""
+    package_jobs.rerun(job, session)
+    return _new_package_run(job, "the sender asked for it again")
+
+
+# What JARVIS tells an agent whose package run is in Error may do next
+# (workflow.yaml deliver error_state).
+PACKAGE_ERROR_NEXT = ("You may try to fix it and ask for the package again, or send Tim a "
+                      "message saying why you cannot make the package (python -m "
+                      "jarvis.message). Never send what the package was for around it.")
+
+
+def _tell_agent(session: str, name: str, text: str) -> Optional[int]:
+    """JARVIS's own words to an agent's session, queued on record as one
+    message (run_store, signed STEER_SIGNATURE) and sent by the session
+    watcher once the session is between turns (SessionWatcher.send_queued),
+    then followed as every message is. Its id, or None when it could not be
+    recorded. Never raises."""
+    session_state = _snapshot_or_empty().by_id(session)
+    key = agent_key_store.for_session(session)
+    provider = (session_state.provider if session_state is not None
+                else key.provider if key is not None else "")
+    project = session_state.project if session_state is not None else ""
+    try:
+        message_id = run_store.create_message(session, provider, name, project,
+                                              STEER_SIGNATURE + text,
+                                              status=run_store.MessageStatus.QUEUED)
+    except Exception:
+        log.warning("packages: the message to %s could not be recorded", session,
+                    exc_info=True)
+        return None
+    _hint_agents_changed()
+    return message_id
+
+
+def _package_job_errored(doc: dict) -> None:
+    """A package run that cannot go on, told to everyone once (workflow.yaml
+    deliver error_state): its Work item is set to Error, which is Tim's
+    notice, or, for no Work item (or one closed or gone, which takes no
+    Error), JARVIS's message to him in his Inbox;
+    JARVIS has it as an update (`package_job`, `error`); the asking agent is told in a message to its session (`_tell_agent`): the
+    step, the reason, what was tried, what would fix it and what it may do
+    next (PACKAGE_ERROR_NEXT), and reads the same on its job
+    (package_jobs.status). Blocking."""
+    error = doc["error"] or {}
+    name = agent_directory.names_by_session().get(doc["session"]) or doc["session"]
+    said = (f"Error: package {doc['package']} ({doc['run']}), asked for by {name}, stopped at "
+            f"the {error.get('step')} step: {error.get('reason')} Tried: {error.get('tried')} "
+            f"To fix: {error.get('fix')}")
+    item = None
+    if doc.get("work"):
+        try:
+            item = work_store.record(work_store.WorkEvent(
+                doc["work"], work_store.ERROR_RAISED, said, {"package_run": doc["id"]},
+                reporter="jarvis"))
+        except work_store.WorkRefused as e:
+            # Closed (in History) or gone: the Error is never silent, so it
+            # goes to him as a message instead, saying why.
+            log.warning("packages: work item %s not put in Error (%s); Tim is told by "
+                        "message", doc["work"], e)
+            said += f" Work item {doc['work']} could not be put in Error: {e}"
+    if item is not None:
+        _work_recorded(item, work_store.ERROR_RAISED, None)
+    else:
+        _record_inbound(conversation_log.ItemKind.MESSAGE_IN, conversation_log.Counterpart.AGENT,
+                        doc["session"], name, said, JARVIS_SENDER,
+                        source_kind=conversation_log.Source.PACKAGE_ERROR, source_id=doc["id"],
+                        sender=JARVIS_SENDER, sender_name=JARVIS_NAME)
+    told_agent = _tell_agent(
+        doc["session"], name,
+        f"Your package request (job {doc['id']}, package {doc['package']}, {doc['run']}"
+        + (f", Work item {doc['work']}" if doc.get("work") else "") + ") is in Error. "
+        f"Step: {error.get('step')}. Reason: {error.get('reason')} Tried: {error.get('tried')} "
+        f"To fix: {error.get('fix')} {PACKAGE_ERROR_NEXT}")
+    _attend("package_job", doc["id"], "error",
+            facts={"step": error.get("step"), "package": doc["package"], "run": doc["run"],
+                   "work": doc.get("work") or ""},
+            untrusted={"agent": name, "reason": error.get("reason"),
+                       "tried": error.get("tried"), "fix": error.get("fix")})
+    package_jobs.told(doc["id"], told_agent)
+    log.info("packages: job %s in Error at %s, told (message %s to its agent)", doc["id"],
+             error.get("step"), told_agent)
+
+
+def _package_swarm_failed(doc: dict) -> None:
+    """A package run whose swarm did not pass, told once (workflow.yaml
+    swarm when_it_fails): the asking agent is sent the findings and what
+    was missing, to answer (package_answer); the findings also go on the
+    Work item, as JARVIS's message on its Messages tab (for no Work item,
+    in Tim's Inbox). Its answer starts a new run (`_answer_package_job`).
+    Blocking."""
+    findings = doc["rounds"][-1]["questions"]
+    name = agent_directory.names_by_session().get(doc["session"]) or doc["session"]
+    listed = "\n".join(f"- {q['id']}: {q['question']}" for q in findings)
+    said = (f"Package {doc['package']} ({doc['run']}), asked for by {name}, did not pass the "
+            f"swarm. Its findings:\n{listed}")
+    _record_inbound(conversation_log.ItemKind.MESSAGE_IN, conversation_log.Counterpart.AGENT,
+                    doc["session"], name, said, JARVIS_SENDER,
+                    source_kind=conversation_log.Source.PACKAGE_FAILED, source_id=doc["id"],
+                    sender=JARVIS_SENDER, sender_name=JARVIS_NAME, about=doc.get("work") or "")
+    told_agent = _tell_agent(
+        doc["session"], name,
+        f"Your package request (job {doc['id']}, package {doc['package']}, {doc['run']}"
+        + (f", Work item {doc['work']}" if doc.get("work") else "") + ") did not pass the "
+        f"swarm. Its findings, each to answer by its id:\n{listed}\nAnswer them with "
+        f"package_answer (make_package --answer {doc['id']} --reply <id>=<your answer>) within "
+        f"2 hours, and a new run of the package starts with your answers.")
+    _attend("package_job", doc["id"], "failed",
+            facts={"package": doc["package"], "run": doc["run"], "work": doc.get("work") or "",
+                   "findings": len(findings)},
+            untrusted={"agent": name})
+    package_jobs.told_sender(doc["id"], told_agent)
+    log.info("packages: job %s did not pass the swarm, told (message %s to its agent)",
+             doc["id"], told_agent)
+
+
+def _package_check_to_sender(doc: dict) -> None:
+    """The finished package sent back to the agent that asked, once, before
+    delivery (workflow.yaml deliver sender_check): the pre-written
+    instructions word for word (package_jobs.SENDER_CHECK), where the
+    package is, the message that would carry it, and how to answer.
+    Blocking."""
+    sent = doc["rounds"][-1].get("package") or {}
+    name = agent_directory.names_by_session().get(doc["session"]) or doc["session"]
+    told_agent = _tell_agent(
+        doc["session"], name,
+        f"Your package request (job {doc['id']}, package {doc['package']}, {doc['run']}"
+        + (f", Work item {doc['work']}" if doc.get("work") else "") + f") is made. "
+        f"{package_jobs.SENDER_CHECK}\nThe package: {sent.get('archive')}\nIts deck, unpacked: "
+        f"{sent.get('folder')}\nThe message that carries it to Tim:\n{sent.get('message')}\n"
+        f"Answer within 2 hours with package_answer: {{\"{package_jobs.CHECK_ID}\": "
+        f"\"{package_jobs.APPROVE}\"}}, or {{\"{package_jobs.CHECK_ID}\": "
+        f"\"{package_jobs.CHANGE}\", \"{package_jobs.WHAT_IS_WRONG}\": \"<what is wrong>\"}} "
+        f"(make_package --answer {doc['id']} --reply {package_jobs.CHECK_ID}="
+        f"{package_jobs.APPROVE}, or --reply {package_jobs.CHECK_ID}={package_jobs.CHANGE} "
+        f"--reply {package_jobs.WHAT_IS_WRONG}=<what is wrong>).")
+    package_jobs.told_sender(doc["id"], told_agent)
+    log.info("packages: job %s sent to its sender to check (message %s)", doc["id"], told_agent)
+
+
+def _package_questions_to_sender(doc: dict) -> None:
+    """The questions the swarm voted it needs, sent to the agent that asked,
+    once (workflow.yaml swarm ask_sender: they go to the sender through the
+    job's ask-and-wait channel): each by its id, and how to answer within
+    2 hours, after which the run is in Error. Blocking."""
+    questions = doc["rounds"][-1]["questions"]
+    name = agent_directory.names_by_session().get(doc["session"]) or doc["session"]
+    listed = "\n".join(f"- {q['id']}: {q['question']}" for q in questions)
+    told_agent = _tell_agent(
+        doc["session"], name,
+        f"Your package request (job {doc['id']}, package {doc['package']}, {doc['run']}"
+        + (f", Work item {doc['work']}" if doc.get("work") else "") + ") needs your answers "
+        f"to go on. Its questions, each to answer by its id:\n{listed}\nAnswer them with "
+        f"package_answer (make_package --answer {doc['id']} --reply <id>=<your answer>) within "
+        f"2 hours; the run goes on with your answers, and without them it stops in Error.")
+    package_jobs.told_sender(doc["id"], told_agent)
+    log.info("packages: job %s asked its sender %d question(s) (message %s)", doc["id"],
+             len(questions), told_agent)
+
+
+def _look_after_package_jobs() -> None:
+    """Each run that cannot go on put in Error (package_jobs.overdue), and
+    each Error, each failed swarm and each package to check told once.
+    Blocking."""
+    package_jobs.overdue()
+    for doc in package_jobs.to_tell():
+        _package_job_errored(doc)
+    for doc in package_jobs.to_tell_sender():
+        kind = package_jobs.kind_of(doc["rounds"][-1])
+        if kind == package_jobs.CHECK:
+            _package_check_to_sender(doc)
+        elif kind == package_jobs.FINDINGS:
+            _package_swarm_failed(doc)
+        else:
+            _package_questions_to_sender(doc)
+
+
+async def _watch_package_jobs() -> None:
+    async def look() -> None:
+        await asyncio.to_thread(_look_after_package_jobs)
+
+    await _every(PACKAGE_JOBS_LOOK_SEC, PACKAGE_JOBS_LOOP, look)
+
+
+package_jobs_api.mount(app, package_jobs_api.Calls(
+    accept=_accept_package_request, status=_package_job_status, answer=_answer_package_job,
+    rerun=_rerun_package_job))
 
 
 # The states as the brain reads them.
@@ -10791,8 +11683,13 @@ async def tool_answer_package_decision(args: dict) -> str:
 
 
 async def tool_sign_off_package(args: dict) -> str:
-    """He is done with a package: sign it off, on his word."""
-    entry, said = await _sign_off_package(str(args.get("package") or ""), package_inbox.BY_VOICE)
+    """He is done with a package: sign it off, on his word. With questions
+    unanswered, only once he has said he is done with it anyway
+    (`confirm`): the first call says which, by id (package_inbox reads
+    their words)."""
+    entry, said, left = await _sign_off_package(str(args.get("package") or ""),
+                                                package_inbox.BY_VOICE,
+                                                args.get("confirm") is True)
     return said
 
 
@@ -10805,7 +11702,79 @@ async def tool_close_inbox_package(args: dict) -> str:
     return "Dismissed, sir; what was answered is kept in its record, and nothing went back."
 
 
+def package_run_reports_text(found: dict) -> str:
+    """Package runs' reports as the brain reads them: per package and run,
+    each step's seconds (a step over a few minutes flagged), calls, pages,
+    retries, limits and tokens, the quality report's passes, repeats, his
+    reader's questions, facts sourced and his verdict. The concerns' items
+    are the swarm's own words, walled."""
+    lines, words = [], []
+    packages = found.get("packages") or ([found] if found.get("runs") is not None else [])
+    for p in packages:
+        total = (p.get("summed") or {}).get("timing") or {}
+        lines.append(f"Package {p['package']}: {len(p.get('runs') or [])} run(s), "
+                     f"{total.get('seconds', 0)} s, {total.get('calls', 0)} calls, "
+                     f"{(total.get('tokens') or {}).get('in', 0)} tokens in, "
+                     f"{(total.get('tokens') or {}).get('out', 0)} out"
+                     + (f"; too slow: {', '.join(total['too_slow'])}"
+                        if total.get("too_slow") else ""))
+        for r in p.get("runs") or []:
+            lines.append(f"  {r['run']} (job {r['job']}, {r.get('state')}):")
+            for st in ((r.get("timing") or {}).get("steps") or []):
+                lines.append(
+                    f"    {st['step']}: {st['seconds']} s{' TOO SLOW' if st.get('too_slow') else ''}"
+                    f", {len(st.get('calls') or [])} calls, {st.get('pages_asked', 0)} pages, "
+                    f"{st.get('retries', 0)} retries, {st.get('time_limits', 0)} time limits, "
+                    f"{st.get('rate_limited', 0)} rate limited, "
+                    f"{st.get('app_server_starts', 0)} app servers, tokens "
+                    f"{st['tokens']['in']} in ({st['tokens']['cached']} cached), "
+                    f"{st['tokens']['out']} out")
+            q = r.get("quality") or {}
+            if q:
+                reader = q.get("readers_questions") or {}
+                facts = q.get("facts") or {}
+                lines.append(
+                    f"    quality: {q.get('result')}, {q.get('passes_to_done')} pass(es), "
+                    f"{q.get('repeated', 0)} items repeated, {q.get('fixed', 0)} fixed; his "
+                    f"reader's questions {reader.get('raised', 0)} raised, "
+                    f"{reader.get('answered', 0)} answered; facts {facts.get('checked', 0)} "
+                    f"sourced, {facts.get('unanswered', 0)} unanswered; sender questions "
+                    f"{(q.get('sender_questions') or {}).get('asked', 0)} asked in "
+                    f"{(q.get('sender_questions') or {}).get('groups', 0)} groups")
+                said = q.get("verdict")
+                if said:
+                    lines.append(f"    his verdict: {said.get('answer')}"
+                                 + (f", labels {', '.join(said.get('labels') or [])}"
+                                    if said.get("labels") else ""))
+                for stage in q.get("passes") or []:
+                    for item in stage.get("items") or []:
+                        words.append(f"{r['run']} {stage['stage']} {item['concern']} "
+                                     f"({item.get('then', '')}; "
+                                     f"{', '.join(item.get('labels') or [])}): {item['what']}")
+                if (said or {}).get("words"):
+                    words.append(f"{r['run']} his Reject words: {said['words']}")
+    if not lines:
+        return "No package runs to report, sir."
+    body = "\n".join(lines)
+    if words:
+        body += "\n" + _wrap_untrusted("package-run-findings", "\n".join(words))
+    return body
+
+
+async def tool_package_run_reports(args: dict) -> str:
+    """What each package run took and how well it went (run_report): for a
+    Work item every package made for it, or one package by its id."""
+    work = str(args.get("work") or "").strip()
+    package = str(args.get("package") or "").strip()
+    if not work and not package:
+        return "Name the Work item (work) or the package (package)."
+    found = await asyncio.to_thread(run_report.of_work, work) if work else \
+        await asyncio.to_thread(run_report.package, package)
+    return package_run_reports_text(found)
+
+
 TOOL_HANDLERS.update({
+    "package_run_reports": tool_package_run_reports,
     "package_inbox": tool_package_inbox,
     "open_inbox_package": tool_open_inbox_package,
     "answer_package_decision": tool_answer_package_decision,
@@ -10815,6 +11784,8 @@ TOOL_HANDLERS.update({
 ACTING_TOOLS.update({"open_inbox_package", "answer_package_decision",
                      "sign_off_package", "close_inbox_package"})
 TAINTING_TOOLS.update({
+    "package_run_reports": "the swarm's own words on what was left in a package run, and "
+                           "his Reject words",
     "package_inbox": "the titles and questions of packages agents sent",
     "open_inbox_package": "a package's own package.json, skill and questions, which an agent wrote",
 })
@@ -11340,7 +12311,7 @@ def user_prompt_of(stored_prompt: str) -> str:
 # either fails or quietly falls back — which is how an explicit "make sure
 # it's running Opus 5" still went out on sonnet. A full model id (
 # `claude-opus-4-20250514`) is passed through untouched.
-_MODEL_FAMILIES = ("opus", "sonnet", "haiku", "fable")
+_MODEL_FAMILIES = tuple(model_tiers.families("claude"))   # the tier file's Claude families
 
 # Everything JARVIS hears has been through speech recognition, and model names
 # are exactly the kind of word it mangles: the user said "Sonnet" and the
@@ -11771,6 +12742,7 @@ async def _watch_workflow_silence() -> None:
         listed = await asyncio.to_thread(work_store.listing)
         _attend_unfollowed(listed)
         _attend_stalled(listed, await asyncio.to_thread(_stalled, listed))
+        await asyncio.to_thread(_attend_unlinked, listed)
 
     await _every(WORKFLOW_SILENCE_POLL_SEC, subsystem_diagnostics.WORKFLOW_LOOP, look_for_quiet)
 
@@ -11788,9 +12760,15 @@ def _workflow_message(w, event) -> None:
     by the one writer (`_record_message`); it stays in the workflow as its
     state too. Only an agent's own key's report is one: nothing else proves
     a sender. A wait on him is on a package, whose message already says it;
-    a decision is only ever a package (`api_record_workflow_event`). Never
+    a decision is only ever a package (`api_record_workflow_event`). A
+    blocker from any other reporter (the tool token, an access key during
+    the cut-over) proves no sender, so it is the workflow's attention item
+    instead (`_attend_unproven_blocker`), resolved once it is cleared. Never
     raises."""
-    if event.kind != "blocker_raised" or not event.reporter.startswith(reporters.AGENT_PREFIX):
+    if not event.reporter.startswith(reporters.AGENT_PREFIX):
+        _attend_unproven_blocker(w, event)
+        return
+    if event.kind != "blocker_raised":
         return
     session = event.reporter[len(reporters.AGENT_PREFIX):]
     try:
@@ -11803,6 +12781,21 @@ def _workflow_message(w, event) -> None:
                         f"{w.name}: blocked: {event.summary}")
     except Exception:
         log.warning("workflow %s: its blocker was not sent as a message", w.id, exc_info=True)
+
+
+def _attend_unproven_blocker(w, event) -> None:
+    """A blocker raised by a reporter that is not an agent's key: the
+    workflow's own attention item (`workflow`, `blocker_raised`), so it
+    still reaches him; its clearing resolves it. Never raises."""
+    try:
+        if event.kind == "blocker_raised":
+            _attend("workflow", w.id, "blocker_raised", untrusted={"workflow": str(w.name or "")})
+        elif event.kind == "blocker_cleared" and attention_record is not None:
+            item = attention_record.get("workflow", str(w.id))
+            if item is not None and item.event == "blocker_raised":
+                _attention_resolved("workflow", w.id)
+    except Exception:
+        log.warning("workflow %s: its blocker was not attended", w.id, exc_info=True)
 
 
 class WorkflowEventRequest(BaseModel):
@@ -12079,7 +13072,12 @@ async def tool_set_voice_input_settings(args: dict) -> str:
 
 
 _KIND_SAID = {"package_author": "The package author", "run": "Agent runs",
-              "build": "Builds", "agent_package": "Agent packages"}
+              "build": "Builds", "agent_package": "Agent packages",
+              "editor": "A package's editor", "owners": "A package's owners",
+              "tims_reader": "A package's reader for Tim",
+              "retrieval": "Retrieval", "marking": "Marking",
+              "classification": "Classification", "extraction": "Extraction",
+              "summarization": "Summarization"}
 
 
 def _engine_settings_said(view: dict) -> str:
@@ -12097,6 +13095,9 @@ def _engine_settings_said(view: dict) -> str:
         lines.append(f"{_KIND_SAID[kind]}: {how}.")
     lines.append("Override when the chosen brain is in token stress: "
                  + ("on." if view["override_stressed"] else "off."))
+    lines.append("Owners on the other brain from the author's: "
+                 + ("on" if view["owners_other_brain"] else "off")
+                 + ("" if len(view["engines"]) > 1 else ", ignored with only one brain") + ".")
     for e in view["engines"]:
         ahead = e["ahead"]
         lines.append(f"{ENGINE_SAID[e['engine']]} this week: "
@@ -12206,6 +13207,57 @@ async def tool_start_brain(args: dict) -> str:
 TOOL_HANDLERS["start_brain"] = tool_start_brain
 ACTING_TOOLS.add("start_brain")
 TAINT_EXEMPT_TOOLS["start_brain"] = "it starts the brain and says a fixed outcome, it does not read"
+
+
+# --- Installing the talk-to-jarvis skill (Diagnostics, Setup) ----------------
+#
+# The Setup row's Install skill (`POST /api/setup/session-skill`) and the
+# brain's acting `install_session_skill` share `_install_session_skill`, the
+# same `session_skill.install` as `python -m jarvis.session_skill install`.
+
+
+def _install_session_skill() -> dict:
+    """Write the talk-to-jarvis skill into every Claude Code and Codex home,
+    then look at it again, so the Setup row moves at once. Blocking."""
+    global _preflight_checks
+    try:
+        written = session_skill.install()
+    except OSError as e:
+        log.warning("session skill: could not install (%s)", e)
+        return {"outcome": "failed", "error": str(e), "installed": 0}
+    check = preflight._check_session_skill_sync()
+    if _preflight_checks is not None:
+        _preflight_checks = [check if c.name == check.name else c for c in _preflight_checks]
+    log.info("session skill: installed in %d home(s)", len(written))
+    _hint_from_any_thread({"type": "subsystems"})
+    return {"outcome": "installed" if written else "no_home", "installed": len(written),
+            "current": check.ok}
+
+
+@app.post("/api/setup/session-skill")
+async def api_install_session_skill():
+    """Diagnostics' Setup row's Install skill."""
+    return await asyncio.to_thread(_install_session_skill)
+
+
+_SKILL_INSTALL_SAID = {
+    "installed": "Installed, sir: every Claude Code and Codex session can reach you again.",
+    "no_home": "There is no Claude Code or Codex home on this Mac to install it in, sir.",
+    "failed": "The skill could not be written, sir; Diagnostics, Setup says why.",
+}
+
+
+async def tool_install_session_skill(args: dict) -> str:
+    """Diagnostics' Install skill by voice, through the same
+    `_install_session_skill`. An ACTING tool."""
+    done = await asyncio.to_thread(_install_session_skill)
+    return _SKILL_INSTALL_SAID[done["outcome"]]
+
+
+TOOL_HANDLERS["install_session_skill"] = tool_install_session_skill
+ACTING_TOOLS.add("install_session_skill")
+TAINT_EXEMPT_TOOLS["install_session_skill"] = ("it writes the skill JARVIS renders and says a fixed "
+                                               "outcome, it does not read")
 
 
 # A cue played once on his page, as Settings' Test button plays it.
@@ -12490,9 +13542,19 @@ def _hint_knowledge() -> None:
 knowledge_routes.mount(app, knowledge_calls, on_change=_hint_knowledge)
 
 
-async def _knowledge_tool(args: dict, work, what: str, tool: str, walled: bool) -> str:
+async def _knowledge_tool(args: dict, work, what: str, tool: str, walled: bool,
+                          search: bool = False) -> str:
+    """One knowledge call, its answer worded for the brain. A search
+    (`search`: `work` takes a `knowledge_client.Cancel`) is waited for to
+    the end, cancelled only when the call itself is (its request gone,
+    `_until_caller_leaves`), never by a timer."""
     try:
-        answer = await asyncio.to_thread(work)
+        if search:
+            answer = await knowledge_api.until_unneeded(work)
+        else:
+            answer = await asyncio.to_thread(work)
+    except knowledge_client.Cancelled:
+        raise asyncio.CancelledError()
     except (knowledge_api.Unavailable, knowledge_client.EngineUnavailable) as e:
         return f"The knowledge engine cannot answer, sir: {e}. Answer from notes and memory instead."
     except knowledge_api.Refused as e:
@@ -12500,6 +13562,12 @@ async def _knowledge_tool(args: dict, work, what: str, tool: str, walled: bool) 
         # kind, a target), so it is walled like the answers.
         return ("Nothing was done, sir. The knowledge engine's refusal, which may "
                 "repeat what it was given:\n" + _wrap_untrusted(_KNOWLEDGE_WRAP_NAME, str(e)))
+    return _knowledge_said(args, answer, what, tool, walled)
+
+
+def _knowledge_said(args: dict, answer, what: str, tool: str, walled: bool) -> str:
+    """A knowledge answer as the brain reads it: JSON, paged, other people's
+    words walled."""
     text = json.dumps(answer, ensure_ascii=False)
     if not walled and len(text) <= REPLY_PAGE_CHARS:
         return text
@@ -12536,13 +13604,80 @@ async def tool_install_embedding_model(args: dict) -> str:
     return json.dumps(answer, ensure_ascii=False)
 
 
+# Voice does not block on a search (construction-drafts "Knowledge search:
+# no deadline that drops results"): a search for him not back within this
+# moment goes on, the brain says it is looking, and the answer comes to it
+# in a turn of its own when it arrives (`_look_on`).
+KNOWLEDGE_LOOKING_SEC = 2.0
+_KNOWLEDGE_SEARCH_WHAT = "What JARVIS has read that matches, as JSON"
+# The searches still running for him after the brain said it is looking.
+_lookups: set[asyncio.Task] = set()
+
+
 async def tool_knowledge_search(args: dict) -> str:
-    said = await _knowledge_tool(args, lambda: knowledge_api.search(
-        knowledge_calls, str(args.get("query") or ""), query_en=args.get("query_en"),
-        include_untrusted=args.get("include_received", True) is not False,
-        kinds=args.get("kinds"), limit=args.get("limit") or 10, phrase=args.get("phrase")),
-        "What JARVIS has read that matches, as JSON", "knowledge_search", walled=True)
-    return said
+    def work(cancel: knowledge_client.Cancel) -> dict:
+        return knowledge_api.search(
+            knowledge_calls, str(args.get("query") or ""), query_en=args.get("query_en"),
+            include_untrusted=args.get("include_received", True) is not False,
+            kinds=args.get("kinds"), limit=args.get("limit") or 10, phrase=args.get("phrase"),
+            under=args.get("under"), cancel=cancel)
+    searched = asyncio.ensure_future(_knowledge_tool(
+        args, work, _KNOWLEDGE_SEARCH_WHAT, "knowledge_search", walled=True, search=True))
+    try:
+        if _for_him() and brain_instance is not None:
+            done, _ = await asyncio.wait({searched}, timeout=KNOWLEDGE_LOOKING_SEC)
+            if not done:
+                _look_on(args, searched)
+                return ("Still looking, sir: the search is running and goes on until it answers. "
+                        "Tell him in a few words that you are looking. Its answer comes to you in "
+                        "a turn of its own as soon as it arrives; do not search again for it.")
+        return await searched
+    except asyncio.CancelledError:
+        if searched not in _lookups:
+            searched.cancel()
+        raise
+
+
+def _look_on(args: dict, searched: asyncio.Task) -> None:
+    """A search for him the brain has said it is looking for: when it
+    answers, the brain is given the answer in a turn of its own and tells
+    him. It is cancelled only when the brain it would answer no longer
+    needs it: that brain stopped, or its conversation replaced (cleared,
+    rotated, restarted; its generation moved)."""
+    brain = brain_instance
+    generation = getattr(brain, "generation", None)
+    query = str(args.get("query") or args.get("phrase") or "")
+
+    def unneeded() -> bool:
+        return (brain_instance is not brain or brain is None or getattr(brain, "_stopping", False)
+                or getattr(brain, "generation", None) != generation)
+
+    async def follow() -> None:
+        try:
+            while True:
+                done, _ = await asyncio.wait({searched}, timeout=knowledge_api.CALLER_LOOK_SEC)
+                if done:
+                    break
+                if unneeded():
+                    log.info("knowledge search for %r cancelled: the brain that asked is gone", query)
+                    searched.cancel()
+                    return
+            try:
+                said = searched.result()
+            except asyncio.CancelledError:
+                return
+            if unneeded():
+                return
+            _spawn(_handle_utterance(
+                "The knowledge search you told him you were looking for has answered. "
+                f"The search query was:\n{_wrap_untrusted('search query', query)}\n"
+                f"Tell him now what it found, in your own words:\n{said}",
+                origin="system"))
+        finally:
+            _lookups.discard(task)
+    task = _spawn(follow())
+    _lookups.add(searched)
+    _lookups.add(task)
 
 
 async def tool_knowledge_entity(args: dict) -> str:
@@ -12660,10 +13795,12 @@ def _records_scope(args: dict) -> Optional[dict]:
 
 
 async def tool_work_context(args: dict) -> str:
-    said = await _knowledge_tool(args, lambda: knowledge_api.work_context(
+    said = await _knowledge_tool(args, lambda cancel: knowledge_api.work_context(
         knowledge_calls, purpose=str(args.get("purpose") or ""), project=args.get("project"),
-        include_received=args.get("include_received") is True, scope=_records_scope(args)),
-        "What JARVIS already holds about this work, as JSON", "work_context", walled=True)
+        include_received=args.get("include_received") is True, scope=_records_scope(args),
+        cancel=cancel),
+        "What JARVIS already holds about this work, as JSON", "work_context", walled=True,
+        search=True)
     return said
 
 
@@ -12982,7 +14119,19 @@ def _subsystems() -> list:
         start={**start_settings.status(),
                "from_file": bool(settings_service.served_at_start()),
                "overridden": not settings_service.from_settings_at_start()},
-        attention_open=attention_record is not None, attention_problem=_attention_problem)
+        attention_open=attention_record is not None, attention_problem=_attention_problem,
+        preflight=_preflight_checks, messaging=_messaging_delivery())
+
+
+def _messaging_delivery() -> Optional[dict]:
+    """Messages between people's delivery loop as Diagnostics reads it
+    (messaging_client.Delivery: failed passes in a row, the last error's
+    code), or None while its loops are not running."""
+    m = messaging
+    if m is None or not m.running():
+        return None
+    d = m.delivery
+    return {"failures": d.failures, "last_error": d.last_error, "stale": d.stale}
 
 
 @app.get("/api/diagnostics/subsystems")
@@ -13056,6 +14205,9 @@ TAINTING_TOOLS["diagnostics"] = "JARVIS's diagnostics, which quote agents' names
 # The attention item for Work reports slower than
 # subsystem_diagnostics.WORK_WRITES_ALARM_SEC.
 WORK_ROUTES_KIND = "work_routes"
+# The attention item for messages between people failing to get through
+# (subsystem_diagnostics.MESSAGING_FAILURES_IN_A_ROW passes in a row).
+MESSAGING_KIND = "messaging"
 
 
 async def _watch_subsystems() -> None:
@@ -13064,10 +14216,10 @@ async def _watch_subsystems() -> None:
     are said once each, and a Work report slower than the alarm is recorded
     once, resolved once none is slow. Never raises out."""
     states: dict[str, str] = {}
-    said_down = said_slow = False
+    said_down = said_slow = said_messaging = False
 
     async def look_at_subsystems() -> None:
-        nonlocal states, said_down, said_slow
+        nonlocal states, said_down, said_slow, said_messaging
         now = {s.id: s for s in await asyncio.to_thread(_subsystems)}
         if states and {k: s.state for k, s in now.items()} != states:
             _send_to_session_clients({"type": "subsystems"})
@@ -13097,6 +14249,18 @@ async def _watch_subsystems() -> None:
                             or slowest <= subsystem_diagnostics.WORK_WRITES_SLOW_SEC):
             said_slow = False
             _attention_resolved(WORK_ROUTES_KIND, "writes")
+        # Messages between people failing to get through, pass after pass:
+        # a silent update, resolved once a pass goes through.
+        delivery = _messaging_delivery()
+        failures = (delivery or {}).get("failures") or 0
+        if failures >= subsystem_diagnostics.MESSAGING_FAILURES_IN_A_ROW and not said_messaging:
+            said_messaging = True
+            _attend(MESSAGING_KIND, "delivery", "failing",
+                    facts={"failures": failures, "error": str(delivery.get("last_error") or "")},
+                    audible=False)
+        elif said_messaging and failures == 0:
+            said_messaging = False
+            _attention_resolved(MESSAGING_KIND, "delivery")
 
     await _every(SUBSYSTEMS_POLL_SEC, "subsystems", look_at_subsystems)
 
@@ -13414,15 +14578,61 @@ def _stalled(items) -> set:
     return {i.id for i in items if work_api.is_stalled(i, work_api.needs_of(i, waiting))}
 
 
+def _work_holder(item, piece=None) -> str:
+    """Who holds an item (or one of its pieces) up, by its one name: the
+    agent on the piece, else whoever last reported it; "" when JARVIS
+    cannot name one. Reads the agent directory: off the loop."""
+    names = work_api.WhoNames()
+    pieces = [piece] if piece is not None else [
+        p for p in item.pieces if p.state != work_store.DONE] or list(item.pieces)
+    for p in pieces:
+        if p.who.kind != work_store.TIM:
+            name = names(p.who)
+            if name:
+                return name
+        shown = reporters.shown(p.reporter)
+        if shown:
+            return shown
+    return ""
+
+
+# A hold with no link to an answer, open over a day: a silent attention item
+# naming who holds it, resolved once it is released or linked.
+_UNLINKED_KIND = "work_unlinked"
+_work_said_unlinked: set[str] = set()
+
+
+def _attend_unlinked(items) -> None:
+    """An item with a hold that names nothing, open over a day
+    (work_store's `unlinked` blockers): a silent attention item naming the
+    piece and who holds it, once; resolved once none is left."""
+    for item in items:
+        held = [b for b in item.blockers if b.unlinked]
+        if held and item.id not in _work_said_unlinked:
+            _work_said_unlinked.add(item.id)
+            piece = next((p for p in item.pieces if p.key == held[0].key), None)
+            _attend(_UNLINKED_KIND, item.id, "unlinked", facts={"piece": held[0].key},
+                    untrusted={"agent": _work_holder(item, piece) or "its agent",
+                               "work": item.title}, audible=False)
+        elif not held and item.id in _work_said_unlinked:
+            _work_said_unlinked.discard(item.id)
+            _attention_resolved(_UNLINKED_KIND, item.id)
+
+
 def _attend_stalled(items, stalled_ids: set) -> None:
     """An item that needs nothing of him and that nobody is moving: a
-    silent attention item, once; resolved once it moves again."""
+    silent attention item naming who is on it, once; resolved once it
+    moves again."""
     for item in items:
         stalled = item.id in stalled_ids
         if stalled and item.id not in _work_said_stalled:
             _work_said_stalled.add(item.id)
-            _attend(_STALLED_KIND, item.id, "stalled", untrusted={"work": item.title},
-                    audible=False)
+            holder = _work_holder(item)
+            # Named when JARVIS can name who was on it: "stalled_on", with
+            # the agent as other people's words; else "stalled", the item.
+            _attend(_STALLED_KIND, item.id, "stalled_on" if holder else "stalled",
+                    untrusted={"agent": holder, "work": item.title} if holder
+                    else {"work": item.title}, audible=False)
         elif not stalled and item.id in _work_said_stalled:
             _work_said_stalled.discard(item.id)
             _attention_resolved(_STALLED_KIND, item.id)
@@ -13448,7 +14658,13 @@ def _work_recorded(item, kind: str, detail: Optional[dict] = None) -> None:
     says is no longer so (the decision answered with none left open, the
     item no longer blocked or done)."""
     said_state = (detail or {}).get("state") if kind == work_store.UPDATE else None
-    if kind == work_store.CLOSED:
+    if kind in (work_store.HOLD_RELEASED, work_store.REASSIGNED):
+        _attend_unlinked([item])
+    if kind in (work_store.CLOSED, work_store.CLOSED_BY_HIM):
+        _attention_resolved(_UNLINKED_KIND, item.id)
+        _attention_resolved(_STALLED_KIND, item.id)
+        _work_said_stalled.discard(item.id)
+        _work_said_unlinked.discard(item.id)
         # Closed for good: nothing it said is news any longer, and its
         # work-item keys end with it.
         _attention_resolved("work", item.id)
@@ -13507,6 +14723,20 @@ def _publish_work_frame(frame: dict) -> None:
 # again only when it changes, and sent as one frame; /api/work returns it.
 work_held = work_view.WorkView(_publish_work_frame)
 work_store.on_changed(work_held.refresh)
+# Each Work item's own research, made again on every change of it
+# (work_research.py), once the session watcher starts it.
+work_store.on_changed(work_research.REFRESHER.changed)
+
+
+def _research_search(text: str, under: Optional[str], kinds: Optional[list]) -> dict:
+    """A Work item's research query: the brain's own knowledge_search."""
+    return knowledge_api.search(knowledge_calls, text, under=under, kinds=kinds,
+                                limit=work_research.HITS)
+
+
+def _research_folder_for(path: str) -> Optional[str]:
+    found = folder_catalog.folder_for_cwd(path) if folder_catalog is not None else None
+    return found.id if found is not None else None
 WORK_TICK_SEC = 1.0
 
 
@@ -13515,13 +14745,16 @@ async def _watch_work() -> None:
     owners, clocks and sources up to date (work_view.WorkView.tick), off the
     loop; the items writes hand it are worked out on its own thread
     (work_view.WorkView.start), so no write waits on it. Never raises out
-    but for cancellation."""
-    await asyncio.to_thread(work_held.load)
-    work_held.start()
-
+    but for cancellation. Building it is part of the look, so a load that
+    fails is logged, shown on the Work tracker's Diagnostics row (its
+    heartbeat) and tried again on the next look, never a task that died
+    quietly with the Work tab empty."""
     async def look() -> None:
+        if not work_held.built:
+            await asyncio.to_thread(work_held.load)
+            work_held.start()
         await asyncio.to_thread(work_held.tick)
-    await _every(WORK_TICK_SEC, "work view", look)
+    await _every(WORK_TICK_SEC, subsystem_diagnostics.WORK_LOOP, look)
 
 
 work_api.mount(app, _work_recorded, work_held)
@@ -13783,12 +15016,51 @@ def _review_said(action: str) -> str:
     return "Added as a new piece, sir; its agents are told."
 
 
+def _act_said(action: str) -> str:
+    """What JARVIS says once his act on an item is recorded: fixed words for
+    each act (work_api has already refused any other)."""
+    if action == work_api.RELEASE_HOLD:
+        return "Released, sir: nothing holds it now and its agent is told."
+    if action == work_api.CLOSE:
+        return "Closed, sir: it is in History now."
+    return "Reassigned, sir; both agents can see it on the item."
+
+
+def _agent_or_explain(reference: str) -> tuple[Optional[str], Optional[str]]:
+    """(`agent:<session id>` of the one listed agent he named, None) or
+    (None, what to say): the agent directory's own lookup."""
+    if not reference:
+        return None, "Which agent should it go to, sir?"
+    found = agent_directory.find(reference, last_mentioned_session)
+    if not found:
+        return None, "No agent on the list goes by that name, sir; list_agents names them."
+    if len(found) > 1:
+        return None, (f"That could be any of {_say_number(len(found))} agents, sir; "
+                      "list_agents names them.")
+    return f"agent:{found[0].session_id}", None
+
+
 async def tool_review_work(args: dict) -> str:
-    """His review of a work item: approve, not done yet, or add work."""
+    """His review of a work item (approve, not done yet, add work), or his
+    act on it (release a piece's hold, close it, reassign a piece): the
+    item header's buttons, through the same work_api calls."""
     item, problem = _work_or_explain(str(args.get("item") or "").strip())
     if problem:
         return problem
     action = str(args.get("action") or "")
+    if action in work_api.HIS_ACTIONS:
+        to = ""
+        if action == work_api.REASSIGN:
+            to, problem = _agent_or_explain(str(args.get("to") or "").strip())
+            if problem:
+                return problem
+        try:
+            item = await asyncio.to_thread(work_api.act, item.id, action, "voice",
+                                           str(args.get("piece") or ""), to)
+        except work_store.WorkRefused as e:
+            return f"Nothing was recorded, sir: {e}"
+        _work_recorded(item, work_api.HIS_ACTIONS[action])
+        return _act_said(action)
     try:
         item = await asyncio.to_thread(work_api.review, item.id, action,
                                        str(args.get("words") or ""), "voice")
@@ -13911,7 +15183,7 @@ def _key_line(key, names: dict) -> str:
     when = (f", since {time.strftime('%d %B %H:%M', time.localtime(key.onboarded_at))} "
             f"({key.onboarded_by})" if key.onboarded_at and key.state == "onboarded" else "")
     rights = ", ".join(g.right + ("" if g.scope == "*" else f" ({g.scope})")
-                       for g in agent_key_store.grants(key.principal))
+                       for g in agent_rights.granted(key.principal))
     return (f"- {who}: key {key.fingerprint} {state}{when}"
             + (f"; rights: {rights}" if rights and key.state == "onboarded" else ""))
 
@@ -13969,6 +15241,27 @@ def tool_revoke_agent_key(args: dict) -> str:
             else "That key was already revoked, sir.")
 
 
+def tool_renew_work_key(args: dict) -> str:
+    """Another 30 days for a work-item key, as his Renew on the item's
+    Overview: by its fingerprint, or the one live key of a Work item."""
+    wanted = str(args.get("fingerprint") or "").strip()
+    if not wanted:
+        item = str(args.get("item") or "").strip()
+        keys = [k for k in agent_key_store.work_keys()
+                if item and (k.work_id == item
+                             or getattr(work_store.get(k.work_id), "title", None) == item)]
+        if len(keys) != 1:
+            return ("That item has no live work-item key, sir." if not keys else
+                    "That item has several keys, sir; which fingerprint? "
+                    + ", ".join(k.fingerprint for k in keys))
+        wanted = keys[0].fingerprint
+    key = _renew_work_key(wanted, agent_key_store.BY_VOICE)
+    if key is None:
+        return "That is not a live work-item key, sir."
+    return ("Renewed, sir: it now runs to "
+            + time.strftime("%Y-%m-%d", time.localtime(key.expires_at)) + ".")
+
+
 def tool_rename_agent(args: dict) -> str:
     """Give an agent its official name, the one messages are addressed by."""
     agent, problem = _find_agent(args)
@@ -13992,9 +15285,10 @@ TOOL_HANDLERS.update({
     "rename_agent": tool_rename_agent,
     "agent_keys": tool_agent_keys,
     "revoke_agent_key": tool_revoke_agent_key,
+    "renew_work_key": tool_renew_work_key,
 })
 # They change the user's own list; only he may ask for that.
-ACTING_TOOLS.update({"set_agent_active", "rename_agent", "revoke_agent_key"})
+ACTING_TOOLS.update({"set_agent_active", "rename_agent", "revoke_agent_key", "renew_work_key"})
 
 
 # ---------------------------------------------------------------------------
@@ -17046,7 +18340,7 @@ def _note_replayed(utt) -> None:
 def _opening_frames() -> list[dict]:
     """What a page is told as its voice socket opens: the settings it
     needs, that JARVIS is idle, the page package shown (so a reload keeps
-    it) and the story being told, if any."""
+    it), the story being told, if any, and the places he can go back to."""
     frames = [_config_frame(), {"type": "status", "state": "idle"}]
     if _package_shown is not None:
         # Described again: what it asks may have moved since it was shown
@@ -17059,6 +18353,8 @@ def _opening_frames() -> list[dict]:
         frames.append({"type": "package_page", "package": shown})
     if story_teller.status() is not None:
         frames.append(story_teller.status())
+    if story_teller.asks:
+        frames.append({"type": "package_asks", "asks": [p.frame() for p in story_teller.asks]})
     return frames
 
 
@@ -17573,9 +18869,25 @@ async def tool_jarvis_settings(args: dict) -> str:
     """Settings: every setting, or one section's, as the page shows them."""
     area = _plain_name(str(args.get("area") or "").strip(), "") or None
     try:
-        return _settings_said(await asyncio.to_thread(settings_service.view, area))
+        said = _settings_said(await asyncio.to_thread(settings_service.view, area))
     except settings_service.Refused as e:
         return f"Nothing to read, sir: {e}."
+    if area in (None, "server"):
+        said += "\n" + _running_said(await asyncio.to_thread(self_update.running_json))
+    return said
+
+
+def _running_said(ran: dict) -> str:
+    """The commit this process runs, as Settings, Updates and /api/health
+    show it: by its name and sha only (fixed words and hex), never its
+    title, which is a teammate's words."""
+    if not ran.get("commit"):
+        return "Which commit this JARVIS runs is not known: it is not a git checkout."
+    said = f"This JARVIS runs commit {ran['commit'][:12]} ({ran['name']})."
+    if ran.get("restart_needed"):
+        said += (f" The checkout has moved to {ran['checkout'][:12]} since it started: a "
+                 f"restart runs that.")
+    return said
 
 
 async def tool_set_jarvis_setting(args: dict) -> str:
@@ -17976,17 +19288,10 @@ def _stacks_on_signal() -> None:
     """`kill -USR1 <pid>` writes every thread's Python stack to
     `server-stacks.log` in the data folder, so a server that stops answering
     can be diagnosed without root (py-spy needs it on macOS)."""
-    import faulthandler
-    import signal
-    if not hasattr(signal, "SIGUSR1"):      # Windows has no SIGUSR1
-        return
+    from jarvis.knowledge import oscompat
     path = data_paths.data_dir() / "server-stacks.log"
-    try:
-        stream = open(path, "a", buffering=1)
-    except OSError:
+    if not oscompat.stacks_on_signal(path) and not oscompat.WINDOWS:
         log.warning("server stacks: %s cannot be opened", path)
-        return
-    faulthandler.register(signal.SIGUSR1, file=stream, all_threads=True)
 
 
 def _apply_start_settings(args) -> bool:
@@ -18007,6 +19312,17 @@ def _apply_start_settings(args) -> bool:
     return from_settings
 
 
+def _refuse_second_start() -> None:
+    """Stop this start, before anything starts, while another JARVIS runs
+    on the same data folder (server_address.refusal): a second start would
+    end the first one's knowledge engine. Both launch paths ask, `main()`
+    and `lifespan` (`uvicorn jarvis.server:app`)."""
+    why = server_address.refusal()
+    if why is not None:
+        log.error(why)
+        raise SystemExit(why)
+
+
 def main() -> None:
     """`python -m jarvis` and the `jarvis` command."""
     import argparse
@@ -18022,6 +19338,7 @@ def main() -> None:
     parser.add_argument("--reload", action="store_true", help="Auto-reload on changes")
     parser.add_argument("--ssl", action="store_true", help="HTTPS for this run (needs key.pem/cert.pem)")
     args = parser.parse_args()
+    _refuse_second_start()
     _stacks_on_signal()
     from_settings = _apply_start_settings(args)
 

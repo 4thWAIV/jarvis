@@ -293,12 +293,51 @@ def test_two_failed_pings_restart_a_hung_engine_at_once(no_previous):
     alive = {"ok": True}
     sup, spawned = _supervisor(clock, healthy=lambda: alive["ok"])
     sup.start()
+    assert sup.tick() == "running"                        # it answered once: it is open
     alive["ok"] = False
     assert sup.tick() == "running"
     sup.tick()
     assert spawned[0].returncode is not None
     assert "health" in sup.last_reason
     assert len(spawned) == 2 and sup.state == "running"   # the first restart is at once
+
+
+def test_an_engine_still_opening_is_never_pinged_to_death(no_previous):
+    """A restarted engine takes about 40 s to open a full data folder; the
+    server's loop pings it every PING_EVERY_SEC meanwhile. Until it has
+    answered once, a missed ping is it opening, not a hang: it is waited for
+    up to OPEN_BOUND_SEC, and only then restarted."""
+    clock = Clock()
+    alive = {"ok": True}
+    sup, spawned = _supervisor(clock, healthy=lambda: alive["ok"])
+    sup.start()
+    assert sup.tick() == "running"
+    spawned[0].returncode = -6                            # killed: the restart opens again
+    sup.tick()
+    assert len(spawned) == 2
+    alive["ok"] = False
+    for _ in range(int(60 / kc.PING_EVERY_SEC)):
+        clock.t += kc.PING_EVERY_SEC
+        assert sup.tick() == "running"
+    assert spawned[1].returncode is None and len(spawned) == 2
+    alive["ok"] = True
+    assert sup.tick() == "running" and sup.ready()
+    alive["ok"] = False                                   # open now: a hang is a hang
+    sup.tick()
+    sup.tick()
+    assert spawned[1].returncode is not None and len(spawned) == 3
+
+
+def test_an_engine_that_never_answers_is_restarted_at_the_open_bound(no_previous):
+    clock = Clock()
+    sup, spawned = _supervisor(clock, healthy=lambda: False)
+    sup.start()
+    clock.t += kc.OPEN_BOUND_SEC - 1
+    assert sup.tick() == "running" and len(spawned) == 1
+    clock.t += 1
+    sup.tick()
+    assert spawned[0].returncode is not None
+    assert "had not answered" in sup.last_reason and len(spawned) == 2
 
 
 def test_the_footprint_is_reported_never_acted_on(no_previous):
@@ -440,3 +479,44 @@ def test_an_engine_started_through_a_launcher_is_the_one_started():
     found = engine_address.EngineAddress("http", "127.0.0.1", 1, 200, "b", parent=100)
     assert found.started_by == {100, 200}
     assert engine_address.EngineAddress("http", "127.0.0.1", 1, 200, "b").started_by == {200}
+
+
+# --- seeing a busy engine live ------------------------------------------------
+
+def test_each_routes_time_is_kept_for_the_window_in_the_health(engine):
+    from jarvis.knowledge.engine import RouteTimes
+    now = [1000.0]
+    times = RouteTimes(window=300, bucket=60, clock=lambda: now[0])
+    times.record("POST /v1/items/list", 0.5)
+    times.record("POST /v1/items/list", 1.5)
+    times.record("POST /v1/items/get", 0.1)
+    assert times.snapshot() == {"window_s": 300, "routes": {
+        "POST /v1/items/list": {"count": 2, "seconds": 2.0, "max_s": 1.5},
+        "POST /v1/items/get": {"count": 1, "seconds": 0.1, "max_s": 0.1}}}
+    now[0] += 200
+    times.record("POST /v1/items/get", 0.3)
+    assert times.snapshot()["routes"]["POST /v1/items/get"] == {"count": 2, "seconds": 0.4, "max_s": 0.3}
+    now[0] += 400                                   # the first minutes have left the window
+    times.record("POST /v1/items/count", 0.2)
+    assert times.snapshot()["routes"] == {"POST /v1/items/count": {"count": 1, "seconds": 0.2, "max_s": 0.2}}
+    dispatch(engine, "POST", "/v1/items/list", {"caller": {"person": "tim"}, "under": "/"})
+    dispatch(engine, "POST", "/v1/items/list", {"caller": {"person": "tim"}, "under": "not a path"})
+    routes = dispatch(engine, "GET", "/v1/health").payload["routes"]["routes"]
+    assert routes["POST /v1/items/list"]["count"] == 2     # a refused request is timed too
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGUSR1")
+def test_usr1_writes_every_threads_stack_beside_the_engine_log(tmp_path):
+    import faulthandler
+    import signal
+    from jarvis.knowledge import oscompat
+    path = tmp_path / "knowledge-engine-stacks.log"
+    assert oscompat.stacks_on_signal(path)
+    try:
+        os.kill(os.getpid(), signal.SIGUSR1)
+        time.sleep(0.1)
+        text = path.read_text()
+    finally:
+        faulthandler.unregister(signal.SIGUSR1)
+    assert "most recent call first" in text and "test_usr1_writes_every_threads_stack" in text
+    assert data_paths.knowledge_stacks_path().parent == data_paths.knowledge_engine_log_path().parent

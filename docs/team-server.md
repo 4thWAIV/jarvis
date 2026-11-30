@@ -17,6 +17,10 @@ Set in the hosting environment (Railway variables). Never put values in files or
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | yes | The GitHub OAuth App (identity only; no scopes are requested). |
 | `TEAM_NAME` | for bootstrap | The team's name, used once, when the team is created. |
 | `INITIAL_ADMIN_GITHUB_ID` | for bootstrap | Numeric GitHub user ID of the first administrator. Remove it after the team exists. |
+| `GITHUB_APP_STORE_KEY` | to create the GitHub App | 32 random bytes, base64url. Seals the App's private key and webhook secret in the database (see "The GitHub App"). Never stored in the database. |
+| `GITHUB_APP_STORE_KEY_PREVIOUS` | during a rotation | The key that sealed the App before; removed once rotation is done. |
+| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_WEBHOOK_SECRET` | no | An operator's override of the stored App: all three or none. Used instead of the stored App. |
+| `GITHUB_APP_WEBHOOK_SECRET_PREVIOUS` | no | The webhook secret before a rotation of the override; accepted alongside the current one. |
 | `TEAM_SERVER_DEV_INSECURE` | never in hosting | `1` allows a plain-http loopback `PUBLIC_BASE_URL` for local development. |
 | `TEST_SESSION_KEY_SHA256` | staging only | SHA-256 hex digest of the staging test key; turns on the test sign-in (below). Set anywhere but staging, the server refuses to start with `config_invalid`. |
 | `RAILWAY_ENVIRONMENT_NAME` | set by Railway | The Railway environment's name. The test sign-in exists only when it is `staging`. |
@@ -31,6 +35,47 @@ Missing or malformed values are reported by name in the log and `/health/ready` 
 - `GET /version` — service version, the Git commit the image was built from, API major version, the stable server ID and capabilities.
 
 Railway's health check only gates a rollout; it does not watch the service afterwards. The `team-server-health` workflow (`.github/workflows/team-server-health.yml`) asks staging and production `/health/ready` every 15 minutes, three tries each; a failed run is the alert, which GitHub emails to whoever last changed that schedule. Scheduled runs happen only once the workflow is on the default branch; run it by hand from the Actions tab to check it.
+
+## The GitHub App
+
+The team server reads CI and pull request state through one GitHub App, owned by the 4thWAIV organization and installed on each organization whose repositories are watched. It is read-only: Metadata, Actions, Checks, Commit statuses, Pull requests and Contents, with no write and no Administration permission. This section covers its credentials and rate limits; the design is `docs/planning/github-intake/design.md`.
+
+### Creating it
+
+An administrator creates the App once per environment, through GitHub's app manifest flow, so nobody copies a key or secret.
+
+1. The operator sets `GITHUB_APP_STORE_KEY` in the environment's variables. Make it with `python3 -c 'import os,base64; print(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode())'` and enter it in Railway without printing it elsewhere.
+2. An administrator calls `POST /api/v1/github/app/manifest` with `{"owner": "4thWAIV"}` (Settings, Team does this once it has the control) and opens the `create_url` it returns in a browser. The page is valid for ten minutes and needs no sign-in; its address is its credential.
+3. The page has one button, which posts the manifest to GitHub for the owning organization. GitHub shows its own filled-in page. The administrator, who must own that organization, presses Create.
+4. GitHub redirects to `/github-app/created`; the team server exchanges the code for the App's ID, private key and webhook secret and stores them sealed. The page then links to GitHub's install page.
+5. An owner of each of Nuevco, 4thWAIV and denice-aios opens `https://github.com/apps/<slug>/installations/new` and installs the App on it. The App is created installable on any account (`public: true`) and is listed nowhere; only its link installs it.
+
+`GET /api/v1/github/status` (any signed-in member) says whether the App is `ready`, `not_configured`, `store_key_missing` or `credentials_unreadable`, lists the installations it has seen by organization, and gives each installation's rate limit and the App's own, with the requests made in the last hour by purpose. `GET /api/v1/github/app/installations` (administrator) reads the installations from GitHub now. `DELETE /api/v1/github/app` (administrator) forgets the stored App on the team server only; it does not delete the App on GitHub.
+
+Until the webhook route ships (a later piece), deliveries to `/api/v1/github/webhook` are answered 404 and GitHub records them as failed; redelivery recovers them.
+
+### Where the credentials are
+
+In the database, in the one document `github_app`, each of the private key and webhook secret sealed with AES-256-GCM under `GITHUB_APP_STORE_KEY` (a random nonce each, the field and App ID as associated data). A database backup alone cannot open them. The client ID and client secret GitHub returns are not stored. Neither the key, the secret nor a token is logged or returned by any route.
+
+If `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (the PEM; `\n` is accepted for newlines) and `GITHUB_APP_WEBHOOK_SECRET` are all set they are used instead of a stored App, and the manifest flow and `DELETE` are refused (`app_from_environment`). Setting some but not all, a key that is not a readable RSA private key, a secret under 32 characters or a store key that is not 32 bytes of base64url is `config_invalid`, naming the variable and never its value.
+
+### Rotating the store key
+
+1. Make a new key (command above).
+2. Set `GITHUB_APP_STORE_KEY` to the new key and `GITHUB_APP_STORE_KEY_PREVIOUS` to the old one. Redeploy. At start the server opens the App under the previous key and seals it again under the new one.
+3. Check `GET /api/v1/github/status` reads `ready` and `sealed_under: current`.
+4. Remove `GITHUB_APP_STORE_KEY_PREVIOUS`.
+
+If the key is lost the status reads `credentials_unreadable` (or `store_key_missing` with no key set). Set a key, call `DELETE /api/v1/github/app`, and create the App again; installations must be redone, because a new App has a new ID.
+
+### Rotating the App's own private key or webhook secret
+
+On GitHub, in the App's settings, generate a new private key and delete the old one afterwards, or change the webhook secret. For a stored App, `DELETE /api/v1/github/app` and create it again is the supported way; with the override, change the variables (`GITHUB_APP_WEBHOOK_SECRET_PREVIOUS` keeps the old secret accepted until the redeploy is done).
+
+### Rate limits
+
+Each installation has its own limit (at least 5,000 requests an hour); the App's own JWT calls have another. The status shows each, with the organization's name. Below 20 percent remaining an installation reads `low`; below 5 percent it reads `paused`, and background work for it is refused until its reset time, while an administrator's or on-demand request goes on. A limit GitHub reports (`Retry-After`, or an exhausted budget) is waited out before any further request, and a route that hit it answers 503 `github_rate_limited` with `Retry-After`. Conditional requests answered 304 cost no primary budget; the ETags are kept in memory.
 
 ## The network
 

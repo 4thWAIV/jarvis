@@ -100,3 +100,53 @@ def under_prefix(under: str) -> str:
 
 def is_under(path: str, under: str) -> bool:
     return path.startswith(under_prefix(under))
+
+
+# A package's evidence (workflow.yaml gather layout evidence_path): gathered
+# once at the package level, `/work/<id>/packages/<package id>/evidence/`,
+# or `/packages/<package id>/evidence/` for a package with no Work item. Its
+# items are indexed urgently, ahead of the background build
+# (vectors.build_rank), since a package's swarm waits on them.
+EVIDENCE = "evidence"
+
+
+def package_evidence_folder(work: Optional[str], package: str) -> str:
+    """The evidence folder of one package, from its Work item's and its own
+    path segments (records.segment, already made)."""
+    return (f"/work/{work}/packages/{package}/{EVIDENCE}" if work
+            else f"/packages/{package}/{EVIDENCE}")
+
+
+# The mark step's output (`mark/<stored file>.json`) is under the evidence
+# folder but is words only for the run, read back by program: its vectors
+# are background work (`is_urgent_evidence`).
+MARK_OUTPUT = "mark"
+
+
+def _evidence_parts(path: str) -> Optional[tuple[str, list[str]]]:
+    """The package's evidence folder an item is in, and the path segments
+    below it; None for any other item."""
+    s = path[1:].split("/")
+    if len(s) >= 6 and s[0] == "work" and s[2] == "packages" and s[4] == EVIDENCE:
+        return "/" + "/".join(s[:5]), s[5:]
+    if len(s) >= 4 and s[0] == "packages" and s[2] == EVIDENCE:
+        return "/" + "/".join(s[:3]), s[3:]
+    return None
+
+
+def is_package_evidence(path: str) -> bool:
+    """Whether the item is in a package's evidence folder."""
+    return _evidence_parts(path) is not None
+
+
+def is_urgent_evidence(path: str) -> bool:
+    """Whether a package's run waits for the item's vectors: in its
+    evidence folder, but not the mark step's output."""
+    found = _evidence_parts(path)
+    return found is not None and not (len(found[1]) > 1 and found[1][0] == MARK_OUTPUT)
+
+
+def evidence_folder_of(path: str) -> Optional[str]:
+    """The evidence folder (one package's) an item is in, else None."""
+    found = _evidence_parts(path)
+    return found[0] if found else None

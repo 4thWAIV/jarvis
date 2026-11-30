@@ -1,7 +1,7 @@
 """The whole agent path, in a JARVIS of its own: an agent writes a small
 architecture YAML, validates it with its signed command, sends it with
-make_package --document, and the isolated JARVIS (decision_check.Isolated,
-admitting exactly as the live one does: signature and author proof) takes
+make_package --document, and the isolated JARVIS (isolated_jarvis.Isolated,
+admitting exactly as the live one does: by its signature) takes
 it into the inbox as a message on its Work item; it opens from that message
 on a connected page, and ground by package id gives back the exact revision.
 
@@ -19,15 +19,14 @@ import threading
 import time
 import shutil
 import uuid
-import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from jarvis import (agent_keys, data_paths, decision_check, language_kit as lk, package_inbox,
-                    package_signature, records, settings_service, work_store)
-from jarvis import decision_package as dp
+from jarvis import (agent_keys, data_paths, language_kit as lk, package_inbox,
+                    records, settings_service, work_store)
+from tests import isolated_jarvis
 from tests import architecture_author
 
 pytestmark = pytest.mark.ssh_keygen
@@ -79,7 +78,7 @@ def world(tmp_path):
         pytest.skip("Supply the pinned external release asset for upstream integration tests")
     folder = tmp_path / "jarvis"
     data = folder / "data"
-    with decision_check._data_dir(data):
+    with isolated_jarvis._data_dir(data):
         lk.activate(lk.stage(Path(asset), lk.Release(lk.PINNED_VERSION, lk.PINNED_COMMIT,
                                                      lk.PINNED_DIGEST, ("gate", "release"))))
     page = tmp_path / "page"
@@ -104,16 +103,14 @@ def world(tmp_path):
             saved["codex_sessions_home"] = codex_home
     else:
         session, home = SESSION, tmp_path / "agent-home"
-        # Saved in the isolated JARVIS's Settings before it starts: its server
-        # reads the author's transcripts there, and make_package's author runs
-        # the stand-in Claude saved there.
+        # Saved in the isolated JARVIS's Settings before it starts:
+        # make_package's author runs the stand-in Claude saved there.
         saved = {"claude_config_dirs": [str(transcripts)],
                  "claude_path": str(architecture_author.install(
                      tmp_path / "bin", f"author-{uuid.uuid4().hex[:12]}"))}
         story = tmp_path / "authored-story.json"
         story.write_text(json.dumps(STORY))
-        env.update({"CLAUDE_CONFIG_DIR": str(home), "AUTHOR_TEST_CLAUDE_ROOT": str(transcripts),
-                    "AUTHOR_TEST_STORY": str(story)})
+        env.update({"CLAUDE_CONFIG_DIR": str(home), "AUTHOR_TEST_STORY": str(story)})
     keys = agent_keys.key_folder(session, home)
     private, public = agent_keys.make_pair(keys, f"jarvis-agent {session}")
     made = {}
@@ -121,13 +118,13 @@ def world(tmp_path):
     def before(data: Path) -> None:
         # Its records (the Work item, the agent's key) are written into its
         # engine's folder before its server and engine start there.
-        with decision_check._data_dir(data), records.opened_at(data_paths.knowledge_dir()):
+        with isolated_jarvis._data_dir(data), records.opened_at(data_paths.knowledge_dir()):
             made["work"] = work_store.create("Architecture inbox", "folder", str(tmp_path))
             for key, value in saved.items():
                 settings_service.change(key, value)
-        decision_check.seed(data, public, session)
+        isolated_jarvis.seed(data, public, session)
 
-    jarvis = decision_check.Isolated(folder, "en", page, before, is_the_check=False, settings={
+    jarvis = isolated_jarvis.Isolated(folder, "en", page, before, is_the_check=False, settings={
         "codex_sessions_home": codex_home})
     work = made["work"]
     try:
@@ -188,15 +185,9 @@ def test_an_agent_s_architecture_document_reaches_tim_and_grounds(world, tmp_pat
     checked = json.loads(validated.stdout)["result"]
     assert checked["check"]["ok"] and checked["metadata"]["reported_by"] == f"agent:{session}"
 
-    handoff = tmp_path / "handoff.json"
-    handoff.write_text(json.dumps({
-        "purpose": "Explain the proposed architecture inbox", "audience": "Tim",
-        "questions": ["What holds an architecture package?",
-                      "Walk Tim through the page in a story, and ask him in it, as a declared "
-                      "question, whether the inbox should keep a package after sign-off.",
-                      "Tim is asked to approve this design: say what he would be approving."],
-        "approval": True,
-        "evidence": [str(source)]}))
+    from tests.test_package_jobs import handoff_file
+    handoff = handoff_file(tmp_path / "handoff.json", "Explain the proposed architecture inbox",
+                           approval=True, evidence=[{"type": "file", "path": str(source)}])
     out = tmp_path / "out"
     made = agent(env, "jarvis.make_package", "--document", checked["document_id"],
                  "--revision", checked["revision"], "--handoff", str(handoff),
@@ -205,15 +196,15 @@ def test_an_agent_s_architecture_document_reaches_tim_and_grounds(world, tmp_pat
     assert made.returncode == 0, made.stdout + made.stderr
     record = json.loads((out / "delivery.json").read_text())
 
-    # Admitted: in his inbox, its sender proven, its author proven (held
-    # otherwise), as a message on the document's Work item.
-    with decision_check._data_dir(data):
+    # Admitted: in his inbox, its sender proven by its signature, as a
+    # message on the document's Work item.
+    with isolated_jarvis._data_dir(data):
         entry = package_inbox.get(record["inbox"])
     assert entry is not None and entry.from_session == session
     assert not entry.unproven_claim
-    with decision_check._data_dir(data):
+    with isolated_jarvis._data_dir(data):
         from jarvis import agent_key_store
-        assert not agent_key_store.held(), "nothing was held for its key or its author"
+        assert not agent_key_store.held(), "nothing was held for its key"
 
     # Opened from the message carrying it, on a connected page.
     page = Page(jarvis.base)
@@ -242,7 +233,7 @@ def test_an_agent_s_architecture_document_reaches_tim_and_grounds(world, tmp_pat
     assert result["understanding"]["origin"] == "fresh-author"
     assert "ArchitectureInbox" in result["understanding"]["text"]
     assert frame["package"]["purpose"] == "Explain the proposed architecture inbox", \
-        "the package states the handoff's purpose"
+        "the package states the handoff's question"
 
     # The author's story, composed once with the vote, asks its questions in
     # the head; answers chosen here (this JARVIS only, never Tim's) return by
@@ -255,16 +246,16 @@ def test_an_agent_s_architecture_document_reaches_tim_and_grounds(world, tmp_pat
         canonical = json.loads((folder / "canonical.json").read_text())
         assert canonical["understanding"]["story_sha256"] == hashlib.sha256(
             author_story.read_bytes()).hexdigest()
-        with decision_check._data_dir(data):
+        with isolated_jarvis._data_dir(data):
             from jarvis import work_packages
             package = work_packages.find(record["package"])
             told = package.story()
             vote = package_inbox.page_vote(package)
-        assert [s.waits for s in told.slides].count("understood") == 1
-        assert told.slides[-1].waits == "understood", "the standard vote, once, last"
-        assert vote["question"] == "understood"
-        assert [s.waits for s in told.slides][-2:] == ["approve-architecture", "understood"], \
-            "the factory asks his approval, once, just before the vote"
+        waits = [s.waits for s in told.slides]
+        assert waits.count("approve-architecture") == 1 and waits[-1] == "approve-architecture", \
+            "the factory asks his approval, once, last: it is his vote"
+        assert not set(waits) & {"understood", "approve-package"}, "no second vote, no Got it"
+        assert vote["question"] is None
         for asked in [q for q in vote["asks"] if q["applies"] and q.get("kind") != "approval"][:1]:
             ok, said = jarvis.tool("answer_package_decision", package=record["inbox"],
                                    decision=asked["id"], option=asked["options"][0]["id"],
@@ -285,18 +276,18 @@ def test_an_agent_s_architecture_document_reaches_tim_and_grounds(world, tmp_pat
         approval = next(q for q in shown["asks"] if q.get("kind") == "approval")
         assert (approval["answer"], approval["stale"], approval["answered_revision"]) == \
             ("approve", False, checked["revision"]), approval
-        assert shown["question"] == "understood" and shown["answer"] is None, \
-            "approval is shown apart from Got it, which stays unanswered"
+        assert shown["question"] is None, "his approval is the one vote it asks"
         approval_shown = {"approval": approval, "vote": {k: shown[k] for k in
                                                          ("question", "answer", "note")}}
-        ok, said = jarvis.tool("sign_off_package", package=record["inbox"])
+        # Signed off early, questions unanswered: on his "done anyway".
+        ok, said = jarvis.tool("sign_off_package", package=record["inbox"], confirm=True)
         assert ok, said
         with urllib.request.urlopen(urllib.request.Request(
                 f"{jarvis.base}/api/work/{work.id}",
                 headers={"Authorization": f"Bearer {jarvis.token}"}), timeout=30) as response:
             item = json.loads(response.read())
         item = item.get("item", item)
-        with decision_check._data_dir(data):
+        with isolated_jarvis._data_dir(data):
             entry = package_inbox.get(record["inbox"])
         assert item["state"] != "done" and not item.get("closed_at"), \
             "his review is not taken for done, and the Work item stays open"
@@ -305,7 +296,7 @@ def test_an_agent_s_architecture_document_reaches_tim_and_grounds(world, tmp_pat
         # the vote unanswered: signed off early, nothing is taken as his.
         recorded = json.loads((folder / "results" / "decisions.json").read_text())
         assert {k: recorded[k]["answer"] for k in answered} == answered
-        assert "understood" not in recorded
+        assert not {"understood", "approve-package"} & set(recorded)
         assert recorded["approve-architecture"]["subject"] == {
             k: checked[k] for k in ("document_id", "revision", "source_revision", "kit_digest")}, \
             "his approval names the exact checked revision it was given to"
@@ -318,7 +309,7 @@ def test_an_agent_s_architecture_document_reaches_tim_and_grounds(world, tmp_pat
                         if line.startswith(f"Capture {entry.capture_id} "))
             for key, option in answered.items():
                 assert f"{key}: {option}" in mine, mine
-            assert "understood: not answered" in mine
+            assert "understood" not in mine and "approve-package" not in mine
             assert "approved by him" not in mine and "staged to send" not in mine, mine
         else:
             # The sending session is not running here: nothing is sent.
@@ -327,22 +318,6 @@ def test_an_agent_s_architecture_document_reaches_tim_and_grounds(world, tmp_pat
                            "--json", json.dumps({"package_id": record["package"]}))
         assert json.loads(regrounded.stdout)["result"]["revision"] == checked["revision"], \
             "no architecture edit: the canonical revision is unchanged"
-
-    # The same package with an author proof naming a session that never
-    # checked it is held, not admitted: this JARVIS checks the proof.
-    with zipfile.ZipFile(record["zip"]) as z:
-        signed = json.loads(z.read(next(n for n in z.namelist()
-                                        if n.endswith(package_signature.FILE))))
-    forged = tmp_path / "forged.zip"
-    package_signature.sign(Path(record["zip"]), forged, private, public, session, (), None,
-                           {**signed["author"], "session": "author-that-never-ran"})
-    with pytest.raises(OSError):
-        dp.deliver(forged, jarvis.base, "Architecture package: forged", work=work.id,
-                   signer=(private, public))
-    with decision_check._data_dir(data):
-        from jarvis import agent_key_store
-        [held] = agent_key_store.held()
-    assert held.kind == "package" and held.session_id == session
 
     # The evidence, kept where a review asks for it (JARVIS_LANGUAGE_REVIEW_DIR):
     # the handoff, the author's own folder (receipt, source, its check's
@@ -353,17 +328,13 @@ def test_an_agent_s_architecture_document_reaches_tim_and_grounds(world, tmp_pat
     shutil.copy(handoff, keep / "handoff.json")
     shutil.copy(record["zip"], keep / Path(record["zip"]).name)
     receipt = json.loads(next((out / "author").glob("*/author-receipt.json")).read_text())
-    with zipfile.ZipFile(record["zip"]) as z:
-        claim = json.loads(z.read(next(n for n in z.namelist()
-                                       if n.endswith(package_signature.FILE))))["author"]
     (keep / "evidence.json").write_text(json.dumps({
         "engine": ENGINE, "real_author": REAL_AUTHOR,
         "delivery": record, "grounded": {k: result[k] for k in (
             "document_id", "revision", "source_revision")},
         "opened": frame["package"]["id"], "purpose": frame["package"]["purpose"],
-        "understanding": result["understanding"], "author": receipt, "author_claim": claim,
+        "understanding": result["understanding"], "author": receipt,
         "admission": {"inbox": record["inbox"], "from_session": entry.from_session,
                       "unproven_claim": entry.unproven_claim, "held_after": "none"},
         "answered_in_isolation": answered, "captures_after_sign_off": captures,
-        "approval_shown": approval_shown,
-        "held_forgery": held.what}, indent=2))
+        "approval_shown": approval_shown}, indent=2))

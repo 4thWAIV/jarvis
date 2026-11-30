@@ -56,8 +56,8 @@ def jarvis_app(monkeypatch, tmp_path):
     raw, stamped = tmp_path / "raw.zip", tmp_path / "deck.zip"
     assert make_package._zipper().main([str(folder), str(raw)]) == 0
     agent = onboarded_auth(session="sess-1").agent
-    from tests.author_fixtures import sign_authored
-    sign_authored(raw, stamped, agent, "sess-1", (package_signature.DECISION_CHECKED,))
+    from tests.signing_fixtures import sign_as_agent
+    sign_as_agent(raw, stamped, agent, "sess-1", (package_signature.DECISION_CHECKED,))
     (tmp_path / "work").mkdir()
     item = work_store.create("Office tea service", "folder", str(tmp_path / "work"))
     from fastapi.testclient import TestClient
@@ -136,13 +136,11 @@ async def test_a_package_arrives_unshown_as_a_message_on_its_item_and_is_opened_
         voice, sessions = _Voice(), _Sessions()
         browser, page = await _page(p, client, voice, sessions)
 
-        # It arrives before the page loads, as make_package sends it.
-        r = client.post("/api/packages/inbox", content=data,
-                        params={"project": "tea", "session": "sess-1", "work": item.id},
-                        headers={"Authorization": f"Bearer {server.data_paths.ensure_tool_token()}",
-                                 "Content-Type": "application/zip"})
-        assert r.status_code == 200, r.text
-        inbox_id = r.json()["inbox"]["id"]
+        # It arrives before the page loads, as the package workflow delivers it.
+        from tests.test_package_inbox import carry
+        status, body = carry(server, data, project="tea", session="sess-1", work=item.id)
+        assert status == 200, body
+        inbox_id = body["inbox"]["id"]
 
         # A page JARVIS shows packages on, its frames going to this page.
         async def emit(frame):
@@ -160,11 +158,15 @@ async def test_a_package_arrives_unshown_as_a_message_on_its_item_and_is_opened_
         assert await page.evaluate(
             "() => document.querySelector('.right-tabs [aria-selected=true]').title") == "Inbox"
 
-        # The Inbox: the Work item with a new message, one line; no Packages section.
+        # The Inbox: the Work item with a new message, one line; and his open
+        # packages listed, each with who sent it, its item and where it stands.
         work_line = page.locator(f".inbox-work-row")
         await async_api.expect(work_line).to_contain_text("Office tea service")
         await async_api.expect(work_line).to_contain_text("1 new")
-        await async_api.expect(page.locator(".queue-packages")).to_have_count(0)
+        listed = page.locator(f".inbox-packages [data-inbox-id='{inbox_id}']")
+        await async_api.expect(listed.locator(".row-person")).to_have_text("chitauri")
+        await async_api.expect(listed.locator(".row-side")).to_contain_text("Not opened")
+        await async_api.expect(listed.locator(".row-side")).to_contain_text(f"for {item.id}")
         await _shot(page, "1-arrived-inbox")
 
         # It opens the item's Messages tab: the message, from its proven
@@ -211,8 +213,16 @@ async def test_a_package_arrives_unshown_as_a_message_on_its_item_and_is_opened_
         done = page.locator("#package-view .package-head .package-done")
         await async_api.expect(done).to_be_visible()
         assert await page.locator("#package-view iframe .package-done").count() == 0
+        # Questions are unanswered: Done names them and asks once.
         await done.click()
+        ask = page.locator("#package-view .package-done-ask")
+        await async_api.expect(ask).to_be_visible()
+        await async_api.expect(ask.locator(".package-done-ask-list li").first).to_be_visible()
+        assert package_inbox.get(inbox_id).is_open, "nothing is done before his Done anyway"
+        await _shot(page, "5-done-asks")
+        await ask.get_by_role("button", name="Done anyway").click()
         await async_api.expect(page.locator("#package-view")).to_have_count(0)
+        await async_api.expect(page.locator(f".inbox-packages [data-inbox-id='{inbox_id}']")).to_have_count(0)
         assert await until_async(lambda: (package_inbox.get(inbox_id).closed_why,
                                           bool(package_inbox.get(inbox_id).signed_off_at))
                                  == (package_inbox.SIGNED_OFF, True)), package_inbox.get(inbox_id)
@@ -228,12 +238,14 @@ async def test_a_package_arrives_unshown_as_a_message_on_its_item_and_is_opened_
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_page_s_standard_vote_is_answered_in_the_view_s_head(
+async def test_a_page_s_standard_vote_is_answered_at_its_check_mark(
         page_playwright, page_url, jarvis_app, monkeypatch):
-    """A hand-made page as make_package sends it, its story ending with the
-    standard vote: Got it and I have questions sit above the package frame,
-    outside the frame, and each lands in the story's answers file through
-    the inbox's answer route, as his voice's answer does."""
+    """A page carrying the standard vote: nothing of it is drawn under the
+    border or over the slides; the check mark opens a card anchored to it
+    with Approve and Reject (Reject only with his words), never Got it,
+    which Escape closes, focus back on the check mark; Reject with his words
+    lands in the story's answers file through the inbox's answer route, as
+    his voice's answer does, and signs the package off in the same act."""
     server, client, _data, _item = jarvis_app
     from jarvis import package_inbox, work_packages
     from tests.test_package_inbox import VOTES, story_zip
@@ -260,27 +272,39 @@ async def test_a_page_s_standard_vote_is_answered_in_the_view_s_head(
         # A package for no Work item is a message in the Inbox; Open is his click.
         row = page.locator(f".inbox-general .message-package[data-inbox-id='{inbox_id}']")
         await row.get_by_role("button", name="Open").click()
-        vote = page.locator("#package-view > .package-vote")
-        await async_api.expect(vote).to_be_visible()
+        done = page.locator("#package-view .package-head .package-done")
+        await async_api.expect(done).to_be_visible()
+        assert await page.locator("#package-view > .package-vote-row").count() == 0
+        assert await page.locator("#package-view > .package-vote").count() == 0
         assert await page.frame_locator("#package-view iframe").locator(".package-vote").count() == 0
-        vote_box = await vote.bounding_box()
-        frame_box = await page.locator("#package-view iframe").bounding_box()
-        assert vote_box["y"] + vote_box["height"] <= frame_box["y"], (vote_box, frame_box)
-        await _shot(page, "vote-1-in-the-head")
+        await _shot(page, "vote-1-nothing-under-the-border")
 
         def recorded():
-            return package_inbox.questions(package)[0].answer
+            return package_inbox.questions(package)[-1].answer
 
-        await vote.get_by_role("button", name="Got it").click()
-        await async_api.expect(vote.locator(".package-vote-recorded")).to_have_text("Recorded: Got it.")
-        assert recorded()["answer"] == "got-it"
+        await done.click()
+        card = page.locator("#package-view .package-signoff")
+        vote = card.locator(".package-vote")
+        await async_api.expect(vote).to_be_visible()
+        card_box, done_box = await card.bounding_box(), await done.bounding_box()
+        assert card_box["y"] >= done_box["y"] + done_box["height"] - 1, (card_box, done_box)
+        assert await vote.get_by_role("button", name="Got it").count() == 0
+        await page.keyboard.press("Escape")
+        await async_api.expect(card).to_have_count(0)
+        assert await page.evaluate("document.activeElement.classList.contains('package-done')")
 
-        await vote.get_by_role("button", name="I have questions").click()
+        await done.click()
+        await vote.get_by_role("button", name="Reject").click()
+        send = vote.get_by_role("button", name="Send")
+        await async_api.expect(send).to_be_disabled()
         await vote.locator(".package-vote-words").fill("Why two keys?")
-        await _shot(page, "vote-2-his-words")
-        await vote.get_by_role("button", name="Send").click()
-        await async_api.expect(vote.locator(".package-vote-recorded")).to_have_text(
-            "Recorded: your questions go back to the sender.")
-        assert (recorded()["answer"], recorded()["note"]) == ("questions", "Why two keys?")
-        assert package_inbox.get(inbox_id).decisions_answered == 1
+        await _shot(page, "vote-2-his-words-at-the-check-mark")
+        await send.click()
+        for _ in range(100):
+            if package_inbox.get(inbox_id).closed_why:
+                break
+            await asyncio.sleep(0.1)
+        assert (recorded()["answer"], recorded()["note"]) == ("reject", "Why two keys?")
+        assert package_inbox.get(inbox_id).closed_why == package_inbox.SIGNED_OFF, \
+            "his answer and the sign-off are one act"
         await browser.close()

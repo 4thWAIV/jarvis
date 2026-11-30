@@ -1,4 +1,4 @@
-"""The delivery gate rejects a presentation picture that cannot be seen.
+"""The page harness (tests/isolated_jarvis.py) fails a picture that cannot be seen.
 
 A sized SVG draws at its size in the shared deck's styles. A picture that
 draws as nothing (a viewBox-only SVG, which the command refuses before it
@@ -7,7 +7,7 @@ builds), one hidden by its styles, or one that did not load is a failure.
 from pathlib import Path
 import pytest
 from playwright.sync_api import sync_playwright
-from jarvis.decision_check import PICTURES
+from tests.isolated_jarvis import PICTURES
 pytestmark = pytest.mark.page
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,7 +28,6 @@ def test_viewbox_image_and_delivery_gate(tmp_path, width, height):
         page = browser.new_page(viewport={'width': width, 'height': height})
         page.goto((tmp_path / 'index.html').as_uri())
         page.wait_for_function('document.querySelector("img").complete')
-        page.locator("#stage").evaluate("el => el.style.transform = `scale(${Math.min(innerWidth / 880, innerHeight / 640)})`")
         assert not page.evaluate(PICTURES)
         rect = page.locator('img').bounding_box()
         assert rect['width'] > 200 and rect['height'] > 100

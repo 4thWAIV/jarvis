@@ -189,6 +189,9 @@ def connections_seed_path() -> Path:
 # crash: it silently marks that release's users "edited", and they receive no
 # further improvement.
 KNOWN_TEMPLATE_HASHES = frozenset({
+    "22c6b09f7abe48a6010644ec7b2ddbfee127c6a4247353e033ec0905618bbebc",  # install the session skill and renew a work-item key by his word
+    "57929e4608b93257d8855a81625403e665045a2ae9bb9a3bddbf8f58bea8bfc8",  # his acts on stuck work and queued messages
+    "318683acf48e1c52a0b3c19e5d597be158d99ce052028da76e3ae241913ac102",  # both of the above together
     "80cbfefd04b81228fdb12d089059d9716314da89be1f032ae8809e522d6b20f9",  # a held kit and a failed brain, merged
     "900d1bf94e05e22d6303197fb5264454b996410091b5d4a9a0aafbb9fbb50fef",  # a failed brain is started again
     "43d66995d736d6959a45d4a66cd9805cda71a1f16d8eb2b04077a8f64f79dada",  # a held language kit is activated by his word
@@ -291,6 +294,7 @@ KNOWN_TEMPLATE_HASHES = frozenset({
     "2c9ccefba59069d51e83d3971bb0882d935aba4757919c4d77f69b3c9a254d0d",  # agent keys, merged with main after PR 92
     "f6d1e190f9b8a76b7358754a0b4fda8e520f9bffbb3a0ef129e84dfdc68bbae1",  # opening is not seeing, merged with main after PR 87
     "dc64d47bec3216e801f53a788a7f6f25e1c689ef112635b5406c2f9439ad4e14",  # one channel: what's new, read it, open it, reply
+    "3edb29114cb8ed233cf062310a2e1b01a9f9d36eb531674faf48404901a89cd0",  # a whole message, paged, summed up
 })
 
 # The same list, for the connections file. APPEND the new hash whenever
@@ -623,6 +627,26 @@ def run_context_dir() -> Path:
     return path
 
 
+def work_dir() -> Path:
+    """Work items' files on disk, one folder a Work item,
+    `work/<id>/` (its packages' runs under `packages/<package id>/runs/`),
+    mapped by the knowledge engine's content root to `/work/<id>/`, the
+    Work item's own folder of records (knowledge_content.jarvis_roots)."""
+    path = data_dir() / "work"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def package_dir() -> Path:
+    """The files of packages made for no Work item, one folder a package,
+    `package/<package id>/`, mapped by the content root to
+    `/packages/<package id>/` (knowledge_content.jarvis_roots). Not
+    `packages_dir()`, the packages received, which moves later."""
+    path = data_dir() / "package"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def packages_dir() -> Path:
     """Work packages received from teammates and unpacked to be run here
     (work_packages.py), one folder each."""
@@ -878,6 +902,12 @@ def knowledge_engine_log_path() -> Path:
     starts, so a server that cannot reach it can say why
     (knowledge_client.engine_log_tail)."""
     return data_dir() / "knowledge-engine.log"
+
+
+def knowledge_stacks_path() -> Path:
+    """Where `kill -USR1 <engine pid>` appends every thread's Python stack
+    (knowledge/serve.py), beside the engine's log."""
+    return data_dir() / "knowledge-engine-stacks.log"
 
 
 def knowledge_token_path() -> Path:

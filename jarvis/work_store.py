@@ -83,10 +83,12 @@ PLANNED, READY, WORKING, VERIFYING, WAITING, BLOCKED, DONE = (
     "planned", "ready", "working", "verifying", "waiting_on_tim", "blocked", "done")
 STATES = (PLANNED, READY, WORKING, VERIFYING, WAITING, BLOCKED, DONE)
 # Error: JARVIS holds something sent for the item (a package or a report
-# signed by a key it does not know as an onboarded agent's), with why. Set
-# and cleared only by JARVIS itself (ERROR_RAISED, ERROR_CLEARED), never a
-# reporter; it is the item's state, ahead of everything but done, until the
-# hold is settled (the agent onboarded, or its key refused).
+# signed by a key it does not know as an onboarded agent's), with why, or a
+# package run for the item cannot go on (package_jobs.py). Set and cleared
+# only by JARVIS itself (ERROR_RAISED, ERROR_CLEARED), never a reporter; it
+# is the item's state, ahead of everything but done, until the hold is
+# settled (the agent onboarded, or its key refused) and no package run of
+# the item is left in Error (a new run of that package started).
 ERROR = "error"
 # Held: it cannot go on until what it names is answered or cleared, so it is
 # reported only with what holds it (`until`), and no report moves it on.
@@ -154,8 +156,14 @@ REVIEW_KINDS = (APPROVED, REVIEW_RETURNED, WORK_ADDED)
 # Recorded by the server, so the item always says what his act did.
 REVIEW_NOTED = "review_noted"
 NO_VERDICT, NOT_APPLIED = "no_verdict", "not_applied"
+# His acts on work that nobody else can unstick (the page's item header and
+# the brain's acting `review_work`): HOLD_RELEASED lets a held piece (or an
+# item with no pieces) go on whatever holds it, CLOSED_BY_HIM moves the item
+# to History for good, REASSIGNED puts a piece on another agent.
+HOLD_RELEASED, CLOSED_BY_HIM, REASSIGNED = "hold_released", "closed_by_him", "reassigned"
+HIS_ACTS = (HOLD_RELEASED, CLOSED_BY_HIM, REASSIGNED)
 # Everything only he does: never a reporter's to send.
-HIS_KINDS = (DECISION_MADE, DECISION_SIGNED_OFF) + REVIEW_KINDS + (REVIEW_NOTED,)
+HIS_KINDS = (DECISION_MADE, DECISION_SIGNED_OFF) + REVIEW_KINDS + (REVIEW_NOTED,) + HIS_ACTS
 # JARVIS's own: the item's Error, raised and cleared (see ERROR). Never a
 # reporter's, never his.
 ERROR_RAISED, ERROR_CLEARED = "error_raised", "error_cleared"
@@ -207,8 +215,9 @@ LIST_MAX = 100
 
 # ── the document ────────────────────────────────────────────────────────
 #
-# One Work item is one document, `/work/<id>.work` (its id through
-# _records.segment): the item's own fields under the names its columns had,
+# One Work item is one document, `/work/<id>/<id>.work` in the item's own
+# folder (its id through _records.segment; `/work/<id>.work` before
+# work_folders.py moved it): the item's own fields under the names its columns had,
 # its pieces (`pieces`, in their order) and decisions (`decisions`) inline,
 # and the events this version records (`events`, record_cells). The item's
 # log is the document's versions, read back with _records.history(path,
@@ -237,7 +246,21 @@ TABLES = ("work_items", "work_pieces", "work_decisions", "work_events")
 _JSON_PIECE = ("after_keys", "evidence")
 
 
+def folder_of(item_id: str) -> str:
+    """The Work item's own folder, `/work/<id>`: the item and everything
+    kept for it (its research, its packages and their runs)."""
+    return f"{ROOT}/{_records.segment(item_id)}"
+
+
 def path_of(item_id: str) -> str:
+    """The Work item itself, `/work/<id>/<id>.work`, the first thing in its
+    folder (work_folders.py moved every item here from `old_path_of`)."""
+    return f"{folder_of(item_id)}/{_records.segment(item_id)}.{TYPE}"
+
+
+def old_path_of(item_id: str) -> str:
+    """Where a Work item was before it had a folder, `/work/<id>.work`:
+    read only by the move into folders (work_folders.py)."""
     return f"{ROOT}/{_records.segment(item_id)}.{TYPE}"
 
 
@@ -767,7 +790,7 @@ def record(event: WorkEvent) -> WorkItem:
             # late answer to a decision it asked.
             raise WorkRefused("That work item is closed; it is kept in History. Start a new one.")
         given = {**detail, "by": event.reporter} if event.kind == WAIT_ENDED else detail
-        kept = _apply(doc, event.item_id, event.kind, summary, given, now)
+        kept = _apply(doc, event.item_id, event.kind, summary, given, now, event.reporter)
         doc.update(latest_update=summary, revision=doc["revision"] + 1, updated_at=now)
         if event.kind in REPORTED_KINDS:
             doc["reported_at"] = now
@@ -920,7 +943,8 @@ def _move(doc: dict, holder: dict, what: str, item_id: str, detail: dict, now: f
     return {"state": new, "until": holds, "then": then}
 
 
-def _apply(doc: dict, item_id: str, kind: str, summary: str, detail: dict, now: float) -> dict:
+def _apply(doc: dict, item_id: str, kind: str, summary: str, detail: dict, now: float,
+           reporter: str = "") -> dict:
     """Bring the document up to date with one event; what of its detail is kept."""
     if kind == UPDATE:
         kept: dict = {}
@@ -932,7 +956,7 @@ def _apply(doc: dict, item_id: str, kind: str, summary: str, detail: dict, now: 
             doc["area"] = kept["area"]
         return kept
     if kind == PIECE:
-        return _apply_piece(doc, item_id, summary, detail, now)
+        return _apply_piece(doc, item_id, summary, detail, now, reporter)
     if kind in REVIEW_KINDS:
         return _review(doc, item_id, kind, summary, detail, now)
     if kind == REVIEW_NOTED:
@@ -944,9 +968,14 @@ def _apply(doc: dict, item_id: str, kind: str, summary: str, detail: dict, now: 
     if kind == CLOSED:
         doc["closed_at"] = now
         return {}
+    if kind in HIS_ACTS:
+        return _his_act(doc, kind, detail, now)
     if kind == ERROR_RAISED:
         doc.update(error=summary, error_at=now)
-        return {"held": _one_line(detail.get("held"), SUMMARY_MAX)}
+        # What it is in Error for: something held, or a package run that
+        # cannot go on (package_jobs.py).
+        return {k: _one_line(detail.get(k), SUMMARY_MAX) for k in ("held", "package_run")
+                if detail.get(k) or k == "held"}
     if kind == ERROR_CLEARED:
         doc.update(error="", error_at=None)
         return {"held": _one_line(detail.get("held"), SUMMARY_MAX)}
@@ -1082,6 +1111,59 @@ def _review(doc: dict, item_id: str, kind: str, words: str, detail: dict, now: f
     return {**kept, "key": key, "who": {"kind": person.kind, "ref": person.ref}, "state": READY}
 
 
+def _his_act(doc: dict, kind: str, detail: dict, now: float) -> dict:
+    """His act on work nobody else can unstick, recorded as his with where
+    he gave it (the page or his voice): release a held piece's hold (or an
+    item's with no pieces), whatever holds it, to the state it moves to
+    then (ready by default); close the item for good (to History); or put
+    a piece on another agent (`who`, checked by work_api against the agent
+    directory), ready for it to pick up."""
+    where = detail.get("where") if detail.get("where") in ("page", "voice") else "page"
+    kept: dict = {"by": "tim", "where": where}
+    if kind == CLOSED_BY_HIM:
+        doc["closed_at"] = now
+        return kept
+    key = _slug(detail["key"], "The piece's key") if detail.get("key") else None
+    if key is None and (doc["pieces"] or kind == REASSIGNED):
+        raise WorkRefused("Name the piece (its key).")
+    holder = _piece(doc, key) if key is not None else doc
+    if holder is None:
+        raise WorkRefused(f"This item has no piece {key}.")
+    what = f"Piece {key}" if key is not None else "The item"
+    if key is not None:
+        kept["key"] = key
+    if kind == HOLD_RELEASED:
+        if holder["state"] not in HELD:
+            raise WorkRefused(f"{what} is not held: there is nothing to release.")
+        state = holder["then_state"] or READY
+        kept.update(released=list(holder["until"] or []), placed_by=holder.get("held_by", ""),
+                    state=state, was=holder["state"])
+        holder.update(state=state, until=[], then_state="", waiting_since=None, held_by="")
+        if key is not None:
+            holder.update(note="Tim released its hold.", note_at=now)
+        return kept
+    # REASSIGNED: the piece on another agent, ready for it (a held piece
+    # stays held: what holds it is not the agent's).
+    on = detail.get("who")
+    if not isinstance(on, dict):
+        raise WorkRefused("Say which agent to put it on.")
+    person = who(on.get("kind"), on.get("ref"))
+    if person.kind != AGENT:
+        raise WorkRefused("A piece is reassigned to an agent.")
+    if holder["state"] == DONE:
+        raise WorkRefused(f"{what} is done: there is nothing to reassign.")
+    if (holder["who_kind"], holder["who_ref"]) == (person.kind, person.ref):
+        raise WorkRefused(f"{what} is already on that agent.")
+    kept.update(who={"kind": person.kind, "ref": person.ref},
+                was={"kind": holder["who_kind"], "ref": holder["who_ref"]})
+    holder.update(who_kind=person.kind, who_ref=person.ref, worker="",
+                  note="Tim reassigned it.", note_at=now)
+    if holder["state"] not in HELD and holder["state"] != PLANNED:
+        holder["state"] = READY
+    kept["state"] = holder["state"]
+    return kept
+
+
 def _withdraw(doc: dict, item_id: str, reason: str, detail: dict, now: float) -> dict:
     """The asker takes its own open decision back; the summary is why. Only
     the asker may: the access key that asked it (`by`, set by the route,
@@ -1182,20 +1264,50 @@ def _after(doc: dict, item_id: str, key: str, value) -> list[str]:
     return wanted
 
 
-def _add_evidence(have: list, value) -> list[dict]:
-    """The piece's evidence with the new added, each once, oldest first."""
+def _same(a: dict, b: dict) -> bool:
+    return (a["kind"], a["value"]) == (b["kind"], b["value"])
+
+
+def _add_evidence(have: list, value, reporter: str = "") -> list[dict]:
+    """The piece's evidence with the new added, each once, oldest first,
+    each new one recording who reported it (`by`: the one reporter that
+    may remove it again)."""
     given = value if isinstance(value, list) else [value]
     kept = [dict(e) for e in have or []]
     for one in given:
         found = dataclasses.asdict(evidence(one))
-        if found not in kept:
-            kept.append(found)
+        if not any(_same(found, e) for e in kept):
+            kept.append({**found, "by": reporter})
     if len(kept) > EVIDENCE_MAX:
         raise WorkRefused(f"A piece keeps at most {EVIDENCE_MAX} pieces of evidence.")
     return kept
 
 
-def _apply_piece(doc: dict, item_id: str, summary: str, detail: dict, now: float) -> dict:
+def _drop_evidence(piece: dict, value, reporter: str) -> tuple[list[dict], list[dict]]:
+    """(the piece's evidence without the ones named, those removed): only
+    by the reporter that reported each (its `by`; for evidence from before
+    that was kept, the piece's latest reporter). Refused, naming it, for
+    evidence the piece does not have or another reporter's."""
+    given = value if isinstance(value, list) else [value]
+    kept = [dict(e) for e in piece.get("evidence") or []]
+    gone = []
+    for one in given:
+        named = dataclasses.asdict(evidence(one))
+        have = next((e for e in kept if _same(named, e)), None)
+        if have is None:
+            raise WorkRefused(f"Piece {piece['key']} has no evidence {named['value']}.")
+        owner = have.get("by") or piece.get("reporter") or ""
+        if not reporter or owner != reporter:
+            raise WorkRefused(f"Evidence {named['value']} on piece {piece['key']} was reported "
+                              f"by another reporter: only the reporter that reported it may "
+                              f"remove it.")
+        kept.remove(have)
+        gone.append({"kind": have["kind"], "value": have["value"]})
+    return kept, gone
+
+
+def _apply_piece(doc: dict, item_id: str, summary: str, detail: dict, now: float,
+                 reporter: str = "") -> dict:
     """Add a piece, or change its title, who is on it, its state, its worker
     label, the pieces it comes after or its evidence. The report's summary is
     the piece's latest note."""
@@ -1229,8 +1341,14 @@ def _apply_piece(doc: dict, item_id: str, summary: str, detail: dict, now: float
     if detail.get("after") is not None:
         kept["after"] = _after(doc, item_id, key, detail["after"])
         piece["after_keys"] = kept["after"]
+    if detail.get("drop_evidence"):
+        if have is None:
+            raise WorkRefused("A new piece has no evidence to remove.")
+        piece["evidence"], kept["evidence_dropped"] = _drop_evidence(
+            piece, detail["drop_evidence"], reporter)
+        kept["evidence"] = piece["evidence"]
     if detail.get("evidence"):
-        every = _add_evidence(piece["evidence"], detail["evidence"])
+        every = _add_evidence(piece["evidence"], detail["evidence"], reporter)
         piece["evidence"] = every
         kept["evidence"] = every
     return kept
@@ -1858,7 +1976,7 @@ def end_waits(unit, found: "wait_links.Answer", now: float) -> set:
     """Release every hold `found` answers, in the caller's unit. The items
     it moved."""
     return _release_answered(
-        unit, lambda link, item_id: found if found.ends(link, wait_links.WORK, item_id) else None,
+        unit, lambda link, item_id: found.ending(link, wait_links.WORK, item_id),
         now)
 
 
