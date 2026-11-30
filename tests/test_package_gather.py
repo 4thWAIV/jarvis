@@ -246,20 +246,20 @@ def test_a_package_with_no_work_item_keeps_its_evidence_under_packages(tmp_path,
     assert package_gather.ELSEWHERE_PART in tim
 
 
-def test_evidence_not_indexed_in_ten_minutes_puts_the_run_in_error(tmp_path, transcript,
-                                                                  monkeypatch):
+def test_evidence_with_no_progress_puts_the_run_in_error_naming_the_engine(tmp_path, transcript,
+                                                                          monkeypatch):
     doc = _job(tmp_path, "", [{"type": "content", "text": "Words."}])
     clock = iter(range(0, 10_000, 120))
     monkeypatch.setattr(pe, "CLOCK", lambda: next(clock))
     monkeypatch.setattr(pe, "not_indexed", lambda items, *a, **k: pe.Waiting(list(items)))
     with pytest.raises(pj.Blocked) as blocked:
         package_gather.gather(pj.get(doc["id"]))
-    assert blocked.value.step == "gather" and "within 10 minutes" in blocked.value.reason
-    assert pe.INDEX_WAIT_SEC == 600
+    assert blocked.value.step == "gather" and "nothing was indexed for 2 minutes" in blocked.value.reason
+    assert "index build" in blocked.value.reason
 
 
-def test_with_no_embedding_model_the_run_still_waits_ten_minutes(tmp_path, transcript,
-                                                                 monkeypatch):
+def test_with_no_embedding_model_the_run_waits_for_progress_then_says_so(tmp_path, transcript,
+                                                                       monkeypatch):
     monkeypatch.setattr(emb, "RUNNER", lambda: None)
     doc = _job(tmp_path, "", [{"type": "content", "text": "Words."}])
     now, slept = [0.0], []
@@ -271,8 +271,8 @@ def test_with_no_embedding_model_the_run_still_waits_ten_minutes(tmp_path, trans
     monkeypatch.setattr(pe, "SLEEP", sleep)
     with pytest.raises(pj.Blocked) as blocked:
         package_gather.gather(pj.get(doc["id"]))
-    assert now[0] >= pe.INDEX_WAIT_SEC and slept                # waited the whole 10 minutes
-    assert "within 10 minutes" in blocked.value.reason
+    assert now[0] >= pe.INDEX_STALL_SEC and slept               # waited until nothing moved
+    assert "nothing was indexed for 2 minutes" in blocked.value.reason
     assert "No embedding model is installed" in blocked.value.reason
 
 

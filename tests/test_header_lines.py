@@ -450,6 +450,8 @@ EXEMPT = {
         "it writes a package's evidence file (evidence_readers.py) for the package's own steps to read as gathered material, under the gather step's folder; never a brain header, never said, and every role is given it as material, never as JARVIS's words"),
     "package_evidence._message_state": (
         "it reads a message's direction and state to set Tim's knowledge state, one of three fixed words; it prints nothing"),
+    "package_evidence.build_state": (
+        "it words the knowledge engine's own index-build figures (its state, counts, seconds and the fixed name of what its build thread waits on) for a package run's Error reason and timing.json; no session, agent or person's words enter it, and the engine's names are JARVIS's own fixed words"),
     "package_evidence.knowledge_state": (
         "it returns one of three fixed knowledge states from a row's type and stored path; it prints nothing"),
     "package_evidence.add_sender_answers": (

@@ -276,7 +276,7 @@ def test_lost_vectors_never_waited_for_past_the_bound_put_the_run_in_error(tmp_p
             return _Vectors(False)
     now = [0.0]
     monkeypatch.setattr(pe, "CLOCK", lambda: now[0])
-    monkeypatch.setattr(pe, "SLEEP", lambda sec: now.__setitem__(0, now[0] + pe.INDEX_WAIT_SEC))
+    monkeypatch.setattr(pe, "SLEEP", lambda sec: now.__setitem__(0, now[0] + pe.INDEX_STALL_SEC))
     with run_report.step(_doc(tmp_path), "gather"), pytest.raises(pj.Blocked):
         pe.wait_lost_vectors(object(), "gather", ["/e/files/a.md"], Uds())
 

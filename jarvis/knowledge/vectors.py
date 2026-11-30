@@ -85,6 +85,24 @@ RATE_COMMITS = 32
 # The build's own progress, in META, written in the same commit as the
 # vectors it counts, so a restart goes on from it.
 BUILD_KEY = b"build"
+# While a package's evidence waits (its run waits on it), the build embeds
+# it on this many threads at once and without the background lane's rests,
+# then goes back to `lanes.BUILD_SHARE` once no urgent job is queued.
+# onnxruntime runs one session's calls side by side, so each thread runs a
+# batch of INGEST_BATCH texts on its own one-thread call. Measured on a
+# 16-core Mac with the real model, a 130-section package: 18.2 s on the one
+# rested thread, 8.1 s with one thread and no rest, 4.6 s on two threads,
+# 2.6 s on four, 2.0 s on eight; four is where the gain flattens.
+URGENT_THREADS = 4
+# Urgent jobs are queued and nothing urgent has been committed for this
+# long: the watchdog looks again for items that lack vectors, as the start
+# scan does (a stalled build was only ever helped by a restart).
+WATCHDOG_SEC = 90.0
+WATCHDOG_LOOK_SEC = 5.0
+# A batch the embedding thread has not answered in this long is noticed and
+# logged; if that thread has died it is started again and the batch given
+# to it again. A thread that is only slow is waited for, never abandoned.
+EMBED_STUCK_SEC = 120.0
 
 
 def vec_key(space: str, ordinal: int, prop: str) -> bytes:
@@ -377,7 +395,7 @@ class Space:
 URGENT = -1
 
 
-def build_rank(doc: dict) -> tuple:
+def build_rank(doc: dict, first_of=None) -> tuple:
     """Where an item waits in the build, best first (Tim's order,
     2026-11-12): the records that hold people's words, newest first; then
     the brain's notes; then JARVIS's own other files (answers, packages,
@@ -385,11 +403,18 @@ def build_rank(doc: dict) -> tuple:
     files, most recently changed first; then anything else. A package's
     evidence is ahead of all of it (`URGENT`): it is indexed urgently, ahead
     of the background work, its vectors included, since the package's swarm
-    waits on it (workflow.yaml gather index)."""
+    waits on it (workflow.yaml gather index). Urgent evidence is first come,
+    first served by package: it ranks by its package's first write
+    (`first_of(path, at)`, the index's own record of it; the item's own
+    write with none), so a newer package or a later write never pushes an
+    older package's vectors back. The mark step's output in the same
+    folder is background work, ranked as JARVIS's other files."""
     path = str(doc.get("_key") or "")
     at = float(doc.get("_at") or 0.0)
+    if paths.is_urgent_evidence(path):
+        return (URGENT, first_of(path, at) if first_of is not None else at, at)
     if paths.is_package_evidence(path):
-        return (URGENT, -at)
+        return (2, -at)
     if item_texts.is_record(doc):
         return (0, -at)
     if path.startswith("/jarvis/brain/"):
@@ -456,12 +481,21 @@ class BuildQueue:
     its owner's lock."""
 
     def __init__(self) -> None:
-        self._heap: list[tuple[int, int, tuple, int, str]] = []
+        self._heap: list[tuple] = []
         self._held: dict[int, Job] = {}
 
     @staticmethod
-    def _entry(job: Job) -> tuple[int, int, tuple, int, str]:
-        return (0 if urgent(job) else 1, job.stage, job.rank, job.o, job.sha)
+    def _order(job: Job) -> tuple:
+        """Where a job sorts: an urgent one by its package's first write,
+        then its stage (a package's whole set at each stage before the next
+        package's), then its own write; any other by stage, then rank."""
+        if urgent(job):
+            return (0, 0, (job.rank[1], job.stage, job.rank[2]))
+        return (1, job.stage, job.rank)
+
+    @staticmethod
+    def _entry(job: Job) -> tuple:
+        return (*BuildQueue._order(job), job.o, job.sha)
 
     def put(self, job: Job) -> None:
         self._held[job.o] = job
@@ -482,9 +516,8 @@ class BuildQueue:
 
     def _top(self) -> Optional[Job]:
         while self._heap:
-            _lane, stage, rank, o, sha = self._heap[0]
-            held = self._held.get(o)
-            if held is not None and (held.stage, held.rank, held.sha) == (stage, rank, sha):
+            held = self._held.get(self._heap[0][3])
+            if held is not None and self._entry(held) == self._heap[0]:
                 return held
             heapq.heappop(self._heap)
         return None
@@ -501,6 +534,10 @@ class BuildQueue:
         """The stage the build is at: the best job's."""
         job = self._top()
         return job.stage if job is not None else None
+
+    def urgent_count(self) -> int:
+        """How many jobs waiting are urgent."""
+        return sum(1 for j in self._held.values() if urgent(j))
 
     def urgent_first(self) -> bool:
         """Whether the best job waiting is an urgent one."""
@@ -543,6 +580,23 @@ class VectorIndex:
         self._spent = {"cpu_sec": 0.0, "held_sec": 0.0}
         self._since = time.monotonic()
         self._recent: deque = deque(maxlen=RATE_COMMITS)       # (texts, seconds) a commit
+        # What the build is doing and for how long, so a stall can say why
+        # (build_health): the last commit, the last one that held urgent
+        # work, what the build thread waits on, and the watchdog's looks.
+        self._first_writes: dict[str, float] = {}    # a package's evidence folder -> its first write
+        self._first_lock = threading.Lock()
+        self._started = time.monotonic()
+        self._last_commit: Optional[float] = None
+        self._last_commit_wall: Optional[float] = None
+        self._last_urgent_commit: Optional[float] = None
+        self._urgent_commits = 0
+        self._urgent_inflight = False
+        self._urgent_idle_at = time.monotonic()
+        self._wait: Optional[tuple[str, float]] = None
+        self._watch_fires = 0
+        self._last_fire = 0.0
+        self._stuck_waits = 0
+        self._watcher: Optional[threading.Thread] = None
         self.build = self._read_build()
         self._load()
         self.store.listeners.append(self._on_apply)
@@ -557,6 +611,8 @@ class VectorIndex:
     def _start(self) -> None:
         self._worker = threading.Thread(target=self._embed_loop, name="knowledge-vectors", daemon=True)
         self._worker.start()
+        self._watcher = threading.Thread(target=self._watch, name="knowledge-vectors-watch", daemon=True)
+        self._watcher.start()
         self._queue_missing()
 
     def attach(self, embedder: Optional[emb.Embedder]) -> bool:
@@ -654,7 +710,7 @@ class VectorIndex:
         stage = next_stage(items, o, sections)
         if stage is None:
             return None
-        return Job(o, doc["_key"], summary["sha256"], build_rank(doc), stage, sections)
+        return Job(o, doc["_key"], summary["sha256"], build_rank(doc, self._first_write), stage, sections)
 
     def _on_generation(self, gen: int, replaced: list[int]) -> None:
         entries = [e for e in self.store.external_entries(VECS) if int(e["gen"]) == gen]
@@ -703,6 +759,11 @@ class VectorIndex:
         """Whether the item's vectors exist for its current content."""
         items = self.spaces.get(self.item_space_id or "")
         return items is not None and items.has(ordinal, WHOLE)
+
+    def item_rows(self, ordinal: int) -> int:
+        """How many vectors the item has for its current content."""
+        items = self.spaces.get(self.item_space_id or "")
+        return len(items.props.get(ordinal, ())) if items is not None else 0
 
     def item_complete(self, ordinal: int, sections: int) -> bool:
         """Whether every vector the item can have exists for its current
@@ -754,22 +815,131 @@ class VectorIndex:
                 o, doc = decode_doc(v.value)
                 summary = item_texts.embedded_summary(doc) if doc.get("_kind") == kinds.ITEM else None
                 if summary:
-                    found.append((o, doc["_key"], summary["sha256"], build_rank(doc),
-                                  int(summary.get("sections") or 0)))
+                    found.append((o, doc, summary["sha256"], int(summary.get("sections") or 0)))
         with self._lock:
             items = self.spaces.get(self.item_space_id)
             jobs = []
-            for o, path, sha, rank, sections in found:
+            # Every package's first write is known before any rank is made.
+            for _, doc, _, _ in found:
+                build_rank(doc, self._first_write)
+            for o, doc, sha, sections in found:
+                path = doc["_key"]
                 if path in self._sizes:
                     continue
                 self._size(path, (o, sections))
                 stage = next_stage(items, o, sections)
                 if stage is not None:
-                    jobs.append(Job(o, path, sha, rank, stage, sections))
+                    jobs.append(Job(o, path, sha, build_rank(doc, self._first_write), stage, sections))
             with self._todo_cond:
                 for job in jobs:
                     self._items_todo.again(job)
                 self._todo_cond.notify_all()
+
+    def _first_write(self, path: str, at: float) -> float:
+        """The first write of the package whose evidence `path` is in: the
+        earliest any of its items has been seen written (first come, first
+        served)."""
+        folder = paths.evidence_folder_of(path)
+        if folder is None:
+            return at
+        with self._first_lock:
+            held = self._first_writes.get(folder)
+            if held is None or at < held:
+                self._first_writes[folder] = held = at
+            return held
+
+    def _set_wait(self, what: Optional[str]) -> None:
+        """Record what the build thread waits on now (None: nothing), the
+        time kept while it is the same thing."""
+        if what is None:
+            self._wait = None
+        elif self._wait is None or self._wait[0] != what:
+            self._wait = (what, time.monotonic())
+
+    def requeue_urgent(self) -> int:
+        """Look again for the urgent evidence items that lack vectors and
+        have no job waiting, as the start scan does for every item, and
+        queue them. How many were queued that were not already waiting."""
+        found = []
+        with self.store.reading() as lsn:
+            for lo, hi in ((b"/work/", b"/work0"), (b"/packages/", b"/packages0")):
+                for v in self.store.scan(DOCS, lo, hi, lsn):
+                    if v.value is None:
+                        continue
+                    o, doc = decode_doc(v.value)
+                    if doc.get("_kind") != kinds.ITEM or not paths.is_urgent_evidence(str(doc.get("_key"))):
+                        continue
+                    summary = item_texts.embedded_summary(doc)
+                    if summary:
+                        found.append((o, doc, summary["sha256"], int(summary.get("sections") or 0)))
+        queued = 0
+        with self._lock:
+            items = self.spaces.get(self.item_space_id or "")
+            jobs = []
+            for _, doc, _, _ in found:
+                build_rank(doc, self._first_write)
+            for o, doc, sha, sections in found:
+                self._size(doc["_key"], (o, sections))
+                stage = next_stage(items, o, sections)
+                if stage is not None:
+                    jobs.append(Job(o, doc["_key"], sha, build_rank(doc, self._first_write), stage, sections))
+            with self._todo_cond:
+                for job in jobs:
+                    held = self._items_todo._held.get(job.o)
+                    if held is None or held.sha != job.sha:
+                        queued += 1
+                    self._items_todo.again(job)
+                self._todo_cond.notify_all()
+        return queued
+
+    def _watch(self) -> None:
+        while True:
+            with self._todo_cond:
+                if self._stop:
+                    return
+                self._todo_cond.wait(WATCHDOG_LOOK_SEC)
+                if self._stop:
+                    return
+            try:
+                self.look_for_stall()
+            except Exception:
+                log.exception("the vector build's watchdog failed")
+
+    def look_for_stall(self, now: Optional[float] = None) -> bool:
+        """The watchdog's one look: urgent jobs are queued (or being
+        embedded) and nothing urgent has been committed for WATCHDOG_SEC, so
+        the items that lack vectors are looked for again, as at start, and
+        the build's state logged. True when it did."""
+        now = time.monotonic() if now is None else now
+        with self._todo_cond:
+            waiting = self._items_todo.urgent_count() + (1 if self._urgent_inflight else 0)
+            if self.paused or waiting == 0:
+                self._urgent_idle_at = now
+                return False
+            since = max(self._last_urgent_commit or 0.0, self._urgent_idle_at)
+            if now - since < WATCHDOG_SEC or now - self._last_fire < WATCHDOG_SEC:
+                return False
+            self._last_fire = now
+            self._watch_fires += 1
+            state = self.stall_state(now)
+        queued = self.requeue_urgent()
+        log.warning("the vector build has committed nothing urgent for %.0f s with %d urgent job(s) "
+                    "waiting (%s); looked again for evidence missing vectors and queued %d",
+                    now - since, waiting, state, queued)
+        return True
+
+    def stall_state(self, now: Optional[float] = None) -> str:
+        """In words: the last commit and what the build thread waits on."""
+        now = time.monotonic() if now is None else now
+        last = ("no commit since the engine started" if self._last_commit is None
+                else f"last commit {now - self._last_commit:.0f} s ago")
+        if self._wait is not None:
+            on = f"the build thread has waited {now - self._wait[1]:.0f} s on {self._wait[0]}"
+        elif self._working:
+            on = "the build thread is embedding"
+        else:
+            on = "the build thread waits on nothing queued"
+        return f"{last}; {on}"
 
     def set_paused(self, paused: bool) -> None:
         with self._todo_cond:
@@ -795,7 +965,10 @@ class VectorIndex:
         while True:
             with self._todo_cond:
                 while not self._stop and (self._waits() or not (self._todo or self._items_todo)):
+                    self._set_wait("the pace hold" if self._waits() and (self._todo or self._items_todo)
+                                   else "Settings, indexing paused" if self.paused else "nothing queued")
                     self._todo_cond.wait(1.0)
+                self._set_wait(None)
                 if self._stop:
                     return
                 # Jobs in the queue's order, several short ones together,
@@ -817,6 +990,7 @@ class VectorIndex:
                     for o in list(self._todo)[:emb.INGEST_BATCH]:
                         batch.append((o, *self._todo.pop(o)))
                 self._stage = jobs[0].stage if jobs else None
+                self._urgent_inflight = bool(jobs) and urgent(jobs[0])
                 self._working = True
             try:
                 if jobs:
@@ -828,38 +1002,71 @@ class VectorIndex:
                 log.exception("embedding failed")
             finally:
                 self._working = False
+                self._urgent_inflight = False
+                self._set_wait(None)
                 self._stage = None
+
+    def _embedded(self, batch: list[str], workers: int) -> list[array]:
+        """One batch's vectors from the embedding thread. The wait has no
+        end of its own, so it is looked at every EMBED_STUCK_SEC: logged,
+        and when the embedding thread has died it is started again and the
+        batch given to it again (the first answer is the one kept). A thread
+        that is only slow is waited for, never abandoned."""
+        box: dict = {}
+        done = threading.Event()
+
+        def finished(vectors, error):
+            if not done.is_set():
+                box["v"], box["e"] = vectors, error
+                done.set()
+        self.queue.submit(batch, emb.INGEST, "passage", finished, workers=workers)
+        began = time.monotonic()
+        self._set_wait("the embedding queue")
+        while not done.wait(min(EMBED_STUCK_SEC, 1.0)):
+            if self._stop:
+                raise _Closing()
+            if time.monotonic() - began < EMBED_STUCK_SEC:
+                continue
+            began = time.monotonic()
+            self._stuck_waits += 1
+            alive = self.queue.alive()
+            log.warning("the build has waited %.0f s or more on the embedding queue (%s); %s",
+                        EMBED_STUCK_SEC, "the embedding thread is running" if alive else
+                        "the embedding thread is gone", "waiting on" if alive else "starting it again")
+            if not alive:
+                self.queue.revive()
+                self.queue.submit(batch, emb.INGEST, "passage", finished, workers=workers)
+        self._set_wait(None)
+        if box.get("e") is not None:
+            raise box["e"]
+        return box["v"]
 
     def _embed_texts(self, texts: list[str], urgent_only: bool = False) -> list[array]:
         """Every text's vector, as ingest batches behind any query, each
         followed by its rest (`lanes.BUILD_SHARE`), waiting while the pace holds;
         `_Closing` when the engine closes meanwhile. The rest is this
         thread's, never the embedding thread's, so a query never waits
-        behind it."""
+        behind it. Urgent texts (a package's evidence) are embedded
+        URGENT_THREADS batches at once with no rest: the build is back to
+        its share the moment no urgent job is queued."""
         out: list[array] = []
-        for i in range(0, len(texts), emb.INGEST_BATCH):
-            box: dict = {}
-            done = threading.Event()
-
-            def finished(vectors, error, box=box, done=done):
-                box["v"], box["e"] = vectors, error
-                done.set()
+        workers = URGENT_THREADS if urgent_only else 1
+        step = emb.INGEST_BATCH * workers
+        for i in range(0, len(texts), step):
             before = self.queue.ingest_cpu
-            self.queue.submit(texts[i:i + emb.INGEST_BATCH], emb.INGEST, "passage", finished)
-            done.wait()
-            if box.get("e") is not None:
-                raise box["e"]
-            out.extend(box["v"])
+            out.extend(self._embedded(texts[i:i + step], workers))
             cpu = max(0.0, self.queue.ingest_cpu - before)
-            rest_until = time.monotonic() + lanes.rest_for(cpu)
+            rest_until = time.monotonic() + (0.0 if urgent_only else lanes.rest_for(cpu))
             self._spent["cpu_sec"] += cpu
             with self._todo_cond:
                 while not self._stop and (self.paused or (self.held and not urgent_only)
                                           or time.monotonic() < rest_until):
                     held, waited = self.paused or (self.held and not urgent_only), time.monotonic()
+                    self._set_wait("the pace hold" if held else "its rest (the background share)")
                     self._todo_cond.wait(1.0 if held else max(0.0, rest_until - time.monotonic()))
                     if held:
                         self._spent["held_sec"] += time.monotonic() - waited
+                self._set_wait(None)
                 if self._stop:
                     raise _Closing()
         return out
@@ -921,6 +1128,24 @@ class VectorIndex:
                 "items_done": done["items"], "texts_done": done["texts"], "share": lanes.BUILD_SHARE,
                 "texts_per_sec": round(rate, 2) if rate else None,
                 "seconds_left": 0 if not working else (round(texts / rate) if rate else None)}
+
+    def stall_report(self) -> dict:
+        """Why a stalled build is stalled: its last commit, what the build
+        thread waits on and for how long, the urgent jobs waiting, and the
+        watchdog's looks. Kept apart from `build_health` (what Settings
+        shows), since its times change with every look."""
+        with self._todo_cond:
+            urgent_waiting = self._items_todo.urgent_count() + (1 if self._urgent_inflight else 0)
+            now = time.monotonic()
+            wait = self._wait
+            working = self._working
+        return {"last_commit_at": self._last_commit_wall,
+                "last_commit_age_sec": (round(now - self._last_commit, 1)
+                                        if self._last_commit is not None else None),
+                "urgent_waiting": urgent_waiting, "urgent_commits": self._urgent_commits,
+                "waiting_on": wait[0] if wait else ("embedding" if working else "nothing queued"),
+                "waiting_sec": round(now - wait[1], 1) if wait else None,
+                "watchdog_fires": self._watch_fires, "stuck_waits": self._stuck_waits}
 
     def _texts_of(self, job: Job) -> Optional[list[tuple[int, str]]]:
         """The (prop, text) a job embeds, those already embedded for this
@@ -1007,6 +1232,7 @@ class VectorIndex:
         written: set[int] = set()
 
         def prepare(lsn: int) -> list[Op]:
+            self._set_wait("committing")
             written.clear()
             ops = []
             for job, made in rows:
@@ -1026,14 +1252,24 @@ class VectorIndex:
                              "cpu_sec": round(self.build["cpu_sec"] + self._spent["cpu_sec"], 6),
                              "busy_sec": round(self.build["busy_sec"] + spent, 6)})
             return ops + [Op(META, BUILD_KEY, canonical(progress))]
+        self._set_wait("the store's commit lock")
         with lanes.foreground():
             self.store.commit(prepare=prepare)
+        self._set_wait(None)
         if not progress:
             return set()
+        self._committed(urgent_rows=any(job.o in written and urgent(job) for job, _ in rows))
         self._recent.append((progress["texts"] - self.build["texts"], progress["busy_sec"] - self.build["busy_sec"]))
         self.build = progress
         self._since, self._spent = time.monotonic(), {"cpu_sec": 0.0, "held_sec": 0.0}
         return written
+
+    def _committed(self, urgent_rows: bool = False) -> None:
+        """A commit of vectors landed."""
+        self._last_commit, self._last_commit_wall = time.monotonic(), time.time()
+        if urgent_rows:
+            self._last_urgent_commit = self._last_commit
+            self._urgent_commits += 1
 
     def _embed_batch(self, batch: list[tuple[int, str, str]]) -> None:
         docs = []
@@ -1059,6 +1295,7 @@ class VectorIndex:
             ops.append(Op(VECS, vec_key(self.space_id, o, prop), vector.tobytes()))
         if ops:
             self.store.commit(ops)
+            self._committed()
             self.embedded += len(ops)
 
     def wait_idle(self, timeout: float = 10.0) -> bool:
@@ -1244,7 +1481,8 @@ class VectorIndex:
                                   **({"items": s.items()} if is_item_space(name) else {})}
                            for name, s in self.spaces.items()},
                 "waiting": self.pending(), "embedded": self.embedded,
-                "items_embedded": self.items_embedded, "build": self.build_health()}
+                "items_embedded": self.items_embedded, "build": self.build_health(),
+                "stall": self.stall_report()}
 
     def close(self) -> None:
         with self._todo_cond:

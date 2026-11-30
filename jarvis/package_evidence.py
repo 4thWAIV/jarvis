@@ -30,7 +30,7 @@ the item came, never guessed by a model (`knowledge_state`). The evidence is
 indexed urgently (`index_now`: read into the engine by the content child's
 own reader at once; its vectors ahead of the background build,
 vectors.build_rank), and `wait_indexed` waits for every item, its vectors
-included, at most INDEX_WAIT_SEC, then the run is in Error. Once indexed,
+included, as long as it makes progress (`_wait_for`), then the run is in Error. Once indexed,
 the package's own record, `<package id>.evidence` in the package's folder,
 names every stored file and every record gathered, which the engine makes
 its reference links (`link`).
@@ -58,8 +58,15 @@ KNOWS, HAD_ACCESS, PROBABLY_NOT = "knows", "had_access", "probably_does_not_know
 STATES = (KNOWS, HAD_ACCESS, PROBABLY_NOT)
 # The manifest's row types beside the fourteen handoff types.
 JARVIS_TYPE, SENDER_ANSWER = "jarvis", "sender_answer"
-# Urgent indexing may take up to 10 minutes before Error (approved by Tim 2026-11-19).
-INDEX_WAIT_SEC = 10 * 60.0
+# The wait for the evidence to be indexed is judged by progress, never by a
+# fixed time (a 2,300-text package needs what it needs, a stalled engine
+# should fail at once): it ends in Error, naming the engine's state, when
+# nothing has moved for this long (no item gaining a vector or being read,
+# and no urgent commit in the engine).
+INDEX_STALL_SEC = 120.0
+# A backstop only, against a wait that makes progress forever: the longest
+# a run waits for its evidence in all, however it is moving.
+INDEX_BOUND_SEC = 2 * 60 * 60.0
 INDEX_LOOK_SEC = 1.0
 RECORD_TYPE = "evidence"
 
@@ -125,7 +132,16 @@ class Place:
 
 
 def write_file(target: Path, data: bytes) -> tuple[str, int]:
-    """A file written whole, in one rename: its SHA-256 and size."""
+    """A file written whole, in one rename: its SHA-256 and size. A file
+    already holding exactly these bytes is left as it is (same modified
+    time), so a rerun's gather of unchanged evidence changes nothing the
+    engine would read again and its vectors stay."""
+    sha = hashlib.sha256(data).hexdigest()
+    try:
+        if target.stat().st_size == len(data) and target.read_bytes() == data:
+            return sha, len(data)
+    except OSError:
+        pass
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.part")
     tmp.write_bytes(data)
@@ -297,6 +313,9 @@ class Waiting:
     """What is still not indexed, and why it cannot be."""
     paths: list[str] = field(default_factory=list)
     off: bool = False               # no embedding model: said when the wait ends
+    # What has been made so far (items read, items complete): with the
+    # engine's count of urgent commits, the wait's progress is any change.
+    progress: tuple = (0, 0)
 
 
 def not_indexed(items: list[str], uds=None, text_only: tuple = (),
@@ -312,12 +331,16 @@ def not_indexed(items: list[str], uds=None, text_only: tuple = (),
     from jarvis.knowledge_content import WRITER
     uds = uds or records.uds()
     out = Waiting()
+    read = complete = 0
     for path in items:
         item = uds.get(WRITER, path, {Stream.DATA, Stream.VECTORS})
         if item is None or (item.data or {}).get("state") == "pending":
             out.paths.append(path)
             continue
+        read += 1
         made = item.vectors
+        if made is not None and made.get("complete"):
+            complete += 1
         if not vectors or made is None or any(part in path for part in text_only):
             continue
         if made.get("state") == "off":
@@ -325,7 +348,35 @@ def not_indexed(items: list[str], uds=None, text_only: tuple = (),
             out.paths.append(path)
         elif not made.get("complete"):
             out.paths.append(path)
+    out.progress = (read, complete)
     return out
+
+
+def engine_build(uds=None) -> dict:
+    """The engine's vector build as `/v1/health` gives it (state, texts
+    waiting, pass, with `stall`'s last commit, what its build thread waits
+    on and its urgent commits, merged in); empty when it cannot be read."""
+    try:
+        status, payload = (uds or records.uds()).transport.request("GET", "/v1/health", None, 5.0)
+    except Exception:  # noqa: BLE001 - a wait that cannot ask the engine goes by the items alone
+        return {}
+    vectors = (payload or {}).get("vectors") if status == 200 and isinstance(payload, dict) else None
+    if not isinstance(vectors, dict) or not isinstance(vectors.get("build"), dict):
+        return {}
+    return {**vectors["build"], **(vectors.get("stall") or {})}
+
+
+def build_state(build: dict) -> str:
+    """The engine's build state in plain words, for an Error's reason."""
+    if not build:
+        return "The engine's index build could not be read."
+    age = build.get("last_commit_age_sec")
+    last = "it has made no commit since it started" if age is None else f"its last commit was {age:g} s ago"
+    waits = build.get("waiting_sec")
+    on = f"its build thread is waiting on {build.get('waiting_on')}" + (f" for {waits:g} s" if waits else "")
+    return (f"The engine's index build is {build.get('state')}: {build.get('texts_waiting')} text(s) "
+            f"waiting (pass {build.get('pass')}), {build.get('urgent_waiting')} urgent job(s) queued; "
+            f"{last}; {on}.")
 
 
 SLEEP: Callable[[float], None] = time.sleep
@@ -338,55 +389,77 @@ def wait_indexed(place: Place, step: str, uds=None, text_only: tuple = (),
     vectors included unless `vectors` is False (a step after gather, which
     waited for every vector of the evidence it gathered: what was written
     since is waited for only until its text is read), at most
-    INDEX_WAIT_SEC; then the run is in Error (package_jobs.Blocked). The
-    wait is timed in the step's report (run_report.wait). The items'
-    paths."""
+    as long as it is making progress (`_wait_for`); then the run is in Error
+    (package_jobs.Blocked). The wait is timed in the step's report
+    (run_report.wait). The items' paths."""
     from jarvis import run_report
     with run_report.wait("indexing", f"{step}: the evidence"
-                         + ("" if vectors else ", words only")):
-        return _wait_indexed(place, step, uds, text_only, vectors)
+                         + ("" if vectors else ", words only")) as extra:
+        return _wait_indexed(place, step, uds, text_only, vectors, extra)
 
 
 def wait_lost_vectors(place: Place, step: str, items: list[str], uds=None) -> list[str]:
     """A reused gather's evidence (`items`, the package's record's
     `gathered`) given back the vectors it has lost since it was gathered (an
     engine rebuild, the embedding model installed again): waited for as a
-    fresh gather waits for them, at most INDEX_WAIT_SEC, then the run is in
-    Error; never research on evidence its meaning is missing from. The
+    fresh gather waits for them (`_wait_for`), then the run is in Error;
+    never research on evidence its meaning is missing from. The
     wait is named in the step's report (run_report.wait) only when there is
     one. The items that had lost their vectors."""
     from jarvis import run_report
     lost = not_indexed(list(items), uds).paths
     if lost:
         with run_report.wait("indexing", f"{step}: the evidence's meaning, lost since it "
-                             f"was gathered", items=len(lost)):
-            _wait_for(step, lost, uds, (), True)
+                             f"was gathered", items=len(lost)) as extra:
+            _wait_for(step, lost, uds, (), True, extra)
     return lost
 
 
-def _wait_indexed(place: Place, step: str, uds, text_only: tuple, vectors: bool) -> list[str]:
-    return _wait_for(step, index_now(place, uds), uds, text_only, vectors)
+def _wait_indexed(place: Place, step: str, uds, text_only: tuple, vectors: bool,
+                  extra: Optional[dict] = None) -> list[str]:
+    return _wait_for(step, index_now(place, uds), uds, text_only, vectors, extra)
 
 
-def _wait_for(step: str, items: list[str], uds, text_only: tuple, vectors: bool) -> list[str]:
+def _wait_for(step: str, items: list[str], uds, text_only: tuple, vectors: bool,
+              extra: Optional[dict] = None) -> list[str]:
+    """Wait until every item is indexed. Judged by progress: the wait goes
+    on while items are being read or completed, or the engine commits
+    urgent vectors (the package may be behind an older one), and ends in
+    Error (Blocked), naming the engine's build state (also kept in `extra`,
+    the wait's record in timing.json), when none of that has moved for
+    INDEX_STALL_SEC, or at INDEX_BOUND_SEC in all."""
     from jarvis.package_jobs import Blocked
-    started = CLOCK()
+    started = moved = CLOCK()
+    last = None
     while True:
         waiting = not_indexed(items, uds, text_only, vectors)
         if not waiting.paths:
             return items
-        if CLOCK() - started >= INDEX_WAIT_SEC:
-            why = (" No embedding model is installed, so their meaning is never indexed."
+        now = CLOCK()
+        build = engine_build(uds)
+        mark = (waiting.progress, build.get("urgent_commits"))
+        if mark != last:
+            last, moved = mark, now
+        stalled = now - moved >= INDEX_STALL_SEC
+        if stalled or now - started >= INDEX_BOUND_SEC:
+            state = build_state(build)
+            cause = (f"nothing was indexed for {INDEX_STALL_SEC / 60:g} minutes" if stalled else
+                     f"the evidence was still being indexed after {INDEX_BOUND_SEC / 3600:g} hours, "
+                     f"the longest a run waits")
+            if extra is not None:
+                extra.update({"engine": build, "why": cause, "engine_state": state})
+            off = (" No embedding model is installed, so their meaning is never indexed."
                    if waiting.off else "")
             raise Blocked(step, f"{len(waiting.paths)} of the package's {len(items)} evidence "
-                          f"file(s) were not indexed within 10 minutes.{why}",
+                          f"file(s) were not indexed: {cause}.{off} {state}",
                           f"JARVIS read the evidence into the knowledge engine at once and "
-                          f"waited 10 minutes for its words{' and meaning' if vectors else ''} to be indexed "
+                          f"waited for its words{' and meaning' if vectors else ''} to be indexed, "
+                          f"as long as the engine kept making progress "
                           f"(still waiting: {', '.join(waiting.paths[:5])}).",
                           "Install the embedding model (Settings, Knowledge), then a new run."
                           if waiting.off else
-                          "Check Settings, Knowledge (indexing on, the engine running); once "
-                          "it indexes, a new run.")
+                          "Check Settings, Knowledge (indexing on, the engine running; the "
+                          "state above says what its build waits on); once it indexes, a new run.")
         SLEEP(INDEX_LOOK_SEC)
 
 

@@ -20,6 +20,7 @@ Text is capped at `TEXT_MAX` characters with Markdown syntax removed.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import itertools
 import logging
@@ -137,16 +138,46 @@ class EmbeddingQueue:
         # The CPU the ingest batches have taken on this thread, in seconds:
         # the build rests in proportion to it (lanes.BUILD_SHARE).
         self.ingest_cpu = 0.0
+        self._pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
         self._thread = threading.Thread(target=self._run, name="knowledge-embed", daemon=True)
         self._thread.start()
 
     def submit(self, texts: list[str], priority: int, purpose: str,
-               done: Callable[[Optional[list[array]], Optional[BaseException]], None]) -> None:
-        """Queue one batch; ingest batches hold at most `INGEST_BATCH` texts,
-        so the caller splits them."""
-        if priority == INGEST and len(texts) > INGEST_BATCH:
-            raise ValueError(f"an ingest batch holds at most {INGEST_BATCH} texts")
-        self._q.put((priority, next(self._seq), texts, purpose, done))
+               done: Callable[[Optional[list[array]], Optional[BaseException]], None],
+               workers: int = 1) -> None:
+        """Queue one batch; ingest batches hold at most `INGEST_BATCH` texts
+        for each of `workers`, so the caller splits them. With more than one
+        worker the batch is split and its parts embedded side by side (the
+        embedder's calls are thread-safe), one part to a thread."""
+        if priority == INGEST and len(texts) > INGEST_BATCH * workers:
+            raise ValueError(f"an ingest batch holds at most {INGEST_BATCH * workers} texts")
+        self._q.put((priority, next(self._seq), texts, purpose, done, workers))
+
+    def alive(self) -> bool:
+        """Whether the embedding thread runs."""
+        return self._thread.is_alive()
+
+    def revive(self) -> bool:
+        """Start the embedding thread again if it has died. True when it was."""
+        if self._thread.is_alive():
+            return False
+        self._thread = threading.Thread(target=self._run, name="knowledge-embed", daemon=True)
+        self._thread.start()
+        return True
+
+    def _embed_parts(self, texts: list[str], purpose: str, workers: int) -> list[array]:
+        """`texts` embedded in up to `workers` parts at once, in order."""
+        if workers <= 1 or len(texts) <= 1:
+            return self.embedder.embed(list(texts), purpose)
+        size = -(-len(texts) // workers)
+        parts = [texts[i:i + size] for i in range(0, len(texts), size)]
+        if self._pool is None:
+            self._pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix="knowledge-embed-part")
+        out: list[array] = []
+        for found in self._pool.map(lambda part: self.embedder.embed(list(part), purpose), parts):
+            out.extend(found)
+        return out
 
     def embed_now(self, texts: list[str], timeout: float, purpose: str = "query") -> Optional[list[array]]:
         """A query's embeddings ahead of every waiting ingest batch, or None
@@ -172,7 +203,7 @@ class EmbeddingQueue:
         # class slowed a batch to about three times its CPU, so the build
         # took a third of its share and ran at a passage a second.
         while True:
-            priority, _, texts, purpose, done = self._q.get()
+            priority, _, texts, purpose, done, workers = self._q.get()
             if texts is None:
                 return
             try:
@@ -181,7 +212,7 @@ class EmbeddingQueue:
                 else:
                     began = time.thread_time()
                     try:
-                        vectors = self.embedder.embed(list(texts), purpose)
+                        vectors = self._embed_parts(texts, purpose, workers)
                     finally:
                         self.ingest_cpu += time.thread_time() - began
                 self.batches.append((priority, len(texts)))
@@ -190,5 +221,7 @@ class EmbeddingQueue:
                 done(None, e)
 
     def close(self) -> None:
-        self._q.put((-1, -1, None, "", None))
+        self._q.put((-1, -1, None, "", None, 1))
         self._thread.join(timeout=5)
+        if self._pool is not None:
+            self._pool.shutdown(wait=False)
