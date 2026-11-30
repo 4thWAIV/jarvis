@@ -202,10 +202,7 @@ def _run_folder(tmp_path):
     return package_jobs.folder_of({"work": "w-1", "package": "p-1", "run": "run-1"})
 
 
-def test_a_package_run_folder_gets_its_own_file_and_its_json_and_deck_copies_are_not_indexed(engine, tmp_path):
-    _, uds = engine
-    run = _run_folder(tmp_path)
-    assert (run / ".deniceignore").read_text() == ignore_rules.RUN_FOLDER
+def _fill(run):
     (run / "research.md").write_text("# Research\nthe words\n")
     (run / "prep.md").write_text("# Prep\nmore\n")
     (run / "script.yaml").write_text("slides:\n- id: s1\n")
@@ -218,11 +215,78 @@ def test_a_package_run_folder_gets_its_own_file_and_its_json_and_deck_copies_are
                  "presentation-data.js", "package.json", "story.json"):
         (built / name).write_text("// generated\n")
     (built / "SKILL.md").write_text("# Skill\nthe deck's own skill\n")
-    root = kc.Root("/work", os.path.realpath(data_paths.work_dir()), "text", "untrusted", shares=True)
+
+
+KEPT = ("research.md", "prep.md", "script.yaml", "outline.yaml", "deck-built/1/compiled/p/SKILL.md")
+
+
+def _roots_made(prefix):
+    return {r.prefix: r for r in kc.jarvis_roots()}[prefix]
+
+
+def test_a_new_run_folder_has_no_file_of_its_own_and_its_json_and_deck_copies_are_not_indexed(engine):
+    _, uds = engine
+    run = _run_folder(None)
+    _fill(run)
+    root = _roots_made("/work")
+    assert not (run / ".deniceignore").exists()
+    assert (Path(root.path) / ".deniceignore").read_text() == ignore_rules.WORK_ROOT
     found = sorted(_index_all(kc.Indexer(uds), root))
     base = "w-1/packages/p-1/runs/run-1/"
-    assert found == sorted(base + n for n in ("research.md", "prep.md", "script.yaml", "outline.yaml",
-                                              "deck-built/1/compiled/p/SKILL.md"))
+    assert found == sorted(base + n for n in KEPT)
+
+
+def test_a_run_folder_made_before_the_root_file_is_ignored_the_same(engine):
+    _, uds = engine
+    run = data_paths.work_dir() / "w-1" / "packages" / "p-1" / "runs" / "run-0"
+    run.mkdir(parents=True)
+    _fill(run)
+    assert not (data_paths.work_dir() / ".deniceignore").exists()
+    root = _roots_made("/work")
+    found = sorted(_index_all(kc.Indexer(uds), root))
+    assert found == sorted("w-1/packages/p-1/runs/run-0/" + n for n in KEPT)
+
+
+def test_a_package_with_no_work_item_is_ignored_the_same(engine):
+    from jarvis import package_jobs
+    _, uds = engine
+    run = package_jobs.folder_of({"package": "p-2", "run": "run-1"})
+    _fill(run)
+    root = _roots_made("/packages")
+    assert (Path(root.path) / ".deniceignore").read_text() == ignore_rules.PACKAGE_ROOT
+    found = sorted(_index_all(kc.Indexer(uds), root))
+    assert found == sorted("p-2/runs/run-1/" + n for n in KEPT)
+
+
+def test_the_root_rule_does_not_reach_files_outside_run_folders(engine):
+    work = data_paths.work_dir()
+    (work / "w-1" / "packages" / "p-1").mkdir(parents=True)
+    ign = kc.skipper(_roots_made("/work"))
+    assert ign.stores("w-1/w-1.json").nothing is False
+    assert ign.stores("w-1/packages/p-1/evidence/files/x.json").nothing is False
+    assert ign.stores("w-1/packages/p-1/runs/run-1/x.json").nothing
+
+
+def test_the_files_written_in_run_folders_before_are_removed_only_when_JARVIS_s(engine):
+    work = data_paths.work_dir()
+    ours = work / "w-1" / "packages" / "p-1" / "runs" / "run-1"
+    mine = work / "w-1" / "packages" / "p-1" / "runs" / "run-2"
+    for d in (ours, mine):
+        d.mkdir(parents=True)
+    (ours / ".deniceignore").write_text(ignore_rules.RUN_FOLDER)
+    (mine / ".deniceignore").write_text(ignore_rules.RUN_FOLDER + "# mine\n")
+    kc.jarvis_roots()
+    assert not (ours / ".deniceignore").exists()
+    assert (mine / ".deniceignore").read_text().endswith("# mine\n")
+
+
+def test_a_person_s_edit_of_a_root_file_is_kept_and_an_older_own_one_is_brought_current(tmp_path):
+    (tmp_path / ".deniceignore").write_text("mine\n")
+    assert ignore_rules.keep_current(tmp_path, "new\n", past=("old\n",)) is False
+    assert (tmp_path / ".deniceignore").read_text() == "mine\n"
+    (tmp_path / ".deniceignore").write_text("old\n")
+    assert ignore_rules.keep_current(tmp_path, "new\n", past=("old\n",)) is True
+    assert (tmp_path / ".deniceignore").read_text() == "new\n"
 
 
 def test_a_person_s_edit_of_a_folders_file_is_never_overwritten(tmp_path):

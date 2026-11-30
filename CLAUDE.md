@@ -3529,10 +3529,14 @@ is editable, and a folder's own file can change any line in it. What no ignore
 file overrides is `repo_read.sensitive_reason` (keys, `.env`, credentials,
 private folders), applied by `knowledge_content.Skipper` before the rules and
 said so in the default file. JARVIS writes its own folders' `.deniceignore`
-where it makes them and never over a person's: a package run's folder
-(`package_jobs.folder_of`: `*.json`, `*.jsonl` and the built deck's copies of
-the renderer `-all`, so the Markdown and the YAML script and outline are
-kept; `ignore_rules.RUN_FOLDER`), and the voice record and the run streams
+where it makes them and never over a person's: one at the top of each
+package root (`data/work`, `data/package`) naming the run folders
+(`ignore_rules.WORK_ROOT`, `PACKAGE_ROOT`: `*.json`, `*.jsonl` and the built
+deck's copies of the renderer `-all`, so the Markdown and the YAML script and
+outline are kept), made or brought current when the content roots are listed
+(`ignore_rules.keep_current`: only a file JARVIS wrote), and the
+per-run-folder files an earlier version wrote removed once a process
+(`remove_own`, by exact text); and the voice record and the run streams
 (`knowledge_content.jarvis_roots`: `* -vectors`, kept by words and not
 embedded by meaning; `ignore_rules.BY_WORDS`). A file's `-vectors` and
 `-graph` are its item's `no_vectors` and `no_graph` data
