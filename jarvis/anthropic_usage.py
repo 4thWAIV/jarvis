@@ -8,7 +8,8 @@ may change: every failure is logged and the last reading kept, never raised.
 
 THE LOGIN
 ---------
-Read from the macOS keychain item Claude Code keeps it in, held in memory for
+Read from the macOS keychain item Claude Code keeps it in (on Windows and
+Linux, its `.credentials.json` login file, read only), held in memory for
 as long as it is good, and read again only when it is about to expire or
 Anthropic turns it away. It is never written anywhere and never logged.
 
@@ -69,6 +70,42 @@ def _read_keychain() -> tuple[str, float, str]:
     return token, expires, subscription
 
 
+def _credentials_path():
+    """Where Claude Code keeps its login off macOS: `.credentials.json` in its
+    config directory (CLAUDE_CONFIG_DIR, else ~/.claude)."""
+    from pathlib import Path
+    from jarvis import env_names
+    root = env_names.read("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
+    return Path(root).expanduser() / ".credentials.json"
+
+
+def _read_credentials_file() -> tuple[str, float, str]:
+    """The same (token, expiry, subscription) from Claude Code's own login
+    file, on Windows and Linux, where it keeps no keychain item. Read only:
+    the file is never written, copied or logged, and the token goes nowhere
+    but Anthropic's usage address, as on macOS."""
+    path = _credentials_path()
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as e:
+        raise UsageUnavailable(f"could not read Claude Code's login file ({type(e).__name__})")
+    try:
+        oauth = json.loads(raw)["claudeAiOauth"]
+        token = str(oauth["accessToken"])
+        expires = float(oauth.get("expiresAt") or 0) / 1000.0
+        subscription = str(oauth.get("subscriptionType") or "")
+    except (ValueError, KeyError, TypeError):
+        raise UsageUnavailable("Claude Code's login file is not the shape it writes")
+    return token, expires, subscription
+
+
+def _read_login() -> tuple[str, float, str]:
+    """Claude Code's login where this platform keeps it: the keychain on
+    macOS, its login file elsewhere."""
+    import sys
+    return _read_keychain() if sys.platform == "darwin" else _read_credentials_file()
+
+
 def _get(token: str) -> dict:
     req = urllib.request.Request(USAGE_URL, headers={
         "Authorization": f"Bearer {token}",
@@ -82,7 +119,7 @@ def _get(token: str) -> dict:
 class UsageClient:
     """Holds the login in memory and asks for the limits."""
 
-    def __init__(self, read_keychain: Callable[[], tuple[str, float, str]] = _read_keychain,
+    def __init__(self, read_keychain: Callable[[], tuple[str, float, str]] = _read_login,
                  get: Callable[[str], dict] = _get, clock: Callable[[], float] = time.time):
         self._read_keychain = read_keychain
         self._get = get

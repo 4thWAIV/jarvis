@@ -104,3 +104,21 @@ def test_the_provider_is_the_service_and_the_subscription_from_the_login():
                             clock=lambda: 1000.0)
     client.fetch()
     assert client.provider() == {"service": "anthropic", "subscription": "max"}
+
+
+def test_off_macos_the_login_is_read_from_claude_codes_login_file(tmp_path, monkeypatch):
+    """Windows and Linux keep no keychain item: Claude Code's own
+    .credentials.json in its config directory, read only."""
+    import json as _json
+    (tmp_path / ".credentials.json").write_text(_json.dumps({"claudeAiOauth": {
+        "accessToken": "tok", "expiresAt": 5_000_000, "subscriptionType": "max"}}))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr("sys.platform", "win32")
+    assert au._read_login() == ("tok", 5000.0, "max")
+
+
+def test_a_missing_login_file_is_unavailable_never_raised_otherwise(tmp_path, monkeypatch):
+    import pytest as _pytest
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    with _pytest.raises(au.UsageUnavailable):
+        au._read_credentials_file()
