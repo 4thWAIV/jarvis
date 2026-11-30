@@ -7,8 +7,18 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from teamserver.models import GITHUB_LOGIN
 
+# Kept here, not imported, because JARVIS's copy of this module
+# (jarvis/github_wire.py) must stand alone. `models.py` imports it from here.
+GITHUB_LOGIN = r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$"
+# A repository is `owner/name`; a name is letters, digits, `.`, `_` and `-`.
+REPO_FULL_NAME = r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}$"
+# What an installation must grant: the App's own manifest asks for exactly
+# these, read-only. A grant of `write` also satisfies `read`.
+REQUIRED_PERMISSIONS = {"metadata": "read", "actions": "read", "checks": "read",
+                        "statuses": "read", "pull_requests": "read",
+                        "contents": "read"}
+REPOS_MAX = 50
 AppState = Literal["not_configured", "ready", "store_key_missing",
                    "credentials_unreadable"]
 RateLevel = Literal["ok", "low", "paused"]
@@ -79,3 +89,49 @@ class GithubStatus(BaseModel):
     installations_observed_at: Optional[datetime] = None
     rate: list[GithubRate] = []
     requests_last_hour: dict[str, int] = {}
+
+
+RepoStatus = Literal["active", "app_removed", "permissions_missing", "unreachable"]
+REPO_STATUSES = ("active", "app_removed", "permissions_missing", "unreachable")
+# The refusals adding or removing a watched repository answers with, and
+# their HTTP status. `github_rate_limited` and `github_unavailable` (503) and
+# `github_app_not_configured` (503) come from the GitHub wrapper.
+REPO_ERRORS = {
+    "app_not_installed": 409,
+    "repo_not_found": 404,
+    "repo_not_in_installation": 409,
+    "permissions_missing": 409,
+    "list_full": 409,
+    "repo_already_watched": 409,
+    "repo_not_watched": 404,
+}
+
+
+class GithubRepoAdd(BaseModel):
+    name: str = Field(pattern=REPO_FULL_NAME,
+                      description="The repository as `owner/name`.")
+
+
+class GithubRepo(BaseModel):
+    """One watched repository. Its numeric GitHub ID is its identity: the
+    owner and name are what it is called now and follow a rename."""
+    repo_id: int
+    owner: str
+    name: str
+    full_name: str
+    installation_id: int
+    status: RepoStatus
+    added_by: int
+    added_at: datetime
+    last_delivery_at: Optional[datetime] = None
+    last_reconciled_at: Optional[datetime] = None
+
+
+class GithubRepoList(BaseModel):
+    repos: list[GithubRepo]
+    limit: int
+
+
+class GithubRepoRemoved(BaseModel):
+    removed: bool
+    repo_id: int

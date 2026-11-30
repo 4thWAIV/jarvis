@@ -78,6 +78,8 @@ async def init(db: AsyncDatabase) -> str:
         [("user_code", ASCENDING)], unique=True, name="user_code_unique")
     await db.github_app_states.create_index([("purge_at", ASCENDING)],
                                             expireAfterSeconds=0, name="ttl_purge")
+    await db.github_repos.create_index([("full_name_lower", ASCENDING)],
+                                       unique=True, name="full_name_unique")
     await db.audit.create_index([("at", ASCENDING)],
                                 expireAfterSeconds=AUDIT_DAYS * 86400,
                                 name="ttl_audit")

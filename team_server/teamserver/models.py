@@ -8,9 +8,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from teamserver.github_models import GITHUB_LOGIN
 from teamserver.messaging_models import AttachmentCapabilities
 
-GITHUB_LOGIN = r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$"
 Role = Literal["admin", "member"]
 State = Literal["approved", "active", "suspended"]
 
