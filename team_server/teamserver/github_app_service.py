@@ -148,13 +148,13 @@ class GithubAppService:
 
     # -- installations and status --------------------------------------------------
 
-    def _install_link(self) -> Optional[str]:
+    def install_link(self) -> Optional[str]:
         c = self._creds
         return manifest.install_url(self.config, c.slug) if c and c.slug else None
 
     async def refresh_installations(self) -> GithubInstallations:
         raw = await self.client.installations()
-        link = self._install_link() or ""
+        link = self.install_link() or ""
         self._installations = [GithubInstallation(
             id=int(i["id"]), account_login=(i.get("account") or {}).get("login", ""),
             account_type=(i.get("account") or {}).get("type", ""),
@@ -181,7 +181,7 @@ class GithubAppService:
             view = GithubAppView(
                 app_id=c.app_id, slug=c.slug, name=c.name, owner_login=c.owner_login,
                 owner_type=c.owner_type, html_url=c.html_url,
-                install_url=self._install_link(), source=c.source,
+                install_url=self.install_link(), source=c.source,
                 created_at=c.created_at, created_by=c.created_by)
         book = self.client.rates
         rates = [GithubRate(

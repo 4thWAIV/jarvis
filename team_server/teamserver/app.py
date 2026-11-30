@@ -31,9 +31,11 @@ from teamserver.config import Config, ConfigError, load
 from teamserver.errors import Problem, forbidden, unauthenticated
 from teamserver.github import GitHub, RealGitHub
 from teamserver.github_app_service import GithubAppService
+from teamserver import github_repos
 from teamserver.github_models import (GithubAppForgotten, GithubAppStart,
                                       GithubAppStarted, GithubInstallations,
-                                      GithubStatus)
+                                      GithubRepo, GithubRepoAdd, GithubRepoList,
+                                      GithubRepoRemoved, GithubStatus)
 from teamserver.messaging_models import MESSAGE_REQUEST_MAX_BYTES
 from teamserver.models import (DeviceDecided, DeviceDecision, DeviceExchange,
                                DevicePending, DeviceSession, DeviceStart,
@@ -583,6 +585,24 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
                                 p: sessions.Principal = Depends(admin)):
         return GithubAppForgotten(forgotten=await github_app(request).forget(
             database(request), p.github_id))
+
+    @app.get("/api/v1/github/repos", response_model=GithubRepoList, responses=ERRORS)
+    async def github_repo_list(request: Request,
+                               p: sessions.Principal = Depends(principal)):
+        return await github_repos.listing(database(request))
+
+    @app.post("/api/v1/github/repos", response_model=GithubRepo,
+              responses={**LOOKUP_ERRORS, 404: {"model": ErrorBody}})
+    async def github_repo_add(request: Request, body: GithubRepoAdd,
+                              p: sessions.Principal = Depends(admin)):
+        return await github_repos.add(database(request), github_app(request),
+                                      p.github_id, body.name)
+
+    @app.delete("/api/v1/github/repos/{repo_id}", response_model=GithubRepoRemoved,
+                responses={**ERRORS, 404: {"model": ErrorBody}})
+    async def github_repo_remove(request: Request, repo_id: int,
+                                 p: sessions.Principal = Depends(admin)):
+        return await github_repos.remove(database(request), p.github_id, repo_id)
 
     @app.get("/github-app/create/{state}", response_class=HTMLResponse,
              include_in_schema=False)

@@ -52,6 +52,16 @@ An administrator creates the App once per environment, through GitHub's app mani
 
 `GET /api/v1/github/status` (any signed-in member) says whether the App is `ready`, `not_configured`, `store_key_missing` or `credentials_unreadable`, lists the installations it has seen by organization, and gives each installation's rate limit and the App's own, with the requests made in the last hour by purpose. `GET /api/v1/github/app/installations` (administrator) reads the installations from GitHub now. `DELETE /api/v1/github/app` (administrator) forgets the stored App on the team server only; it does not delete the App on GitHub.
 
+### Watched repositories
+
+The list of repositories the team server watches is the `github_repos` collection, one document per repository keyed by its numeric GitHub ID (a rename keeps it). At most 50 repositories.
+
+- `GET /api/v1/github/repos` (any signed-in member) lists them with each one's status, installation, who added it and when.
+- `POST /api/v1/github/repos` (administrator) adds `{"name": "owner/name"}`. The team server asks the App, not the administrator's GitHub account: it finds the installation covering the repository, checks the installation lists it and checks it grants every permission the App asks for. Refusals: `app_not_installed` (409; names the organization still needing the App and gives its install link in `organization` and `install_url`), `repo_not_in_installation` (409, the installation is limited to selected repositories and this is not one), `repo_not_found` (404, the App is installed on every repository of the organization and GitHub has no such repository), `permissions_missing` (409, names them, the owner has not accepted the App's update), `list_full`, `repo_already_watched` (409), and `github_rate_limited` or `github_unavailable` (503).
+- `DELETE /api/v1/github/repos/{repo_id}` (administrator) removes one; `repo_not_watched` (404) when it is not on the list.
+
+Each add and remove writes an audit entry (`github_repo_added`, `github_repo_removed`). Adding does not read any state yet; that arrives with the webhook intake. JARVIS reads no new environment name, and Settings, Team gets its controls in a later piece.
+
 Until the webhook route ships (a later piece), deliveries to `/api/v1/github/webhook` are answered 404 and GitHub records them as failed; redelivery recovers them.
 
 ### Where the credentials are

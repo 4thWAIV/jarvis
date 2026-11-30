@@ -24,12 +24,11 @@ from teamserver import clock, pages
 from teamserver.config import Config
 from teamserver.db import TRANSACTION_PURGE_AFTER
 from teamserver.errors import Problem
+from teamserver.github_models import REQUIRED_PERMISSIONS
 from teamserver.secrets_util import digest, new_secret
 
 STATE_LIFETIME = timedelta(minutes=10)
 NAME_MAX = 34                        # GitHub's limit for an App's name
-PERMISSIONS = {"metadata": "read", "actions": "read", "checks": "read",
-               "statuses": "read", "pull_requests": "read", "contents": "read"}
 # `ping`, `installation` and `installation_repositories` are delivered
 # without being asked for and are not listed.
 EVENTS = ["workflow_run", "workflow_job", "check_run", "check_suite", "status",
@@ -68,7 +67,7 @@ def manifest(config: Config, team_name: str) -> dict:
         # Installable on any account, so each organization can install it;
         # not listed anywhere, found only by its link.
         "public": True,
-        "default_permissions": dict(PERMISSIONS),
+        "default_permissions": dict(REQUIRED_PERMISSIONS),
         "default_events": list(EVENTS),
     }
 
