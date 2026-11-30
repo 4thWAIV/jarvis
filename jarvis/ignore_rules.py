@@ -439,6 +439,33 @@ def for_root(root: str) -> Ignores:
 
 # ── JARVIS's own folders ─────────────────────────────────────────────────
 
+# A package run's folder is `<work>/<item>/packages/<package>/runs/<run>/`, or
+# `<package root>/<package>/runs/<run>/` for a package with no Work item
+# (`package_jobs.folder_of`). The rule for what a run folder does not index
+# is written once at the top of each of those two roots, as patterns that name
+# the run folders, never in the folders themselves.
+_RUN_LINES = (
+    "*.json", "*.jsonl", "deck.js", "deck.css", "presentation.js",
+    "presentation.css", "presentation-data.js", "deck-data.js", "decide.py")
+_RUN_HEAD = """\
+# Written by JARVIS. The patterns name every package run's folder.
+# The program's own output and the copies of JARVIS's renderer a built deck
+# carries are not the run's words: no store reads them. The Markdown and the
+# YAML script and outline are kept.
+"""
+
+
+def _run_rules(under: str) -> str:
+    return _RUN_HEAD + "".join(f"{under}**/{name} -all\n" for name in _RUN_LINES)
+
+
+# `data/work`: <item>/packages/<package>/runs/<run>/; `data/package`:
+# <package>/runs/<run>/.
+WORK_ROOT = _run_rules("*/packages/*/runs/*/")
+PACKAGE_ROOT = _run_rules("*/runs/*/")
+
+# The file JARVIS wrote in each run folder before the root files; recognised
+# by its exact text and removed (`remove_own`).
 RUN_FOLDER = """\
 # Written by JARVIS. This folder is one package run's.
 # The program's own output and the copies of JARVIS's renderer a built deck
@@ -473,4 +500,39 @@ def write_own(folder: Path, text: str) -> bool:
         return True
     except OSError as e:
         log.warning("%s could not be written: %s", target, e)
+        return False
+
+
+def keep_current(folder: Path, text: str, past: tuple[str, ...] = ()) -> bool:
+    """Make `folder`'s `.deniceignore` `text` where it has none, or where it
+    is one JARVIS wrote earlier (exactly one of `past`). A person's edit is
+    never touched. Whether it was written."""
+    target = Path(folder) / DENICE_FILE
+    try:
+        if target.is_symlink():
+            return False
+        if target.exists():
+            old = target.read_text(encoding="utf-8", errors="replace")
+            if old == text or old not in past:
+                return False
+        target.write_text(text, encoding="utf-8")
+        return True
+    except OSError as e:
+        log.warning("%s could not be written: %s", target, e)
+        return False
+
+
+def remove_own(folder: Path, text: str) -> bool:
+    """Remove `folder`'s `.deniceignore` when it is exactly `text`, JARVIS's
+    own; any other is a person's and stays. Whether it was removed."""
+    target = Path(folder) / DENICE_FILE
+    try:
+        if target.is_symlink() or not target.is_file():
+            return False
+        if target.read_text(encoding="utf-8", errors="replace") != text:
+            return False
+        target.unlink()
+        return True
+    except OSError as e:
+        log.warning("%s could not be removed: %s", target, e)
         return False

@@ -156,7 +156,29 @@ def jarvis_roots() -> list[Root]:
             # Kept by its words, not embedded by meaning: JARVIS's own
             # .deniceignore, made where it is missing (a person's is kept).
             ignore_rules.write_own(Path(r.path), ignore_rules.BY_WORDS)
+    for r in found:
+        if r.prefix in ("/work", "/packages") and os.path.isdir(r.path):
+            _keep_run_rules(Path(r.path), r.prefix == "/work")
     return [dataclasses.replace(r, path=os.path.realpath(r.path)) for r in found if os.path.isdir(r.path)]
+
+
+def _keep_run_rules(root: Path, with_items: bool) -> None:
+    """The one `.deniceignore` at the top of a package root that leaves the
+    run folders' program output out of the index, made or brought current
+    (a person's edit is kept), and the per-folder files JARVIS wrote in the
+    run folders before it taken away, once a process."""
+    ignore_rules.keep_current(root, ignore_rules.WORK_ROOT if with_items else ignore_rules.PACKAGE_ROOT,
+                              past=_PAST_RUN_RULES[with_items])
+    if root in _TIDIED:
+        return
+    _TIDIED.add(root)
+    pattern = "*/packages/*/runs/*" if with_items else "*/runs/*"
+    for run in root.glob(pattern):
+        ignore_rules.remove_own(run, ignore_rules.RUN_FOLDER)
+
+
+_TIDIED: set[Path] = set()
+_PAST_RUN_RULES: dict[bool, tuple[str, ...]] = {True: (), False: ()}    # earlier texts of the root files
 
 
 def voice_summary(rel: str, data: bytes) -> Optional[dict]:
