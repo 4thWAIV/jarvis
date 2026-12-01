@@ -62,7 +62,8 @@ def test_an_administrator_adds_a_covered_repository_and_it_is_listed(ready, api)
     assert repo["owner"] == "Nuevco" and repo["name"] == "denice"
     assert repo["installation_id"] == 11 and repo["status"] == "active"
     assert repo["added_by"] == ADMIN.id
-    assert repo["last_delivery_at"] is None and repo["last_reconciled_at"] is None
+    assert repo["last_delivery_at"] is None
+    assert repo["last_reconciled_at"] is not None       # its backfill has read it
     got = listed(c, token).json()
     assert [x["full_name"] for x in got["repos"]] == ["Nuevco/denice"]
     assert got["limit"] == REPOS_MAX

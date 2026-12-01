@@ -22,6 +22,9 @@ REQUIRED_PERMISSIONS = {"metadata": "read", "actions": "read", "checks": "read",
                         "statuses": "read", "pull_requests": "read",
                         "contents": "read"}
 REPOS_MAX = 50
+# What /version offers once the intake is built: the webhook, the snapshot
+# and the change feed.
+GITHUB_CAPABILITY = "github.v1"
 AppState = Literal["not_configured", "ready", "store_key_missing",
                    "credentials_unreadable"]
 RateLevel = Literal["ok", "low", "paused"]
@@ -92,6 +95,8 @@ class GithubStatus(BaseModel):
     installations_observed_at: Optional[datetime] = None
     rate: list[GithubRate] = []
     requests_last_hour: dict[str, int] = {}
+    # Added by the webhook intake: what has been received and repaired.
+    intake: Optional["GithubIntakeStatus"] = None
 
 
 RepoStatus = Literal["active", "app_removed", "permissions_missing", "unreachable"]
@@ -128,6 +133,8 @@ class GithubRepo(BaseModel):
     added_at: datetime
     last_delivery_at: Optional[datetime] = None
     last_reconciled_at: Optional[datetime] = None
+    # Added by the webhook intake (optional fields only).
+    archived: bool = False
 
 
 class GithubRepoList(BaseModel):
@@ -138,3 +145,186 @@ class GithubRepoList(BaseModel):
 class GithubRepoRemoved(BaseModel):
     removed: bool
     repo_id: int
+
+
+# -- the webhook intake ---------------------------------------------------------------
+#
+# Every record below is the latest state of one object. A record's structured
+# fields (IDs, status, conclusion, SHAs, counts, times) are the team server's
+# own facts. Everything GitHub lets other people write (titles, branch and tag
+# names, workflow, job, step and check names, logins, commit messages) is kept
+# apart in the record's `untrusted` map, so a reader treats it as other
+# people's words and never as instructions.
+
+Untrusted = dict[str, str]
+WEBHOOK_PATH = "/api/v1/github/webhook"
+WEBHOOK_MAX_BYTES = 25 * 1024 * 1024        # GitHub's delivery maximum
+RUNS_KEEP_DAYS = 14
+RUNS_KEEP_MAX = 200                         # per repository
+CHECKS_KEEP_DAYS = 14
+PULLS_CLOSED_KEEP_DAYS = 30
+RELEASES_KEEP_MAX = 20
+CHANGES_KEEP_SEC = 3600
+CHANGES_WAIT_MAX = 25
+CHANGES_PAGE_MAX = 500
+SNAPSHOT_PAGE_DEFAULT = 200
+SNAPSHOT_PAGE_MAX = 500
+RecordKind = Literal["repo", "run", "pull", "checks", "release"]
+RECORD_KINDS = ("repo", "run", "pull", "checks", "release")
+CheckSource = Literal["check_run", "check_suite", "status"]
+WebhookResult = Literal["accepted", "duplicate", "ignored", "pong"]
+# The refusals the feed answers with, and their HTTP status.
+FEED_ERRORS = {"snapshot_required": 410, "invalid_cursor": 400}
+
+
+class GithubStep(BaseModel):
+    number: int
+    status: str
+    conclusion: Optional[str] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    untrusted: Untrusted = {}                 # name
+
+
+class GithubJob(BaseModel):
+    job_id: int
+    run_attempt: int
+    status: str
+    conclusion: Optional[str] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    steps: list[GithubStep] = []
+    untrusted: Untrusted = {}                 # name, runner_name
+
+
+class GithubRun(BaseModel):
+    repo_id: int
+    run_id: int
+    workflow_id: Optional[int] = None
+    run_number: Optional[int] = None
+    run_attempt: int
+    event: str
+    head_sha: str
+    status: str                               # GitHub's, or "unknown" for a run seen only through its jobs
+    conclusion: Optional[str] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+    run_started_at: Optional[datetime] = None
+    pull_numbers: list[int] = []
+    jobs: list[GithubJob] = []
+    stub: bool = False
+    untrusted: Untrusted = {}                 # workflow_name, head_branch, display_title, head_commit_message, actor
+
+
+class GithubPull(BaseModel):
+    repo_id: int
+    number: int
+    state: str                                # open | closed
+    draft: bool
+    merged: bool
+    head_sha: str
+    head_repo_id: Optional[int] = None
+    mergeable: Optional[bool] = None          # None until GitHub has computed it
+    mergeable_state: str = "unknown"          # clean, blocked, behind, dirty, unstable, ...
+    review_state: Optional[str] = None        # approved | changes_requested | commented
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+    closed_at: Optional[datetime] = None
+    merged_at: Optional[datetime] = None
+    untrusted: Untrusted = {}                 # title, base_ref, head_ref, author
+
+
+class GithubCheck(BaseModel):
+    key: str                                  # check_run:<id>, check_suite:<id> or status:<context>
+    source: CheckSource
+    status: str
+    conclusion: Optional[str] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+    app_id: Optional[int] = None
+    required: Optional[bool] = None           # None: not known (see docs/team-server.md)
+    untrusted: Untrusted = {}                 # name, app_name, description
+
+
+class GithubChecks(BaseModel):
+    """Every check result GitHub has reported for one commit."""
+    repo_id: int
+    head_sha: str
+    checks: list[GithubCheck]
+    updated_at: Optional[datetime] = None
+
+
+class GithubRelease(BaseModel):
+    repo_id: int
+    release_id: int
+    draft: bool
+    prerelease: bool
+    created_at: Optional[datetime] = None
+    published_at: Optional[datetime] = None
+    untrusted: Untrusted = {}                 # tag_name, name, target_commitish, author
+
+
+class GithubRecord(BaseModel):
+    """One object's whole latest state: upsert it, never patch it. `rev` and
+    `stamp` say how new it is, so a record that arrives late never replaces a
+    newer one. Exactly one of `repo`, `run`, `pull`, `checks`, `release` is
+    set, the one `kind` names (none when `removed`)."""
+    kind: RecordKind
+    repo_id: int
+    object_id: str
+    rev: int
+    stamp: str
+    removed: bool = False
+    repo: Optional[GithubRepo] = None
+    run: Optional[GithubRun] = None
+    pull: Optional[GithubPull] = None
+    checks: Optional[GithubChecks] = None
+    release: Optional[GithubRelease] = None
+
+
+class GithubChange(GithubRecord):
+    seq: int
+    at: datetime
+
+
+class GithubChanges(BaseModel):
+    seq: int                                  # the newest change in `changes`, else the newest there is
+    more: bool
+    changes: list[GithubChange]
+
+
+class GithubCoverage(BaseModel):
+    """What the state holds, so a short list is never mistaken for a complete
+    one."""
+    runs_since: datetime
+    runs_per_repo_max: int
+    checks_since: datetime
+    pulls_closed_since: datetime
+    releases_per_repo_max: int
+    truncated: list[int] = []                 # repos whose runs were cut to the cap
+
+
+class GithubSnapshot(BaseModel):
+    seq: int                                  # the change sequence when this snapshot began
+    cursor: Optional[str] = None              # the next page, None on the last
+    records: list[GithubRecord]
+    coverage: GithubCoverage
+
+
+class GithubWebhookAnswer(BaseModel):
+    result: WebhookResult
+
+
+class GithubIntakeStatus(BaseModel):
+    last_verified_delivery_at: Optional[datetime] = None
+    refused_last_hour: int = 0
+    last_reconciliation_at: Optional[datetime] = None
+    last_redelivery_at: Optional[datetime] = None
+    redelivered_last_hour: int = 0
+    mergeable_queue: int = 0
+    paused: list[str] = []                    # organizations whose background work is paused
+    repos: list[GithubRepo] = []
+
+
+GithubStatus.model_rebuild()

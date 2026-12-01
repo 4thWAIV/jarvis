@@ -1220,6 +1220,327 @@
         "title": "GithubAppView",
         "type": "object"
       },
+      "GithubChange": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GithubChecks"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "enum": [
+              "repo",
+              "run",
+              "pull",
+              "checks",
+              "release"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "object_id": {
+            "title": "Object Id",
+            "type": "string"
+          },
+          "pull": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GithubPull"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "release": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GithubRelease"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "removed": {
+            "default": false,
+            "title": "Removed",
+            "type": "boolean"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GithubRepo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repo_id": {
+            "title": "Repo Id",
+            "type": "integer"
+          },
+          "rev": {
+            "title": "Rev",
+            "type": "integer"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GithubRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "stamp": {
+            "title": "Stamp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "repo_id",
+          "object_id",
+          "rev",
+          "stamp",
+          "seq",
+          "at"
+        ],
+        "title": "GithubChange",
+        "type": "object"
+      },
+      "GithubChanges": {
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/GithubChange"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "more": {
+            "title": "More",
+            "type": "boolean"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "more",
+          "changes"
+        ],
+        "title": "GithubChanges",
+        "type": "object"
+      },
+      "GithubCheck": {
+        "properties": {
+          "app_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Id"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "required": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required"
+          },
+          "source": {
+            "enum": [
+              "check_run",
+              "check_suite",
+              "status"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "untrusted": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Untrusted",
+            "type": "object"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "key",
+          "source",
+          "status"
+        ],
+        "title": "GithubCheck",
+        "type": "object"
+      },
+      "GithubChecks": {
+        "description": "Every check result GitHub has reported for one commit.",
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/GithubCheck"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "head_sha": {
+            "title": "Head Sha",
+            "type": "string"
+          },
+          "repo_id": {
+            "title": "Repo Id",
+            "type": "integer"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "repo_id",
+          "head_sha",
+          "checks"
+        ],
+        "title": "GithubChecks",
+        "type": "object"
+      },
+      "GithubCoverage": {
+        "description": "What the state holds, so a short list is never mistaken for a complete\none.",
+        "properties": {
+          "checks_since": {
+            "format": "date-time",
+            "title": "Checks Since",
+            "type": "string"
+          },
+          "pulls_closed_since": {
+            "format": "date-time",
+            "title": "Pulls Closed Since",
+            "type": "string"
+          },
+          "releases_per_repo_max": {
+            "title": "Releases Per Repo Max",
+            "type": "integer"
+          },
+          "runs_per_repo_max": {
+            "title": "Runs Per Repo Max",
+            "type": "integer"
+          },
+          "runs_since": {
+            "format": "date-time",
+            "title": "Runs Since",
+            "type": "string"
+          },
+          "truncated": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "title": "Truncated",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs_since",
+          "runs_per_repo_max",
+          "checks_since",
+          "pulls_closed_since",
+          "releases_per_repo_max"
+        ],
+        "title": "GithubCoverage",
+        "type": "object"
+      },
       "GithubInstallation": {
         "properties": {
           "account_login": {
@@ -1286,6 +1607,285 @@
           "observed_at"
         ],
         "title": "GithubInstallations",
+        "type": "object"
+      },
+      "GithubIntakeStatus": {
+        "properties": {
+          "last_reconciliation_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Reconciliation At"
+          },
+          "last_redelivery_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Redelivery At"
+          },
+          "last_verified_delivery_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Verified Delivery At"
+          },
+          "mergeable_queue": {
+            "default": 0,
+            "title": "Mergeable Queue",
+            "type": "integer"
+          },
+          "paused": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Paused",
+            "type": "array"
+          },
+          "redelivered_last_hour": {
+            "default": 0,
+            "title": "Redelivered Last Hour",
+            "type": "integer"
+          },
+          "refused_last_hour": {
+            "default": 0,
+            "title": "Refused Last Hour",
+            "type": "integer"
+          },
+          "repos": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GithubRepo"
+            },
+            "title": "Repos",
+            "type": "array"
+          }
+        },
+        "title": "GithubIntakeStatus",
+        "type": "object"
+      },
+      "GithubJob": {
+        "properties": {
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "integer"
+          },
+          "run_attempt": {
+            "title": "Run Attempt",
+            "type": "integer"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "steps": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GithubStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "untrusted": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Untrusted",
+            "type": "object"
+          }
+        },
+        "required": [
+          "job_id",
+          "run_attempt",
+          "status"
+        ],
+        "title": "GithubJob",
+        "type": "object"
+      },
+      "GithubPull": {
+        "properties": {
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "draft": {
+            "title": "Draft",
+            "type": "boolean"
+          },
+          "head_repo_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Repo Id"
+          },
+          "head_sha": {
+            "title": "Head Sha",
+            "type": "string"
+          },
+          "mergeable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mergeable"
+          },
+          "mergeable_state": {
+            "default": "unknown",
+            "title": "Mergeable State",
+            "type": "string"
+          },
+          "merged": {
+            "title": "Merged",
+            "type": "boolean"
+          },
+          "merged_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged At"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo_id": {
+            "title": "Repo Id",
+            "type": "integer"
+          },
+          "review_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review State"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "untrusted": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Untrusted",
+            "type": "object"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "repo_id",
+          "number",
+          "state",
+          "draft",
+          "merged",
+          "head_sha"
+        ],
+        "title": "GithubPull",
         "type": "object"
       },
       "GithubRate": {
@@ -1403,6 +2003,162 @@
         "title": "GithubRate",
         "type": "object"
       },
+      "GithubRecord": {
+        "description": "One object's whole latest state: upsert it, never patch it. `rev` and\n`stamp` say how new it is, so a record that arrives late never replaces a\nnewer one. Exactly one of `repo`, `run`, `pull`, `checks`, `release` is\nset, the one `kind` names (none when `removed`).",
+        "properties": {
+          "checks": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GithubChecks"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "enum": [
+              "repo",
+              "run",
+              "pull",
+              "checks",
+              "release"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "object_id": {
+            "title": "Object Id",
+            "type": "string"
+          },
+          "pull": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GithubPull"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "release": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GithubRelease"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "removed": {
+            "default": false,
+            "title": "Removed",
+            "type": "boolean"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GithubRepo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repo_id": {
+            "title": "Repo Id",
+            "type": "integer"
+          },
+          "rev": {
+            "title": "Rev",
+            "type": "integer"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GithubRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stamp": {
+            "title": "Stamp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "repo_id",
+          "object_id",
+          "rev",
+          "stamp"
+        ],
+        "title": "GithubRecord",
+        "type": "object"
+      },
+      "GithubRelease": {
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "draft": {
+            "title": "Draft",
+            "type": "boolean"
+          },
+          "prerelease": {
+            "title": "Prerelease",
+            "type": "boolean"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "release_id": {
+            "title": "Release Id",
+            "type": "integer"
+          },
+          "repo_id": {
+            "title": "Repo Id",
+            "type": "integer"
+          },
+          "untrusted": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Untrusted",
+            "type": "object"
+          }
+        },
+        "required": [
+          "repo_id",
+          "release_id",
+          "draft",
+          "prerelease"
+        ],
+        "title": "GithubRelease",
+        "type": "object"
+      },
       "GithubRepo": {
         "description": "One watched repository. Its numeric GitHub ID is its identity: the\nowner and name are what it is called now and follow a rename.",
         "properties": {
@@ -1414,6 +2170,11 @@
           "added_by": {
             "title": "Added By",
             "type": "integer"
+          },
+          "archived": {
+            "default": false,
+            "title": "Archived",
+            "type": "boolean"
           },
           "full_name": {
             "title": "Full Name",
@@ -1537,6 +2298,178 @@
         "title": "GithubRepoRemoved",
         "type": "object"
       },
+      "GithubRun": {
+        "properties": {
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "event": {
+            "title": "Event",
+            "type": "string"
+          },
+          "head_sha": {
+            "title": "Head Sha",
+            "type": "string"
+          },
+          "jobs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GithubJob"
+            },
+            "title": "Jobs",
+            "type": "array"
+          },
+          "pull_numbers": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "title": "Pull Numbers",
+            "type": "array"
+          },
+          "repo_id": {
+            "title": "Repo Id",
+            "type": "integer"
+          },
+          "run_attempt": {
+            "title": "Run Attempt",
+            "type": "integer"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "integer"
+          },
+          "run_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Number"
+          },
+          "run_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Started At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "stub": {
+            "default": false,
+            "title": "Stub",
+            "type": "boolean"
+          },
+          "untrusted": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Untrusted",
+            "type": "object"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "workflow_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Id"
+          }
+        },
+        "required": [
+          "repo_id",
+          "run_id",
+          "run_attempt",
+          "event",
+          "head_sha",
+          "status"
+        ],
+        "title": "GithubRun",
+        "type": "object"
+      },
+      "GithubSnapshot": {
+        "properties": {
+          "coverage": {
+            "$ref": "#/components/schemas/GithubCoverage"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/GithubRecord"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "records",
+          "coverage"
+        ],
+        "title": "GithubSnapshot",
+        "type": "object"
+      },
       "GithubStatus": {
         "properties": {
           "app": {
@@ -1568,6 +2501,16 @@
               }
             ],
             "title": "Installations Observed At"
+          },
+          "intake": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GithubIntakeStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "rate": {
             "default": [],
@@ -1620,6 +2563,86 @@
           "store_key_configured"
         ],
         "title": "GithubStatus",
+        "type": "object"
+      },
+      "GithubStep": {
+        "properties": {
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "untrusted": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Untrusted",
+            "type": "object"
+          }
+        },
+        "required": [
+          "number",
+          "status"
+        ],
+        "title": "GithubStep",
+        "type": "object"
+      },
+      "GithubWebhookAnswer": {
+        "properties": {
+          "result": {
+            "enum": [
+              "accepted",
+              "duplicate",
+              "ignored",
+              "pong"
+            ],
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "GithubWebhookAnswer",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -4253,6 +5276,126 @@
         "summary": "Github App Manifest"
       }
     },
+    "/api/v1/github/changes": {
+      "get": {
+        "operationId": "github_changes_api_v1_github_changes_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "Since",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "Wait",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubChanges"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Github Changes"
+      }
+    },
     "/api/v1/github/repos": {
       "get": {
         "operationId": "github_repo_list_api_v1_github_repos_get",
@@ -4516,6 +5659,138 @@
         "summary": "Github Repo Remove"
       }
     },
+    "/api/v1/github/snapshot": {
+      "get": {
+        "operationId": "github_snapshot_api_v1_github_snapshot_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Repo"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Github Snapshot"
+      }
+    },
     "/api/v1/github/status": {
       "get": {
         "operationId": "github_status_api_v1_github_status_get",
@@ -4582,6 +5857,75 @@
           }
         },
         "summary": "Github Status"
+      }
+    },
+    "/api/v1/github/webhook": {
+      "post": {
+        "description": "GitHub's delivery. No session: the signature is the credential.",
+        "operationId": "github_webhook_api_v1_github_webhook_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubWebhookAnswer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubWebhookAnswer"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Github Webhook"
       }
     },
     "/api/v1/logout": {

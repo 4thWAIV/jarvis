@@ -120,7 +120,7 @@ def make_config(dbname: str, **over) -> Config:
     values = dict(port=8080, public_base_url=BASE, mongodb_uri=mongo_uri(),
                   mongodb_database=dbname, github_client_id="cid",
                   github_client_secret="not-a-secret", team_name="Test Team",
-                  initial_admin_github_id=ADMIN.id)
+                  initial_admin_github_id=ADMIN.id, github_reconcile=False)
     values.update(over)
     return Config(**values)
 

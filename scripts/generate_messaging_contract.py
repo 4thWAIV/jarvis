@@ -660,7 +660,10 @@ def github_types_text() -> str:
     from jarvis import github_wire as g
     models = [g.GithubInstallation, g.GithubInstallations, g.GithubAppView, g.GithubRate,
               g.GithubStatus, g.GithubRepoAdd, g.GithubRepo, g.GithubRepoList,
-              g.GithubRepoRemoved]
+              g.GithubRepoRemoved, g.GithubStep, g.GithubJob, g.GithubRun, g.GithubPull,
+              g.GithubCheck, g.GithubChecks, g.GithubRelease, g.GithubRecord,
+              g.GithubChange, g.GithubChanges, g.GithubCoverage, g.GithubSnapshot,
+              g.GithubWebhookAnswer, g.GithubIntakeStatus]
     _, schema = models_json_schema([(m, "serialization") for m in models],
                                    ref_template="#/$defs/{model}")
     defs = schema["$defs"]
@@ -670,6 +673,7 @@ def github_types_text() -> str:
         "// regenerate. Wire names are snake_case.",
         "",
         f"export const REPOS_MAX = {g.REPOS_MAX};",
+        f"export const GITHUB_CAPABILITY = {json.dumps(g.GITHUB_CAPABILITY)};",
         f"export const REPO_FULL_NAME_PATTERN = {json.dumps(g.REPO_FULL_NAME)};",
         "export const REQUIRED_PERMISSIONS: Record<string, string> = {",
     ]
@@ -677,9 +681,17 @@ def github_types_text() -> str:
         out.append(f"  {name}: {json.dumps(level)},")
     out += ["};", ""]
     for name, values in {"AppState": get_args(g.AppState), "RateLevel": get_args(g.RateLevel),
-                         "RepoStatus": get_args(g.RepoStatus)}.items():
+                         "RepoStatus": get_args(g.RepoStatus),
+                         "RecordKind": get_args(g.RecordKind),
+                         "CheckSource": get_args(g.CheckSource),
+                         "WebhookResult": get_args(g.WebhookResult)}.items():
         out.append(f"export type {name} = {' | '.join(json.dumps(v) for v in values)};")
-    out += ["", "export type RepoErrorCode = "
+    out += ["", "export type FeedErrorCode = "
+            + " | ".join(json.dumps(c) for c in g.FEED_ERRORS) + ";",
+            "export const FEED_ERRORS: Record<FeedErrorCode, number> = {"]
+    for code, status in g.FEED_ERRORS.items():
+        out.append(f"  {code}: {status},")
+    out += ["};", "", "export type RepoErrorCode = "
             + " | ".join(json.dumps(c) for c in g.REPO_ERRORS) + ";",
             "export const REPO_ERRORS: Record<RepoErrorCode, number> = {"]
     for code, status in g.REPO_ERRORS.items():

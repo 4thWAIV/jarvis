@@ -22,6 +22,18 @@ Collections
   attachment_attempts    each upload attempt of a file
   attachment_recovery    the fenced lease of the recovery worker
   attachment_bytes.*     the files' bytes (GridFS)
+  github_app             the registered GitHub App, credentials sealed
+  github_repos           the watched repositories, by GitHub repository ID
+  github_runs            each run with its jobs and steps (github_store.py)
+  github_pulls           each pull request
+  github_checks          every check result for one commit
+  github_releases        each release
+  github_changes         the change log JARVIS follows (TTL one hour)
+  github_meta            the newest change sequence; runs cut to the cap
+  github_deliveries      webhook deliveries already reduced (TTL 7 days)
+  github_redeliveries    deliveries GitHub was asked to send again (TTL 7 days)
+  github_mergeable       pull requests waiting for GitHub's mergeable answer
+  github_worker          the reconciliation worker's lease
 
 TTL indexes only clean up. Every reader compares expiry timestamps itself,
 because TTL deletion runs about once a minute.
@@ -35,9 +47,11 @@ from pymongo import ASCENDING, AsyncMongoClient, WriteConcern
 from pymongo.asynchronous.database import AsyncDatabase
 
 from teamserver import attachment_storage, clock, messaging
+from teamserver.github_models import CHANGES_KEEP_SEC
 
 SCHEMA_VERSION = 1
 AUDIT_DAYS = 90
+DELIVERIES_KEEP_DAYS = 7
 # Expired transactions are kept a day past their use window so that an
 # exchange after expiry reads "expired" rather than "unknown".
 TRANSACTION_PURGE_AFTER = timedelta(days=1)
@@ -80,6 +94,22 @@ async def init(db: AsyncDatabase) -> str:
                                             expireAfterSeconds=0, name="ttl_purge")
     await db.github_repos.create_index([("full_name_lower", ASCENDING)],
                                        unique=True, name="full_name_unique")
+    await db.github_runs.create_index([("repo_id", ASCENDING), ("updated_at", ASCENDING)],
+                                      name="by_repo")
+    await db.github_pulls.create_index([("repo_id", ASCENDING), ("state", ASCENDING)],
+                                       name="by_repo_state")
+    await db.github_checks.create_index([("repo_id", ASCENDING)], name="by_repo")
+    await db.github_releases.create_index([("repo_id", ASCENDING)], name="by_repo")
+    await db.github_mergeable.create_index([("next_at", ASCENDING)], name="by_due")
+    await db.github_changes.create_index([("at", ASCENDING)],
+                                         expireAfterSeconds=CHANGES_KEEP_SEC,
+                                         name="ttl_changes")
+    await db.github_deliveries.create_index([("at", ASCENDING)],
+                                            expireAfterSeconds=DELIVERIES_KEEP_DAYS * 86400,
+                                            name="ttl_deliveries")
+    await db.github_redeliveries.create_index([("at", ASCENDING)],
+                                              expireAfterSeconds=DELIVERIES_KEEP_DAYS * 86400,
+                                              name="ttl_redeliveries")
     await db.audit.create_index([("at", ASCENDING)],
                                 expireAfterSeconds=AUDIT_DAYS * 86400,
                                 name="ttl_audit")
