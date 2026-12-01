@@ -139,6 +139,10 @@ class Launch:
     reads: tuple[Path, ...] = ()            # folders it may read beside its own
     answer_format: Optional[dict] = None    # a one-shot's schema
     session_id: Optional[str] = None        # a new long-lived Claude session's id
+    # A long-lived Claude role answers by calling ANSWER_TOOL on its own tool
+    # server; this is the file the turn's form is written to for that server
+    # to check the call against (None: no answer tool, as on Codex).
+    answer_form: Optional[Path] = None
 
 
 OWNERS = ("tims_reader", "context_owner", "structure_owner")
@@ -150,6 +154,13 @@ def role(name: str) -> Role:
         raise KeyError(f"no role called {name!r}; the roles are {', '.join(ROLES)}")
     return found
 
+
+# The one tool a long-lived Claude role answers a turn through: its input is
+# the answer, checked against the turn's form before it is accepted
+# (role_mcp.py). Claude lists a server's tools once, so the tool's schema is
+# open and the form of each turn is checked by the server; every role a
+# Claude session has gets it and no other new tool.
+ANSWER_TOOL = "answer"
 
 # The name a role's tool server goes by, apart from the brain's own
 # "jarvis" (which a Codex role switches off in JARVIS's Codex home).

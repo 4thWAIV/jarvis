@@ -4179,7 +4179,23 @@ fresh), its prompt the system prompt, a turn's answer parsed where it has
 a form (`json_answer`; Claude takes a one-shot's form for the process,
 `--json-schema`, and a long-lived turn's in the message, `SCHEMA_GIVEN`;
 Codex per turn, `outputSchema`); `TurnEnded.reply` is a turn's final
-answer. A model the brain refuses by name (`model_refused`: Claude Code
+answer. A long-lived Claude role answers each turn by calling one tool, `answer`
+(`roles.ANSWER_TOOL`), on its own tool server, the only tool added to any
+role: the turn's form is written to a file before the turn is sent
+(`ClaudeSession._write_form`, `Launch.answer_form`), the server checks the
+call against it and says what to put right inside the same turn
+(`role_mcp.answered`, `schema_check.problems`, no dependency), and the turn's
+answer is the call the server accepted (`ClaudeSession._answered`), whatever
+prose came before or after it; a turn with no accepted call keeps its words,
+which are corrected in place as before. The tool's schema is open because
+Claude Code lists a server's tools once per process (measured on 2.1.333: a
+changed schema is not seen on the next turn, and a `list_changed` notification
+re-lists too late for the turn after it). Codex has none: its turn's form is
+enforced (`outputSchema`). A one-shot Claude call's `--json-schema` is
+Claude Code's own StructuredOutput tool, a refused call sent back for another
+turn (three turns for one refusal), so it has `ONE_SHOT_MAX_TURNS` (8); one
+that still ends on `error_max_turns` is asked again on a new process, at most
+`FORM_CORRECTIONS` times, never dropped. A model the brain refuses by name (`model_refused`: Claude Code
 says so on the first turn, Codex at the thread or the turn) is logged and
 the session opened again on the sweep's next model, its first turn sent
 again there; a new long-lived Claude session takes a new id on each try,

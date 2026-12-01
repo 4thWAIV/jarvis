@@ -182,7 +182,14 @@ def test_a_reading_role_s_server_offers_its_file_tools_over_its_folders(tmp_path
     judge = sessions.BrainChatSession(
         "tims_reader", "R", tmp_path / "j",
         pick=model_tiers.Pick("claude", "opus", 2, "fixed", ["opus"]))
-    assert judge._mcp_config() is None, "a role with no tools has no server"
+    # On Claude it has a server for its answer tool alone (test_claude_answer_tool.py);
+    # on Codex, which enforces the form itself, a role with no tools has no server.
+    body = json.loads(judge._mcp_config().read_text())["mcpServers"][roles.SERVER_NAME]
+    assert "--answer-form" in body["args"]
+    codex = sessions.BrainChatSession(
+        "tims_reader", "R", tmp_path / "j2",
+        pick=model_tiers.Pick("codex", "gpt", 2, "fixed", ["gpt"]))
+    assert codex._mcp_config() is None, "a role with no tools has no server"
 
 
 def _files(tmp_path):
@@ -366,7 +373,7 @@ def test_claude_launches_a_role_on_jarvis_s_own_settings_with_only_its_tools(tmp
         assert never not in cmd
 
 
-def test_a_one_shot_role_has_its_form_no_session_and_two_turns(tmp_path):
+def test_a_one_shot_role_has_its_form_no_session_and_room_for_its_retry(tmp_path):
     form = {"type": "object"}
     cmd = claude_provider.role_command("claude", _config(tmp_path, "extraction",
                                                         answer_format=form), "R")
@@ -374,7 +381,7 @@ def test_a_one_shot_role_has_its_form_no_session_and_two_turns(tmp_path):
     assert "--mcp-config" not in cmd and "--allowedTools" not in cmd
     assert "--no-session-persistence" in cmd and "--session-id" not in cmd
     assert json.loads(cmd[cmd.index("--json-schema") + 1]) == form
-    assert cmd[cmd.index("--max-turns") + 1] == "2"
+    assert cmd[cmd.index("--max-turns") + 1] == str(claude_provider.ONE_SHOT_MAX_TURNS)
     retrieval = claude_provider.role_command("claude", _config(tmp_path, "retrieval"), "R")
     allowed = retrieval[retrieval.index("--allowedTools") + 1:]
     assert retrieval[retrieval.index("--tools") + 1] == "", "no shell, no built-in tool"
@@ -574,7 +581,7 @@ async def test_a_sweep_with_no_model_left_is_no_model(monkeypatch, tmp_path):
         await chat.once("hello", 5)
     resumed = sessions.BrainChatSession("editor", "R", tmp_path, resume="s-1",
                                    pick=model_tiers.Pick("claude", "fable", 1, "fixed", ["fable"]))
-    monkeypatch.setattr(role_mcp, "entry", lambda role, log=None, folders=(), shown=None: {"command": "x"})
+    monkeypatch.setattr(role_mcp, "entry", lambda role, log=None, folders=(), shown=None, answer_form=None: {"command": "x"})
     fake.refused = set()
     await resumed.open()
     assert fake.configs[-1].resume == "s-1" and fake.configs[-1].role.session_id is None
@@ -1713,6 +1720,6 @@ async def test_a_long_lived_claude_turn_is_told_its_reply_is_one_json_object(mon
     await chat.open()
     await chat.ask("Sign off.", 5, answer_format=FORM)
     sent = fake.sent[0]
-    assert sessions.FORM_RULE in sent and "no code fence" in sent
+    assert sessions.FORM_RULE in sent and "`answer` tool" in sent
     assert sent.rstrip().endswith(json.dumps(FORM))
     assert sent.index("Sign off.") < sent.index(sessions.FORM_RULE)

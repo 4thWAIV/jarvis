@@ -53,9 +53,9 @@ from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable, Optional, Protocol, TypeVar
 from xml.sax.saxutils import quoteattr, unescape
 
-from jarvis import (brain_provider, evidence_types, model_tiers, pages, private_files,
-                    role_mcp, role_prompts, roles, run_executor, run_report, settings_service,
-                    text_parts)
+from jarvis import (brain_provider, claude_provider, evidence_types, model_tiers, pages,
+                    private_files, role_mcp, role_prompts, roles, run_executor, run_report,
+                    settings_service, text_parts)
 from jarvis.brain import BrainConfig
 
 log = logging.getLogger("jarvis.sessions")
@@ -156,10 +156,13 @@ SCHEMA_GIVEN = "(Answer in the schema given with this call.)"
 # 1e99ffdfe127 (2026-11-30): with only SCHEMA_GIVEN, Tim's reader (fable,
 # effort high) thought for 20,000 tokens and then replied with a prose
 # summary, no JSON, twice in a row.
-FORM_RULE = ("Your reply must be exactly one JSON object that matches this JSON Schema, with "
-             "every key it requires, and nothing else: no words before or after it, no code "
-             "fence. Everything you want to say goes in its fields (what you say in the "
-             "conversation goes in `message`); a summary written outside the object is lost.")
+FORM_RULE = ("Give your answer by calling the `answer` tool once, with one JSON object that "
+             "matches this JSON Schema as its input, every key it requires present. The tool "
+             "checks it and says what to put right. Everything you want to say goes in its "
+             "fields (what you say in the conversation goes in `message`); a summary written "
+             "outside the tool call is lost. When it is accepted, end your turn with no more "
+             "words. If you cannot call the tool, reply with that one JSON object and nothing "
+             "else.")
 
 
 def with_form(text: str, form: dict) -> str:
@@ -277,15 +280,28 @@ class BrainChatSession:
     def one_shot(self) -> bool:
         return self.role.lifetime == roles.ONE_SHOT
 
+    def _answers_by_tool(self) -> bool:
+        """A long-lived Claude role answers each turn by calling its answer
+        tool (role_mcp.py): its answer is that call's input, which its
+        server checks against the turn's form, so prose cannot take the
+        answer's place (Codex enforces the form per turn itself)."""
+        return not self.one_shot and self.pick.engine == "claude"
+
+    def _form_file(self) -> Path:
+        return self.folder / run_report.ROLE_CONFIG / f"{self.role.name}-form.json"
+
     def _mcp_config(self) -> Optional[Path]:
-        if not self.role.release.tools:
+        if not self.role.release.tools and not self._answers_by_tool():
             return None
         path = self.folder / run_report.ROLE_CONFIG / f"{self.role.name}-mcp.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         folders = (self.folder, *self.reads) if self.role.release.reads_files else ()
         body = {"mcpServers": {roles.SERVER_NAME: role_mcp.entry(self.role.name,
                                                                   self.search_log, folders,
-                                                                  self.shown)}}
+                                                                  self.shown,
+                                                                  self._form_file()
+                                                                  if self._answers_by_tool()
+                                                                  else None)}}
         private_files.replace(path, json.dumps(body, indent=2).encode("utf-8"))
         return path
 
@@ -301,7 +317,8 @@ class BrainChatSession:
             self.session = new_id
         launch = roles.Launch(role=self.role, mcp_config=self._mcp_config(), reads=self.reads,
                               answer_format=self.answer_format if self.one_shot else None,
-                              session_id=new_id)
+                              session_id=new_id,
+                              answer_form=self._form_file() if self._answers_by_tool() else None)
         return BrainConfig(home=self.folder, provider=brain_provider.ENGINES[self.pick.engine],
                            model=model, effort=self.role.effort, resume=self._resume,
                            role=launch,
@@ -432,12 +449,27 @@ class BrainChatSession:
             # given in the message, and checked here (participants.md 5).
             text = with_form(text, answer_format)
         started = time.monotonic()
+        out_of_turns = 0
         while True:
             began = time.monotonic()
             try:
                 said = await self._turn(text, timeout, answer_format)
                 break
             except SessionFailed as e:
+                if (self.one_shot and self.pick.engine == "claude"
+                        and claude_provider.MAX_TURNS_ERROR in str(e)
+                        and out_of_turns < FORM_CORRECTIONS):
+                    # The CLI ran out of turns before the schema took its
+                    # answer (a call it refused, sent back for another):
+                    # nothing is kept in a one-shot, so the item is asked
+                    # again on a new process, never dropped.
+                    out_of_turns += 1
+                    self._record(began, _outcome(e))
+                    self._on_log(f"{self.role.name}: ran out of turns before its answer matched "
+                                 f"its form; asking again (try {out_of_turns + 1})")
+                    await self._close_child()
+                    await self._open_one(self.model or self._sweep[max(self._at, 0)])
+                    continue
                 self._record(began, _outcome(e) if self._answered or not model_refused(str(e))
                              else run_report.REFUSED)
                 if self._answered or not model_refused(str(e)):
