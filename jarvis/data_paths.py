@@ -189,6 +189,7 @@ def connections_seed_path() -> Path:
 # crash: it silently marks that release's users "edited", and they receive no
 # further improvement.
 KNOWN_TEMPLATE_HASHES = frozenset({
+    "336c0969e162b84adf1bd8b014fa87d415deff69bbcfc2525c3b039ce925eba4",  # the team's GitHub App and watched repositories
     "22c6b09f7abe48a6010644ec7b2ddbfee127c6a4247353e033ec0905618bbebc",  # install the session skill and renew a work-item key by his word
     "57929e4608b93257d8855a81625403e665045a2ae9bb9a3bddbf8f58bea8bfc8",  # his acts on stuck work and queued messages
     "318683acf48e1c52a0b3c19e5d597be158d99ce052028da76e3ae241913ac102",  # both of the above together

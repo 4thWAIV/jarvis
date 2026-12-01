@@ -32,7 +32,7 @@ export function useSettingsItem(key: SettingsItem, label: string, shown = true) 
 /** Register one of Settings' keyed rows: a brain's card or its Add
  *  button (by the brain), a team member (by GitHub id), a version on offer
  *  (by its commit). */
-export function useSettingsRow(kind: "brainCard" | "brainAdd" | "teamMember" | "updateVersion", key: string,
+export function useSettingsRow(kind: "brainCard" | "brainAdd" | "teamMember" | "githubRepo" | "updateVersion", key: string,
                                label: string) {
   return useUiTarget({ ref: { region: "main", view: "main.settings", kind, key }, label, socket: CENTRE_SOCKET });
 }

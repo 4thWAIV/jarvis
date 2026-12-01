@@ -27,6 +27,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useLiveRead } from "./liveRead";
 import { formatDateTime, placed, SaidText, saidShown, useT, type CodedLine, type Said, type Translate } from "./locale";
+import { GithubPanel } from "./GithubPanel";
 import { SettingsRow, useSettingsItem, useSettingsRow } from "./SettingsRow";
 import { StatusDot, type Dot } from "./StatusDot";
 import { connectTeam, openApproval, refusalSaid, teamCall as call, teamSaid } from "./teamSignIn";
@@ -198,7 +199,7 @@ export function TeamSection() {
                     ref={disconnectUi.whole}>{t("left.team.disconnect")}</button>
           </div>
           {status.me?.role === "admin" && status.state !== "signed_out" && (
-            <MembersPanel me={status.me} />)}
+            <><MembersPanel me={status.me} /><GithubPanel /></>)}
         </>
       )}
     </div>

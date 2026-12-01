@@ -40,6 +40,13 @@ class _TeamServer(_Server):
         self.revision = 4
         self.members = [dict(m) for m in MEMBERS]
         self.accepts = False    # until then every member change is refused
+        # The GitHub App (team_api's /github routes), as the backend answers them.
+        self.github = {"state": "not_configured", "store_key_configured": True, "app": None,
+                       "installations": [], "organizations": [
+                           {"login": o, "install_url": None, "installation": None}
+                           for o in ("Nuevco", "4thWAIV", "denice-aios")]}
+        self.repos = {"limit": 50, "repos": []}
+        self.repo_refusal = None
 
     async def install(self, page):
         await super().install(page)
@@ -50,6 +57,9 @@ class _TeamServer(_Server):
             body = json.loads(req.post_data or "{}") if req.method != "GET" else {}
             if req.method != "GET":
                 self.team_posts.append((req.method + " " + path, body))
+            if path.startswith("/github"):
+                await self.github_route(route, req.method, path, body)
+                return
             if path == "/connect":
                 self.team = dict(BASE, state="pairing", server_url=body["server_url"], pairing=PAIRING)
             elif path == "/disconnect":
@@ -80,6 +90,27 @@ class _TeamServer(_Server):
             await route.fulfill(status=200, content_type="application/json", body=json.dumps(self.team))
 
         await page.route("**/api/team**", team)
+
+    async def github_route(self, route, method, path, body):
+        def answer(status, payload):
+            return route.fulfill(status=status, content_type="application/json", body=json.dumps(payload))
+        if path == "/github" and method == "GET":
+            await answer(200, self.github)
+        elif path == "/github/app":
+            await answer(200, {"create_url": "https://team.example/github-app/create/s",
+                               "expires_at": "2099-01-01T00:00:00+00:00"})
+        elif path == "/github/repos" and method == "GET":
+            await answer(200, self.repos)
+        elif path == "/github/repos":
+            if self.repo_refusal:
+                await answer(409, self.repo_refusal)
+                return
+            repo = {"repo_id": 77, "full_name": body["name"], "status": "active"}
+            self.repos["repos"].append(repo)
+            await answer(200, repo)
+        else:
+            self.repos["repos"] = [r for r in self.repos["repos"] if f"/{r['repo_id']}" != path[len("/github/repos"):]]
+            await answer(200, {"removed": True, "repo_id": 77})
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -218,4 +249,107 @@ async def test_members_by_state_and_a_refused_add_says_nobody_was_added(page_pla
         assert [post for post in server.team_posts if post[0] == "PUT /members/7"] == [
             ("PUT /members/7", {"expected_revision": 4, "role": "admin"}),
             ("PUT /members/7", {"expected_revision": 4, "role": "admin"})]
+        await browser.close()
+
+
+READY = {"state": "ready", "store_key_configured": True, "app": {"slug": "team-jarvis", "name": "Team JARVIS"},
+         "installations": [], "organizations": [
+             {"login": "Nuevco", "install_url": "https://github.com/apps/team-jarvis/installations/new",
+              "installation": {"id": 1, "account_login": "Nuevco", "repository_selection": "all", "suspended": False}},
+             {"login": "4thWAIV", "install_url": "https://github.com/apps/team-jarvis/installations/new",
+              "installation": None},
+             {"login": "denice-aios", "install_url": "https://github.com/apps/team-jarvis/installations/new",
+              "installation": None}]}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_create_github_app_opens_the_team_servers_link_in_a_new_tab(page_playwright, page_url):
+    server = _TeamServer()
+    server.team = CONNECTED
+    async with page_playwright as p:
+        browser, page = await _open(p, page_url, server)
+        await _open_settings(page)
+        team = page.locator("#settings-team")
+        await async_api.expect(team).to_contain_text("Not created yet.")
+        await page.context.route("https://team.example/**", lambda route: route.fulfill(
+            status=200, content_type="text/html", body="<p>create</p>"))
+        async with page.context.expect_page() as popup:
+            await team.get_by_role("button", name="Create GitHub App").click()
+        assert (await popup.value).url == "https://team.example/github-app/create/s"
+        assert ("POST /github/app", {}) in server.team_posts
+        await async_api.expect(team).to_contain_text("GitHub opened in a new tab.")
+        await browser.close()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_github_app_without_a_store_key_says_what_the_operator_must_do(page_playwright, page_url):
+    server = _TeamServer()
+    server.team = CONNECTED
+    server.github = dict(server.github, state="store_key_missing", store_key_configured=False)
+    async with page_playwright as p:
+        browser, page = await _open(p, page_url, server)
+        await _open_settings(page)
+        team = page.locator("#settings-team")
+        await async_api.expect(team).to_contain_text("GITHUB_APP_STORE_KEY")
+        assert await team.get_by_role("button", name="Create GitHub App").count() == 0
+        await browser.close()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_installs_per_organization_and_the_watched_list_with_words_for_refusals(page_playwright, page_url):
+    server = _TeamServer()
+    server.team = CONNECTED
+    server.github = READY
+    server.repos = {"limit": 50, "repos": [
+        {"repo_id": 5, "full_name": "Nuevco/<i>denice</i>", "status": "permissions_missing",
+         "last_delivery_at": None}]}
+    async with page_playwright as p:
+        browser, page = await _open(p, page_url, server)
+        await _open_settings(page)
+        team = page.locator("#settings-team")
+        await async_api.expect(team).to_contain_text("Ready: the App is created")
+        await async_api.expect(team).to_contain_text("Installed on all repositories.")
+        installs = team.get_by_role("link", name="Install on 4thWAIV")
+        assert await installs.get_attribute("href") == "https://github.com/apps/team-jarvis/installations/new"
+        assert await team.get_by_role("link", name="Install on Nuevco").count() == 0
+        # Names are text, never markup; the status is in words.
+        row = team.locator(".team-github .team-member", has_text="Nuevco/")
+        await async_api.expect(row.locator(".team-member-name")).to_have_text("Nuevco/<i>denice</i>")
+        await async_api.expect(row.locator(".team-member-meta")).to_contain_text("The App lacks permissions there")
+        assert await row.locator("i").count() == 0
+
+        server.repo_refusal = {"error": {"code": "app_not_installed", "message": "Install it first.",
+                                         "organization": "denice-aios",
+                                         "install_url": "https://github.com/apps/team-jarvis/installations/new"}}
+        await team.get_by_placeholder("owner/name").fill("denice-aios/x")
+        await team.get_by_role("button", name="Add", exact=True).last.click()
+        refusal = team.locator(".team-github .team-refused")
+        await async_api.expect(refusal).to_contain_text(
+            "denice-aios/x was not added. The App is not installed on denice-aios yet.")
+        await async_api.expect(refusal.get_by_role("link", name="Install the App on denice-aios")).to_be_visible()
+
+        server.repo_refusal = None
+        await team.get_by_role("button", name="Add", exact=True).last.click()
+        await async_api.expect(team.locator(".team-github .team-done")).to_have_text("denice-aios/x is now watched.")
+        # Remove asks once.
+        await row.get_by_role("button", name="Remove").click()
+        await async_api.expect(row).to_contain_text("Stop watching Nuevco/<i>denice</i>?")
+        await row.get_by_role("button", name="Keep").click()
+        await row.get_by_role("button", name="Remove").click()
+        await row.get_by_role("button", name="Yes, remove").click()
+        await async_api.expect(team.locator(".team-github .team-member-name")).to_have_text(["denice-aios/x"])
+        await browser.close()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_member_does_not_see_the_github_controls(page_playwright, page_url):
+    server = _TeamServer()
+    server.team = dict(CONNECTED, me=dict(CONNECTED["me"], role="member"))
+    server.github = READY
+    async with page_playwright as p:
+        browser, page = await _open(p, page_url, server)
+        await _open_settings(page)
+        team = page.locator("#settings-team")
+        await async_api.expect(team).to_contain_text("Connected")
+        assert await team.locator(".team-github").count() == 0
         await browser.close()
