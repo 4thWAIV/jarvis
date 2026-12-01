@@ -297,6 +297,7 @@ SAMPLES = {
     "_FOLDER_ID_RE": "01a0ca40-0ae3-4452-893a-87da26c01453",
     "_ASKED_SHA": "39f2527",
     "_COMMIT": "39f2527",
+    "_SHA": "39f2527",
     "_URL": "https://github.com/owner/name/pull/1",
     "ANSWERS": "results/answers.json",
     "_HEX": "0" * 64,

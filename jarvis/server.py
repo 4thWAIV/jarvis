@@ -8908,19 +8908,21 @@ def _github_signed_in() -> bool:
 async def tool_ci_runs(args: dict) -> str:
     """The runs held for a watched repository, newest first, optionally one
     branch's or one commit's, with their conclusions."""
-    return _github_reply(github_read.ci_runs(
+    answer = github_read.ci_runs(
         github_state.feed, github_state.state, args.get("repo"), branch=args.get("branch") or "",
         sha=args.get("sha") or "", limit=args.get("limit", 10),
-        signed_in=_github_signed_in()), "ci_runs", args)
+        signed_in=_github_signed_in())
+    return _github_reply(answer, "ci_runs", args)
 
 
 async def tool_ci_run(args: dict) -> str:
     """One run with its jobs and steps, or every run of a commit or of a
     branch's newest commit."""
-    return _github_reply(github_read.ci_run(
+    answer = github_read.ci_run(
         github_state.feed, github_state.state, args.get("repo"), run_id=args.get("run_id"),
         sha=args.get("sha") or "", branch=args.get("branch") or "",
-        steps=str(args.get("steps") or "failed"), signed_in=_github_signed_in()), "ci_run", args)
+        steps=str(args.get("steps") or "failed"), signed_in=_github_signed_in())
+    return _github_reply(answer, "ci_run", args)
 
 
 async def tool_ci_wait(args: dict) -> str:
@@ -8939,9 +8941,10 @@ async def tool_ci_wait(args: dict) -> str:
 
 async def tool_pull_request_status(args: dict) -> str:
     """Whether a pull request's checks are green and its mergeable state."""
-    return _github_reply(github_read.pull_request_status(
+    answer = github_read.pull_request_status(
         github_state.feed, github_state.state, args.get("repo"), args.get("number"),
-        signed_in=_github_signed_in()), "pull_request_status", args)
+        signed_in=_github_signed_in())
+    return _github_reply(answer, "pull_request_status", args)
 
 
 TOOL_HANDLERS.update({
