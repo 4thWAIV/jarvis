@@ -984,7 +984,7 @@ class TeamConnection:
             return {"remote": "revoked", "message": "Disconnected and signed out on the server."}
         return {"remote": "unreachable",
                 "message": "Disconnected. The team server couldn't be reached, so its "
-                           "copy of the session ends on its own within 12 hours."}
+                           "copy of the session ends on its own after 12 hours unused."}
 
     # -- administrator actions -----------------------------------------------------------
 

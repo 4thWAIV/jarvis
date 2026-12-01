@@ -497,7 +497,7 @@ export const leftEs: CatalogOf<typeof leftEn> = {
   "left.team.disconnect": "Desconectar",
   "left.team.disconnected.none": "Desconectado.",
   "left.team.disconnected.revoked": "Desconectado y con la sesión cerrada en el servidor.",
-  "left.team.disconnected.unreachable": "Desconectado. No se pudo contactar al servidor del equipo, así que su copia de la sesión termina sola en un máximo de 12 horas.",
+  "left.team.disconnected.unreachable": "Desconectado. No se pudo contactar al servidor del equipo, así que su copia de la sesión termina sola tras 12 horas sin uso.",
   "left.team.requestFailed": "La solicitud falló ({status}).",
   "left.team.members": "Miembros",
   "left.team.membersUnreadable": "No se pudieron leer los miembros ({error}).",

@@ -2,7 +2,10 @@
 
 A session is valid while all of these hold, checked on every protected
 request (never left to TTL cleanup):
-  - not revoked, and `expires_at` (12 hours after issue) is in the future
+  - not revoked, and `expires_at` is in the future. A session renews while
+    it is used: each request moves `expires_at` to 12 hours from now
+    (`IDLE_LIFETIME`), never past 30 days after issue (`ABSOLUTE_LIFETIME`),
+    and the stored value is written at most every `RENEW_EVERY`
   - the team exists and its `session_epoch` equals the session's
     (an operator recovery bumps the epoch: every session ends)
   - the member is on the roster with the session's `generation`
@@ -22,7 +25,9 @@ from teamserver import clock, team as team_mod
 from teamserver.errors import forbidden, unauthenticated
 from teamserver.secrets_util import digest, new_secret
 
-SESSION_LIFETIME = timedelta(hours=12)
+IDLE_LIFETIME = timedelta(hours=12)       # unused this long, a session ends
+ABSOLUTE_LIFETIME = timedelta(days=30)    # in use or not, it ends this long after issue
+RENEW_EVERY = timedelta(minutes=5)        # the stored expiry is written at most this often
 
 
 @dataclass
@@ -49,7 +54,7 @@ async def issue(db: AsyncDatabase, team: dict, member: dict, kind: str,
            "generation": member["session_generation"],
            "epoch": team["session_epoch"], "kind": kind,
            "device_name": device_name, "created_at": now,
-           "expires_at": now + SESSION_LIFETIME, "auth_at": auth_at,
+           "expires_at": now + IDLE_LIFETIME, "auth_at": auth_at,
            "revoked_at": None}
     await db.sessions.insert_one(doc)
     return token, doc
@@ -61,7 +66,9 @@ async def authenticate(db: AsyncDatabase, token: Optional[str]) -> Principal:
     session = await db.sessions.find_one({"_id": digest(token)})
     if session is None or session.get("revoked_at") is not None:
         raise unauthenticated("session_invalid", "Sign in again.")
-    if session["expires_at"] <= clock.now():
+    now = clock.now()
+    ends = session["created_at"] + ABSOLUTE_LIFETIME
+    if session["expires_at"] <= now or ends <= now:
         raise unauthenticated("session_expired", "Your session expired; sign in again.")
     team = await team_mod.get(db)
     if team is None or team.get("session_epoch") != session["epoch"]:
@@ -71,7 +78,25 @@ async def authenticate(db: AsyncDatabase, token: Optional[str]) -> Principal:
         raise unauthenticated("session_revoked", "Sign in again.")
     if member["state"] == "suspended":
         raise forbidden("membership_suspended", "Your access to this team is suspended.")
+    await _renew(db, session, now, ends)
     return Principal(token=token, session=session, team=team, member=member)
+
+
+async def _renew(db: AsyncDatabase, session: dict, now, ends) -> None:
+    """Move the session's expiry to now + idle lifetime, capped at its
+    absolute end. `session["expires_at"]` always becomes the moved time (so
+    every answer shows it); the database is written only once the stored
+    value is `RENEW_EVERY` behind, and only while the session is still not
+    revoked and its stored expiry is no later than the new one."""
+    moved = min(now + IDLE_LIFETIME, ends)
+    stored = session["expires_at"]
+    session["expires_at"] = max(stored, moved)
+    if moved - stored < RENEW_EVERY:
+        return
+    await db.sessions.update_one(
+        {"_id": session["_id"], "revoked_at": None,
+         "expires_at": {"$lte": moved - RENEW_EVERY}},
+        {"$set": {"expires_at": moved}})
 
 
 async def revoke(db: AsyncDatabase, token: str) -> None:
