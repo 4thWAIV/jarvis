@@ -496,8 +496,9 @@ EXEMPT = {
         "words, position and scores) into the material a package role session is given, inside "
         "its tagged items; never a brain header, never said"),
     "working_set.build": (
-        "it builds what a package role session is given of the evidence: its files whole with "
-        "the program's short marks in place, or the working set of them, the contents and the "
+        "it builds what a package role session is given of the evidence: the working set "
+        "of its files (the sentences bearing on the questions, with the program's short marks), "
+        "the contents and the "
         "search hits, all inside tagged items of that session's material; never a brain header, "
         "never said"),
     "role_search.run": (

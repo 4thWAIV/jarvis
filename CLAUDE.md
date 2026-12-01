@@ -2080,25 +2080,24 @@ questions as q1, q2 ...), a table of contents of the evidence (each stored
 file, its type, size, Tim's knowledge state and its first heading or
 sentence, `working_set.contents`, no model call), the program's searches
 as short hits (`short_hits`; whole in `research-searches.md`,
-`work_research.markdown`), and the evidence: every file whole, named once,
-each marked sentence's mark short and in place before it (`in_place`,
-`[s4 q1 .9 evidence .8]`: its id, each of the handoff's questions it bears
-on and each label at `working_set.BEARS` (0.5) or more; a fact's at the
-start of its line; no position repeated) while that fits the room the
-model's window leaves (`working_set.room` over `pages.Budget`: never over
-half the window, the answer's most and the margin inside it, less the
-system prompt, the brain's starting context and the turn's words); only
-when it does not, the working set: for each question the sentences and
-facts bearing on it at 0.5 or more (only the handoff's own questions
-count, never classification's `background`), highest first, then by their
-label scores, under the file each is in, each with its mark and its words
-once (`prioritized`), the lowest priority cut first, the set saying how
-much was left out and how to read it (`<left_out>`). Measured on
-package-870e45145b2d's evidence (253 KB whole): the working set had come
-to 296 KB with background counted as a question and each sentence's
-positions and scores as attributes; whole with marks it is 330 KB (110,586
-tokens, past the 100,000 of room), so it gets the working set, 179 KB
-(59,610 tokens) holding all 1,204 sentences that bear on its question. Then the program's words saying where it
+`work_research.markdown`), and the prioritized working set, always, whether or not the evidence whole
+would fit the room (Tim 2026-11-21; the later "whole files when they fit"
+undid it, measured on package-1e99ffdfe127 at author turns of 344,000 to
+1,907,379 tokens, and is gone): for each question the sentences and facts
+bearing on it at 0.5 or more (only the handoff's own questions count,
+never classification's `background`), highest first, then by their label
+scores, under the file each is in, each with its mark short before its
+words once (`prioritized`; `[s4 q1 .9 evidence .8]`: its id, each of the
+handoff's questions it bears on and each label at `working_set.BEARS` (0.5)
+or more; no position repeated), sized to the room the model's window leaves
+(`working_set.room` over `pages.Budget`: never over half the window, the
+answer's most and the margin inside it, less the system prompt, the brain's
+starting context and the turn's words), the lowest priority cut first, the
+set saying how much was left out and how to read it (`<left_out>`). A file
+is read whole only on request, through its tools. Measured on
+package-870e45145b2d's evidence (253 KB whole, 330 KB with marks in place,
+110,586 tokens): the working set is 179 KB (59,610 tokens) holding all
+1,204 sentences that bear on its question. Then the program's words saying where it
 starts from (`research_note`: the Work item's research folder, the marked
 evidence, the evidence path, its tools) and that `research.md` and
 `prep.md` are written together in that turn. When it needs more it calls
@@ -4372,8 +4371,8 @@ No new npm or Python dependencies. When rendering arbitrary LLM and file content
   meaning, and the pages asked in parallel, one session a worker (marking,
   classification and the script's marking; see "A package's evidence")
 - `working_set.py` / `role_search.py` — What a swarm participant is
-  given of the evidence (every file whole with short marks in place when
-  it fits its window, else the working set), and the author's batch search
+  given of the evidence (always the prioritized working set, never the
+  files whole), and the author's batch search
   (see "A package's evidence")
 - `package_swarm.py` / `research_log.py` — The research and swarm steps:
   the author's research turn, the cooperative swarm's outline, fill and
