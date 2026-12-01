@@ -356,7 +356,8 @@ def test_start_github_app_gives_the_link_and_opens_nothing(wired):
     wired.team.answers[("POST", "/api/v1/github/app/manifest")] = (
         409, {"error": {"code": "store_key_missing", "message": "No store key."}})
     refused = _call(wired, "start_github_app")
-    assert "The App was not started, sir. The operator must set GITHUB_APP_STORE_KEY" in refused["text"]
+    assert refused["text"].startswith(
+        "The App was not started, sir. The operator must set GITHUB_APP_STORE_KEY")
 
 
 def test_github_repos_lists_what_the_list_shows_walled(wired):
@@ -388,8 +389,9 @@ def test_a_refused_add_names_the_organization_and_its_install_link(wired):
         "code": "app_not_installed", "message": "Install it.", "organization": "denice-aios",
         "install_url": "https://github.com/apps/team-jarvis/installations/new"}})
     got = _call(wired, "change_github_repo", repo="denice-aios/x", change="add")
-    assert got["text"].startswith("Nothing was changed, sir. The App is not installed on that "
-                                  "organization yet. Install it on denice-aios: https://github.com/apps/")
+    head, _, block = got["text"].partition("\n")
+    assert head == "Nothing was changed, sir. The App is not installed on that organization yet."
+    assert "Install the App on denice-aios: https://github.com/apps/" in block
     bad = _call(wired, "change_github_repo", repo="no-slash", change="add")
     assert bad["text"] == "Give me the repository as owner/name, sir. Nothing was changed."
     assert wired.team.calls[-1][0] == "POST", "nothing more was sent"

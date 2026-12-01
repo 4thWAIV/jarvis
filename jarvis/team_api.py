@@ -138,7 +138,7 @@ def revoke_call(github_id: int) -> Awaitable[tuple[int, Any]]:
 # team's; the team server holds the credentials, JARVIS only asks.
 GITHUB_OWNER = "4thWAIV"
 GITHUB_ORGANIZATIONS = ("Nuevco", "4thWAIV", "denice-aios")
-_SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,99}$")
+_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}")
 
 
 class RepoBody(BaseModel):
@@ -151,7 +151,7 @@ class RepoBody(BaseModel):
 def install_link(slug: Optional[str]) -> Optional[str]:
     """GitHub's install page for the App `slug`; None for anything that is
     not a slug, so no other address is ever offered as a link."""
-    if not isinstance(slug, str) or not _SLUG.match(slug):
+    if not isinstance(slug, str) or not _SLUG.fullmatch(slug):
         return None
     return f"https://github.com/apps/{slug}/installations/new"
 

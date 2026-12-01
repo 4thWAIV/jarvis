@@ -1843,6 +1843,18 @@ EXEMPT = {
         "it returns the team server's own refusal wording, and its only callers "
         "(`_team_refused` and `tool_team_status`) put that string inside "
         "`_wrap_untrusted`, never in a header line the brain reads as JARVIS's"),
+    "server.tool_github_app_status": (
+        "its header holds the App's state through a fixed word map; the App's name and "
+        "every organization's login, installation and install link come from the team "
+        "server and GitHub and go inside the untrusted block only"),
+    "server._github_refused": (
+        "its header is the caller's fixed words and a fixed sentence chosen by the team "
+        "server's refusal code; the refusal's own words, the organization and the install "
+        "link go inside `_wrap_untrusted` only"),
+    "server._repo_line": (
+        "a watched repository's name and its status through a fixed word map, formatted "
+        "only as the BODY of `_wrap_untrusted` by github_repos and change_github_repo; "
+        "the headers hold counts and fixed words"),
     "server._node_line": (
         "a node's label, its owner's login, presence, load and brains are formatted "
         "only as the BODY of `_wrap_untrusted` by team_network; the header holds "

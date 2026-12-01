@@ -8781,8 +8781,13 @@ def _github_refused(what: str, payload) -> str:
     link = (error or {}).get("install_url")
     link = link if isinstance(link, str) and link.startswith("https://github.com/") else None
     org = (error or {}).get("organization")
-    extra = f" Install it on {org}: {link}" if link and org else (f" {link}" if link else "")
-    return f"{what}, sir. {words}{extra}\n" + _wrap_untrusted(_TEAM_WRAP_NAME, _team_refusal(payload))
+    # The organization and the link come from the team server (and GitHub): inside the block.
+    facts = [_team_refusal(payload)]
+    if org and link:
+        facts.append(f"Install the App on {org}: {link}")
+    elif link:
+        facts.append(f"Install link: {link}")
+    return f"{what}, sir. {words}\n" + _wrap_untrusted(_TEAM_WRAP_NAME, "\n".join(facts))
 
 
 async def tool_github_app_status(args: dict) -> str:
@@ -8795,9 +8800,9 @@ async def tool_github_app_status(args: dict) -> str:
         return _github_refused("The GitHub App could not be read", got)
     app = got.get("app") or {}
     head = f"The GitHub App is {_GITHUB_STATE_WORDS.get(got.get('state'), 'in an unknown state')}."
-    if got.get("state") == "ready" and app.get("slug"):
-        head += f" Its name on GitHub is {app.get('name') or app['slug']}."
     lines = []
+    if got.get("state") == "ready" and app.get("slug"):
+        lines.append(f"The App's name on GitHub: {app.get('name') or app['slug']}")
     for org in got.get("organizations") or []:
         inst = org.get("installation")
         said = ("installed" + (", suspended" if inst.get("suspended") else "")
