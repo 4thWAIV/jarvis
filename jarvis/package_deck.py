@@ -392,13 +392,21 @@ NOT_FIT_FIX = ("Each slot named must hold its words at 662 x 489 with every word
                "larger slot, or split the slide in the script stage, as each problem says. A new "
                "run of the package (make_package --rerun) writes the deck again from the passed "
                "script.")
-_CAPACITY = re.compile(r"^capacity: .*?:\d+:\d+: (.*)$", re.M)
+# How many times the author is asked, in the same session, to make a deck
+# that is over what a slot or a diagram node holds fit, each time with the
+# object, the lines it needs and the lines it holds, and the deck built
+# again; then the run's Error (`_not_fit`), never the sender (issue 198).
+FIT_ROUNDS = 3
+# A slot over its capacity (`capacity`) or a diagram's words over their box
+# at a frame (`layout`, presentation_proof.prove_diagrams): both are the
+# program's to have fixed in place.
+_CAPACITY = re.compile(r"^(?:capacity: .*?:\d+:\d+: (.*)|layout: .*?:\d+:\d+: (Diagram .*))$", re.M)
 
 
 def over_capacity(problems: list[str]) -> list[str]:
     """The build's problems that are a slot, a decision's slide or the
     answers slide over its capacity (deck_capacity), each in its words."""
-    return [m.group(1) for p in problems for m in _CAPACITY.finditer(p)]
+    return [m.group(1) or m.group(2) for p in problems for m in _CAPACITY.finditer(p)]
 
 
 def _not_fit(run: ps.Run, kept: dict, state: dict):
@@ -411,7 +419,7 @@ def _not_fit(run: ps.Run, kept: dict, state: dict):
         f"JARVIS worked out each slot's capacity, each decision's slide's and the answers "
         f"slide's at 662 x 489 with every word at its floor, said what was over to the author "
         f"with the slot, the lines and how to fix it, and had it revise the deck up to "
-        f"{ROUNDS_MAX + 1} times.", NOT_FIT_FIX)
+        f"{FIT_ROUNDS + 1} times.", NOT_FIT_FIX)
 
 
 def _findings_of_build(problems: list[str]) -> list[dict]:
@@ -421,7 +429,13 @@ def _findings_of_build(problems: list[str]) -> list[dict]:
 
 
 def build_problems_note(problems: list[str]) -> str:
-    return "The deck did not build. Revise it:\n" + "\n".join(f"- {p}" for p in problems)
+    note = "The deck did not build. Revise it:\n" + "\n".join(f"- {p}" for p in problems)
+    if over_capacity(problems):
+        note += ("\nEach object named above is over what it holds, with the lines its words take "
+                 "and the lines it holds. Shorten those words in presentation.yaml, or choose "
+                 "the next layout that fits; change nothing else. At the deck: "
+                 + deck_capacity.AT_DECK_WAYS)
+    return note
 
 
 # ── build and prove ───────────────────────────────────────────────────────
@@ -1564,7 +1578,7 @@ def deck(doc: dict) -> Optional[str]:
             if stage.state is not None or "deck_change_base" in kept:
                 note = rewrite_note(run, await through_script())
             attempt, stages = 0, 0
-            while attempt <= ROUNDS_MAX:
+            while attempt <= (FIT_ROUNDS if state.get("unfit") else ROUNDS_MAX):
                 answer = await swarm_.answer(ps.AUTHOR, ps.TIMEOUT, note, author_form(run))
                 note = revise_note(run)
                 base = package_script.read(run.script) or {}

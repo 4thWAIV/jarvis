@@ -581,8 +581,47 @@ def test_a_deck_still_over_capacity_is_the_run_s_error_never_the_sender_s(marked
     assert "lines of body text where it holds" in stopped.value.reason
     assert stopped.value.fix == pd.NOT_FIT_FIX
     assert json.loads((Path(doc["folder"]) / ps.STATE).read_text())["deck"]["builds"] == \
-        pd.ROUNDS_MAX + 1
+        pd.FIT_ROUNDS + 1
     assert pj.get(doc["id"])["rounds"] == [], "nothing goes to the sender"
+
+
+_DIAGRAM = ("layout: /x/deck/presentation.yaml [slides.8.objects.0]:335:5: Diagram d1: node d1-invoice's "
+            "words take 3 lines, more than its 54 px box holds.")
+
+
+def _compile_failing(monkeypatch, times):
+    real, calls = pd._compile, []
+
+    def compile_(run, out):
+        calls.append(1)
+        return [_DIAGRAM] if len(calls) <= times else real(run, out)
+    monkeypatch.setattr(pd, "_compile", compile_)
+    return calls
+
+
+def test_a_diagram_node_one_line_too_long_is_fixed_in_the_same_run_never_by_the_sender(
+        marked, deck_plan, monkeypatch):
+    _compile_failing(monkeypatch, 1)
+    doc = _passed(marked)
+    assert pd.deck(doc) is None
+    said = _said_on_the_deck(json.loads((Path(doc["folder"]) / pd.REVIEW).read_text()))
+    assert said[0].startswith("The deck did not build.")
+    assert "node d1-invoice's words take 3 lines, more than its 54 px box holds" in said[0]
+    assert "Shorten those words" in said[0]
+    assert pj.get(doc["id"])["deck"]["result"] == "passed"
+    assert pj.get(doc["id"])["rounds"] == [], "nothing goes to the sender"
+
+
+def test_a_diagram_that_cannot_be_fitted_is_the_run_s_error_naming_it(
+        marked, deck_plan, monkeypatch):
+    calls = _compile_failing(monkeypatch, 99)
+    doc = _passed(marked)
+    with pytest.raises(pj.Blocked) as stopped:
+        pd.deck(doc)
+    assert "Diagram d1: node d1-invoice's words take 3 lines" in stopped.value.reason
+    assert stopped.value.fix == pd.NOT_FIT_FIX
+    assert len(calls) == pd.FIT_ROUNDS + 1
+    assert pj.get(doc["id"])["rounds"] == []
 
 
 # ── deliver ───────────────────────────────────────────────────────────────
