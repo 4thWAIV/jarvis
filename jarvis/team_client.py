@@ -1005,10 +1005,26 @@ class TeamConnection:
             code, message = _error_body(resp)
             self._sign_out(problem("sessionEnded", message))
 
-    async def call(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
-        """Forward one member-management call. Returns (status, JSON body)."""
+    async def server_capabilities(self) -> list[str]:
+        """What the saved team server's `/version` says it offers (no
+        credential: the same read pairing makes). Raises TeamError."""
+        if not self.saved:
+            raise TeamError(problem("notConnected"))
+        resp = await self._request("GET", self.saved["server_url"] + "/version")
+        try:
+            caps = resp.json().get("capabilities")
+        except (ValueError, AttributeError):
+            caps = None
+        return [c for c in caps if isinstance(c, str)] if isinstance(caps, list) else []
+
+    async def call(self, method: str, path: str, body: Any = None,
+                   timeout: float = REQUEST_TIMEOUT_SEC) -> tuple[int, Any]:
+        """Forward one member-management call. Returns (status, JSON body).
+        `timeout` is for a call the team server holds open on purpose (the
+        GitHub change feed's long poll)."""
         server_url, token = await self._session()
-        resp = await self._request(method, server_url + path, token=token, json_body=body)
+        resp = await self._request(method, server_url + path, token=token, json_body=body,
+                                   timeout=timeout)
         try:
             payload = resp.json()
         except ValueError:

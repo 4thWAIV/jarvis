@@ -116,7 +116,10 @@ TOOLS: dict[str, tuple[str, ...]] = {
         # The brain's own past conversations (workflow.yaml research
         # tools_to_add_to_research_right; Tim, 2026-11-18: agents need
         # access to most MCP services).
-        "search_history", "read_history"),
+        "search_history", "read_history",
+        # CI and pull request state, from JARVIS's copy of the team server's
+        # GitHub feed: no request to GitHub (docs/planning/github-intake).
+        "github_repos", "ci_runs", "ci_run", "ci_wait", "pull_request_status"),
 }
 
 # The rights file shipped beside this module: the standard rights (Tim's

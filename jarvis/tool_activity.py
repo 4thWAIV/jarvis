@@ -95,6 +95,7 @@ _BY_CATEGORY: dict[str, tuple[str, ...]] = {
         "mark_people_message_read", "set_people_thread", "change_people_draft",
         "team_status", "find_github_user", "change_team_member", "team_network",
         "github_app_status", "github_repos", "start_github_app", "change_github_repo",
+        "ci_runs", "ci_run", "ci_wait", "pull_request_status",
     ),
     # Work started, inspected or stopped: runs, builds, commands, packages,
     # workflows, programs opened, files revealed, JARVIS's own update.

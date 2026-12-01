@@ -1,6 +1,6 @@
 # GitHub event intake — design
 
-Status: the six open decisions are decided (see "Decisions"), and the App is created through GitHub's app manifest flow. Pieces `app-credentials`, `watched-repositories`, `webhook-intake` and `reconciliation` are built; later pieces are design only. It answers issue #194 (GitHub event intake) and is written against the code on `main` at the time of writing.
+Status: the six open decisions are decided (see "Decisions"), and the App is created through GitHub's app manifest flow. Pieces `app-credentials`, `watched-repositories`, `webhook-intake`, `reconciliation`, `jarvis-github-state`, `settings-watched-repositories` and `agent-reads-and-wait` are built; later pieces are design only. It answers issue #194 (GitHub event intake) and is written against the code on `main` at the time of writing.
 
 ## Purpose and acceptance
 

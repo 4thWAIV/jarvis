@@ -136,7 +136,7 @@ from jarvis import voice_control
 from jarvis.turn_controller import TurnController
 from jarvis import brain_accounts
 from jarvis import human_activity
-from jarvis import team_api, team_client
+from jarvis import github_api, github_read, github_state, team_api, team_client
 from jarvis import voice_diagnostics
 from jarvis import subsystem_diagnostics
 from jarvis import folder_contract, folder_service, folder_store, folders_api
@@ -3455,6 +3455,7 @@ async def _start_on_records() -> None:
     team_api.start(on_network=lambda: _send_to_session_clients({"type": "network"}),
                    attention=attention_record)
     _start_messaging()
+    github_state.feed.start()
     # Deliberately not awaited: every check is time-boxed to 5s, so running
     # them inline could hold the server closed for that long before the UI can
     # connect -- and the mic is the first thing the user reaches for. The task
@@ -3612,6 +3613,7 @@ async def lifespan(application: FastAPI):
         server_address.forget()
         return
     await _stop_messaging()
+    await github_state.feed.stop()
     await team_api.stop()
     await _stop_attention()
     await transcription_api.stop()
@@ -3709,6 +3711,7 @@ def _voice_input_settings_changed(frame: dict) -> None:
 
 voice_control.mount(app, publish=_voice_input_settings_changed)
 team_api.mount(app)
+github_api.mount(app)
 messaging_runtime.mount(app, lambda: messaging, lambda frame: _show_bundle_frame(frame))
 human_activity.mount(app)
 attention_api.mount(app, lambda: (attention_record, attention_admission), _hint_attention,
@@ -8874,6 +8877,83 @@ async def tool_change_github_repo(args: dict) -> str:
     if status != 200:
         return _github_refused("Nothing was changed", got)
     return "No longer watching it, sir.\n" + _wrap_untrusted(_TEAM_WRAP_NAME, found[0]["full_name"])
+
+
+# --- CI and pull requests, from the team server's GitHub feed ----------------
+#
+# The brain's and the agents' reads of this JARVIS's copy of the GitHub
+# state (github_state.py, read through github_read.py, which the page's
+# `/api/github/*` use too): never a request to GitHub, never to the team
+# server. JARVIS's own facts are JSON above the block; every word people
+# wrote on GitHub (workflow, job, step and check names, branches, titles,
+# repository names) is inside it. An agent's `ci_wait` holds up to
+# `github_read.AGENT_WAIT_MAX_SEC`; the brain's is short, so it never holds
+# a turn (and never `page` 2 for either: a later page is read at once).
+
+_GITHUB_WRAP_NAME = "github"
+
+
+def _github_words(words: str) -> str:
+    return _wrap_untrusted(_GITHUB_WRAP_NAME, words)
+
+
+def _github_reply(answer: "github_read.Answer", tool: str, args: dict) -> str:
+    return github_read.render(answer, _github_words, tool, args.get("page", 1))
+
+
+def _github_signed_in() -> bool:
+    return team_client.connection.signed_in()
+
+
+async def tool_ci_runs(args: dict) -> str:
+    """The runs held for a watched repository, newest first, optionally one
+    branch's or one commit's, with their conclusions."""
+    return _github_reply(github_read.ci_runs(
+        github_state.feed, github_state.state, args.get("repo"), branch=args.get("branch") or "",
+        sha=args.get("sha") or "", limit=args.get("limit", 10),
+        signed_in=_github_signed_in()), "ci_runs", args)
+
+
+async def tool_ci_run(args: dict) -> str:
+    """One run with its jobs and steps, or every run of a commit or of a
+    branch's newest commit."""
+    return _github_reply(github_read.ci_run(
+        github_state.feed, github_state.state, args.get("repo"), run_id=args.get("run_id"),
+        sha=args.get("sha") or "", branch=args.get("branch") or "",
+        steps=str(args.get("steps") or "failed"), signed_in=_github_signed_in()), "ci_run", args)
+
+
+async def tool_ci_wait(args: dict) -> str:
+    """Hold until a run, or every run of a commit, completes, on JARVIS's own
+    copy of the state; an agent's call holds up to five minutes, the brain's
+    a few seconds."""
+    later = str(args.get("page", 1)).isdigit() and int(args.get("page", 1)) > 1
+    cap = github_read.BRAIN_WAIT_MAX_SEC if _for_him() else github_read.AGENT_WAIT_MAX_SEC
+    answer = await github_read.ci_wait(
+        github_state.feed, github_state.state, args.get("repo"), run_id=args.get("run_id"),
+        sha=args.get("sha") or "", workflow=args.get("workflow"), expect=args.get("expect"),
+        timeout_sec=1 if later else args.get("timeout_sec"), appear_sec=args.get("appear_sec"),
+        cap_sec=cap, signed_in=_github_signed_in)
+    return _github_reply(answer, "ci_wait", args)
+
+
+async def tool_pull_request_status(args: dict) -> str:
+    """Whether a pull request's checks are green and its mergeable state."""
+    return _github_reply(github_read.pull_request_status(
+        github_state.feed, github_state.state, args.get("repo"), args.get("number"),
+        signed_in=_github_signed_in()), "pull_request_status", args)
+
+
+TOOL_HANDLERS.update({
+    "ci_runs": tool_ci_runs, "ci_run": tool_ci_run, "ci_wait": tool_ci_wait,
+    "pull_request_status": tool_pull_request_status,
+})
+TAINTING_TOOLS.update({
+    "ci_runs": "workflow, branch and job names, written on GitHub",
+    "ci_run": "workflow, branch, job and step names, written on GitHub",
+    "ci_wait": "workflow, branch, job and step names, written on GitHub",
+    "pull_request_status": "a pull request's title, branches and check names, written on GitHub",
+})
 
 
 _PRESENCE_WORDS = {"online": "online", "delayed": "delayed", "offline": "offline"}
@@ -14263,7 +14343,15 @@ def _subsystems() -> list:
                "from_file": bool(settings_service.served_at_start()),
                "overridden": not settings_service.from_settings_at_start()},
         attention_open=attention_record is not None, attention_problem=_attention_problem,
-        preflight=_preflight_checks, messaging=_messaging_delivery())
+        preflight=_preflight_checks, messaging=_messaging_delivery(),
+        github=_github_health())
+
+
+def _github_health() -> Optional[dict]:
+    """The GitHub feed and intake as Diagnostics reads them
+    (github_state.health), or None while signed out or on a team server
+    without github.v1."""
+    return github_state.health(github_state.feed, team_client.connection.signed_in())
 
 
 def _messaging_delivery() -> Optional[dict]:
@@ -14351,6 +14439,7 @@ WORK_ROUTES_KIND = "work_routes"
 # The attention item for messages between people failing to get through
 # (subsystem_diagnostics.MESSAGING_FAILURES_IN_A_ROW passes in a row).
 MESSAGING_KIND = "messaging"
+GITHUB_KIND = "github_intake"
 
 
 async def _watch_subsystems() -> None:
@@ -14359,10 +14448,10 @@ async def _watch_subsystems() -> None:
     are said once each, and a Work report slower than the alarm is recorded
     once, resolved once none is slow. Never raises out."""
     states: dict[str, str] = {}
-    said_down = said_slow = said_messaging = False
+    said_down = said_slow = said_messaging = said_github = False
 
     async def look_at_subsystems() -> None:
-        nonlocal states, said_down, said_slow, said_messaging
+        nonlocal states, said_down, said_slow, said_messaging, said_github
         now = {s.id: s for s in await asyncio.to_thread(_subsystems)}
         if states and {k: s.state for k, s in now.items()} != states:
             _send_to_session_clients({"type": "subsystems"})
@@ -14404,6 +14493,20 @@ async def _watch_subsystems() -> None:
         elif said_messaging and failures == 0:
             said_messaging = False
             _attention_resolved(MESSAGING_KIND, "delivery")
+        # The team server's GitHub intake degraded (budget, refused
+        # deliveries, no sweep, a repository not active, or the feed stale):
+        # one silent update on entering, resolved once it clears.
+        gh = _github_health()
+        wrong = bool(gh) and (gh["stale"] or bool(gh["trouble"]))
+        if wrong and not said_github:
+            said_github = True
+            _attend(GITHUB_KIND, "team", "degraded",
+                    facts={"stale": gh["stale"], "problems": ", ".join(
+                        ["feed_stale"] * gh["stale"] + [t["code"] for t in gh["trouble"]])},
+                    audible=False)
+        elif said_github and not wrong:
+            said_github = False
+            _attention_resolved(GITHUB_KIND, "team")
 
     await _every(SUBSYSTEMS_POLL_SEC, "subsystems", look_at_subsystems)
 

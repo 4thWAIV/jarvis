@@ -104,6 +104,7 @@ function RepoRow({ repo, busy, remove, refused }: {
   const ui = useSettingsRow("githubRepo", String(repo.repo_id), repo.full_name);
   const [asking, setAsking] = useState(false);
   const last = repo.last_delivery_at ? new Date(repo.last_delivery_at) : null;
+  const checked = repo.last_reconciled_at ? new Date(repo.last_reconciled_at) : null;
   return (
     <li className="team-member" ref={ui.whole}>
       <span className="team-member-name" ref={ui.part("name")}>{repo.full_name}</span>
@@ -111,6 +112,8 @@ function RepoRow({ repo, busy, remove, refused }: {
         {REPO_STATUS_WORDS[repo.status](t)}
         {last && !Number.isNaN(last.getTime()) && <> · {t("left.team.github.repoLast", {
           when: formatDateTime(last, { dateStyle: "medium", timeStyle: "short" }) })}</>}
+        {checked && !Number.isNaN(checked.getTime()) && <> · {t("left.team.github.repoChecked", {
+          when: formatDateTime(checked, { dateStyle: "medium", timeStyle: "short" }) })}</>}
       </span>
       <span className="team-member-actions" ref={ui.part("actions")}>
         {asking ? <>
@@ -195,6 +198,11 @@ export function GithubPanel() {
         </div>}
         {said("create")}
         {status.state === "ready" && <>
+          {(status.rate ?? []).filter((r) => r.level !== "ok").map((r) => (
+            <p key={r.account_login ?? "app"} className="settings-hint read-failure" role="status">
+              {t("left.team.github.budgetLow", { organization: r.account_login ?? "GitHub",
+                level: t(r.level === "paused" ? "left.team.github.budgetPaused" : "left.team.github.budgetLowLevel"),
+                remaining: r.remaining ?? "?", limit: r.limit ?? "?" })}</p>))}
           <h5>{t("left.team.github.installs")}</h5>
           {status.organizations.map((o) => <OrgRow key={o.login} org={o} />)}
         </>}

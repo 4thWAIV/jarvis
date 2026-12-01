@@ -120,7 +120,8 @@ def _claude_entry() -> dict:
 
 def _codex_block() -> str:
     from jarvis import agent_mcp, codex_provider
-    return "\n".join([CODEX_BEGIN, *codex_provider.mcp_server_toml(MCP_NAME, agent_mcp.entry())[1:],
+    return "\n".join([CODEX_BEGIN, *codex_provider.mcp_server_toml(
+        MCP_NAME, agent_mcp.entry(), agent_mcp.CODEX_TOOL_TIMEOUT_SEC)[1:],
                       CODEX_END]) + "\n"
 
 

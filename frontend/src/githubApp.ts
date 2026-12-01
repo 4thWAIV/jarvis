@@ -21,10 +21,13 @@ export interface Organization { login: string; install_url: string | null;
                                 installation: Installation | null }
 export interface GithubStatus { state: AppState; store_key_configured: boolean;
                                 app: { slug?: string | null; name?: string | null } | null;
-                                organizations: Organization[] }
+                                organizations: Organization[];
+                                /** Each organization's request budget; `level` is ok, low or paused. */
+                                rate?: { account_login?: string | null; level: string;
+                                         remaining?: number | null; limit?: number | null }[] }
 export type RepoStatus = "active" | "app_removed" | "permissions_missing" | "unreachable";
 export interface Repo { repo_id: number; full_name: string; status: RepoStatus;
-                        last_delivery_at?: string | null }
+                        last_delivery_at?: string | null; last_reconciled_at?: string | null }
 export interface RepoList { limit: number; repos: Repo[] }
 
 /** A refusal with its team server code and values. */
