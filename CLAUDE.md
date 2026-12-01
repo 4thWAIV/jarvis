@@ -1105,8 +1105,9 @@ itself is only in this Mac's Keychain; rotating or removing it is in
 
 The team server also holds the credentials of one GitHub App, for reading CI
 and pull request state (design `docs/planning/github-intake/design.md`;
-only the credentials, the request wrapper and `GET /api/v1/github/status`
-are built so far). An administrator creates it through GitHub's app
+credentials, watched repositories, the webhook intake with its snapshot and
+change feed (`github.v1`), and reconciliation are built on the team server;
+JARVIS's side is not yet). An administrator creates it through GitHub's app
 manifest flow (`github_manifest.py`, `POST /api/v1/github/app/manifest`);
 it is owned by the 4thWAIV organization, created installable on any
 account (`public: true`, listed nowhere) and installed separately on each

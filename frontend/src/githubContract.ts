@@ -3,6 +3,7 @@
 // regenerate. Wire names are snake_case.
 
 export const REPOS_MAX = 50;
+export const GITHUB_CAPABILITY = "github.v1";
 export const REPO_FULL_NAME_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}$";
 export const REQUIRED_PERMISSIONS: Record<string, string> = {
   metadata: "read",
@@ -16,6 +17,15 @@ export const REQUIRED_PERMISSIONS: Record<string, string> = {
 export type AppState = "not_configured" | "ready" | "store_key_missing" | "credentials_unreadable";
 export type RateLevel = "ok" | "low" | "paused";
 export type RepoStatus = "active" | "app_removed" | "permissions_missing" | "unreachable";
+export type RecordKind = "repo" | "run" | "pull" | "checks" | "release";
+export type CheckSource = "check_run" | "check_suite" | "status";
+export type WebhookResult = "accepted" | "duplicate" | "ignored" | "pong";
+
+export type FeedErrorCode = "snapshot_required" | "invalid_cursor";
+export const FEED_ERRORS: Record<FeedErrorCode, number> = {
+  snapshot_required: 410,
+  invalid_cursor: 400,
+};
 
 export type RepoErrorCode = "app_not_installed" | "repo_not_found" | "repo_not_in_installation" | "permissions_missing" | "list_full" | "repo_already_watched" | "repo_not_watched";
 export const REPO_ERRORS: Record<RepoErrorCode, number> = {
@@ -41,6 +51,59 @@ export interface GithubAppView {
   created_by: number | null;
 }
 
+export interface GithubChange {
+  kind: "repo" | "run" | "pull" | "checks" | "release";
+  repo_id: number;
+  object_id: string;
+  rev: number;
+  stamp: string;
+  removed: boolean;
+  repo: GithubRepo | null;
+  run: GithubRun | null;
+  pull: GithubPull | null;
+  checks: GithubChecks | null;
+  release: GithubRelease | null;
+  seq: number;
+  at: string;
+}
+
+export interface GithubChanges {
+  seq: number;
+  more: boolean;
+  changes: GithubChange[];
+}
+
+export interface GithubCheck {
+  key: string;
+  source: "check_run" | "check_suite" | "status";
+  status: string;
+  conclusion: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  updated_at: string | null;
+  app_id: number | null;
+  required: boolean | null;
+  untrusted: unknown;
+}
+
+/** Every check result GitHub has reported for one commit. */
+export interface GithubChecks {
+  repo_id: number;
+  head_sha: string;
+  checks: GithubCheck[];
+  updated_at: string | null;
+}
+
+/** What the state holds, so a short list is never mistaken for a complete one. */
+export interface GithubCoverage {
+  runs_since: string;
+  runs_per_repo_max: number;
+  checks_since: string;
+  pulls_closed_since: string;
+  releases_per_repo_max: number;
+  truncated: number[];
+}
+
 export interface GithubInstallation {
   id: number;
   account_login: string;
@@ -54,6 +117,46 @@ export interface GithubInstallation {
 export interface GithubInstallations {
   installations: GithubInstallation[];
   observed_at: string;
+}
+
+export interface GithubIntakeStatus {
+  last_verified_delivery_at: string | null;
+  refused_last_hour: number;
+  last_reconciliation_at: string | null;
+  last_redelivery_at: string | null;
+  redelivered_last_hour: number;
+  mergeable_queue: number;
+  paused: string[];
+  repos: GithubRepo[];
+}
+
+export interface GithubJob {
+  job_id: number;
+  run_attempt: number;
+  status: string;
+  conclusion: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  steps: GithubStep[];
+  untrusted: unknown;
+}
+
+export interface GithubPull {
+  repo_id: number;
+  number: number;
+  state: string;
+  draft: boolean;
+  merged: boolean;
+  head_sha: string;
+  head_repo_id: number | null;
+  mergeable: boolean | null;
+  mergeable_state: string;
+  review_state: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  closed_at: string | null;
+  merged_at: string | null;
+  untrusted: unknown;
 }
 
 /** One budget. Each organization's installation has its own; the App's own requests (made with its JWT) are one more, with no installation. */
@@ -70,6 +173,31 @@ export interface GithubRate {
   blocked_until: string | null;
 }
 
+/** One object's whole latest state: upsert it, never patch it. `rev` and `stamp` say how new it is, so a record that arrives late never replaces a newer one. Exactly one of `repo`, `run`, `pull`, `checks`, `release` is set, the one `kind` names (none when `removed`). */
+export interface GithubRecord {
+  kind: "repo" | "run" | "pull" | "checks" | "release";
+  repo_id: number;
+  object_id: string;
+  rev: number;
+  stamp: string;
+  removed: boolean;
+  repo: GithubRepo | null;
+  run: GithubRun | null;
+  pull: GithubPull | null;
+  checks: GithubChecks | null;
+  release: GithubRelease | null;
+}
+
+export interface GithubRelease {
+  repo_id: number;
+  release_id: number;
+  draft: boolean;
+  prerelease: boolean;
+  created_at: string | null;
+  published_at: string | null;
+  untrusted: unknown;
+}
+
 /** One watched repository. Its numeric GitHub ID is its identity: the owner and name are what it is called now and follow a rename. */
 export interface GithubRepo {
   repo_id: number;
@@ -82,6 +210,7 @@ export interface GithubRepo {
   added_at: string;
   last_delivery_at: string | null;
   last_reconciled_at: string | null;
+  archived: boolean;
 }
 
 export interface GithubRepoAdd {
@@ -98,6 +227,32 @@ export interface GithubRepoRemoved {
   repo_id: number;
 }
 
+export interface GithubRun {
+  repo_id: number;
+  run_id: number;
+  workflow_id: number | null;
+  run_number: number | null;
+  run_attempt: number;
+  event: string;
+  head_sha: string;
+  status: string;
+  conclusion: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  run_started_at: string | null;
+  pull_numbers: number[];
+  jobs: GithubJob[];
+  stub: boolean;
+  untrusted: unknown;
+}
+
+export interface GithubSnapshot {
+  seq: number;
+  cursor: string | null;
+  records: GithubRecord[];
+  coverage: GithubCoverage;
+}
+
 export interface GithubStatus {
   state: "not_configured" | "ready" | "store_key_missing" | "credentials_unreadable";
   app: GithubAppView | null;
@@ -107,5 +262,19 @@ export interface GithubStatus {
   installations_observed_at: string | null;
   rate: GithubRate[];
   requests_last_hour: unknown;
+  intake: GithubIntakeStatus | null;
+}
+
+export interface GithubStep {
+  number: number;
+  status: string;
+  conclusion: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  untrusted: unknown;
+}
+
+export interface GithubWebhookAnswer {
+  result: "accepted" | "duplicate" | "ignored" | "pong";
 }
 

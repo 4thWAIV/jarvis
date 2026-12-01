@@ -31,11 +31,17 @@ from teamserver.config import Config, ConfigError, load
 from teamserver.errors import Problem, forbidden, unauthenticated
 from teamserver.github import GitHub, RealGitHub
 from teamserver.github_app_service import GithubAppService
-from teamserver import github_repos
-from teamserver.github_models import (GithubAppForgotten, GithubAppStart,
-                                      GithubAppStarted, GithubInstallations,
-                                      GithubRepo, GithubRepoAdd, GithubRepoList,
-                                      GithubRepoRemoved, GithubStatus)
+from teamserver import github_reconcile, github_repos
+from teamserver.github_intake import GithubIntake
+from teamserver.github_models import (CHANGES_PAGE_MAX, CHANGES_WAIT_MAX,
+                                      GITHUB_CAPABILITY, SNAPSHOT_PAGE_DEFAULT,
+                                      WEBHOOK_MAX_BYTES, WEBHOOK_PATH,
+                                      GithubAppForgotten, GithubAppStart,
+                                      GithubAppStarted, GithubChanges,
+                                      GithubInstallations, GithubRepo, GithubRepoAdd,
+                                      GithubRepoList, GithubRepoRemoved,
+                                      GithubSnapshot, GithubStatus,
+                                      GithubWebhookAnswer)
 from teamserver.messaging_models import MESSAGE_REQUEST_MAX_BYTES
 from teamserver.models import (DeviceDecided, DeviceDecision, DeviceExchange,
                                DevicePending, DeviceSession, DeviceStart,
@@ -83,6 +89,8 @@ def body_limit(method: str, path: str) -> Optional[int]:
         return None
     if method == "POST" and path == messaging.PREFIX:
         return MESSAGE_REQUEST_MAX_BYTES
+    if method == "POST" and path == WEBHOOK_PATH:
+        return WEBHOOK_MAX_BYTES        # GitHub's delivery maximum
     return MAX_BODY
 
 
@@ -183,7 +191,8 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
             st.db = dbmod.database(st.client, config.mongodb_database)
             tasks = [asyncio.create_task(_init_until_done(app)),
                      asyncio.create_task(network.watch(st.health, st.db)),
-                     asyncio.create_task(_start_attachments(app))]
+                     asyncio.create_task(_start_attachments(app)),
+                     asyncio.create_task(_start_github_reconcile(app))]
         yield
         for task in tasks:
             task.cancel()
@@ -200,6 +209,9 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
     # The GitHub App (credentials, the manifest flow, its requests);
     # `github_transport` fakes GitHub's API in tests.
     app.state.github_app = GithubAppService(config, github_transport) if config else None
+    app.state.github_intake = GithubIntake(app.state.github_app) if config else None
+    app.state.github_reconciler = (github_reconcile.Reconciler(app.state.github_intake)
+                                   if config else None)
     app.state.health = network.HealthMonitor()
     cookie_name = "__Host-ts_session" if (config and config.secure) else "ts_session"
 
@@ -316,6 +328,12 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
             raise forbidden("device_required", "Only a paired JARVIS publishes a node.")
         return p
 
+    async def github_device(request: Request,
+                            p: sessions.Principal = Depends(principal)) -> sessions.Principal:
+        if p.session["kind"] != "device":
+            raise forbidden("device_required", "Only a paired JARVIS reads the GitHub state.")
+        return p
+
     async def optional_principal(request: Request) -> Optional[sessions.Principal]:
         try:
             return await principal(request)
@@ -332,7 +350,7 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
                        commit=build_info.commit(), api_version=build_info.API_VERSION,
                        server_id=request.app.state.server_id,
                        capabilities=[*build_info.CAPABILITIES, network.CAPABILITY,
-                                     *messaging.capabilities()])
+                                     *messaging.capabilities(), GITHUB_CAPABILITY])
 
     @app.get("/health/live", response_model=Live)
     async def live():
@@ -560,10 +578,47 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
     def github_app(request: Request) -> GithubAppService:
         return request.app.state.github_app
 
+    def intake(request: Request) -> GithubIntake:
+        database(request)             # not ready until the database is
+        return request.app.state.github_intake
+
     @app.get("/api/v1/github/status", response_model=GithubStatus, responses=ERRORS)
     async def github_status(request: Request,
                             p: sessions.Principal = Depends(principal)):
-        return github_app(request).status()
+        status = github_app(request).status()
+        status.intake = await intake(request).status()
+        return status
+
+    @app.post(WEBHOOK_PATH, response_model=GithubWebhookAnswer,
+              responses={202: {"model": GithubWebhookAnswer}, 400: {"model": ErrorBody},
+                         401: {"model": ErrorBody}, 404: {"model": ErrorBody},
+                         503: {"model": ErrorBody}})
+    async def github_webhook(request: Request):
+        """GitHub's delivery. No session: the signature is the credential."""
+        status, answer = await intake(request).receive(request.headers,
+                                                       await request.body())
+        return JSONResponse(answer.model_dump(mode="json"), status_code=status)
+
+    @app.get("/api/v1/github/snapshot", response_model=GithubSnapshot,
+             responses={**ERRORS, 400: {"model": ErrorBody}})
+    async def github_snapshot(request: Request, repo: Optional[str] = None,
+                              cursor: Optional[str] = None,
+                              limit: int = SNAPSHOT_PAGE_DEFAULT,
+                              p: sessions.Principal = Depends(github_device)):
+        it = intake(request)
+        repo_ids = None
+        if repo is not None:
+            repo_ids = await github_repos.ids_of(database(request), repo)
+        return await it.state.snapshot(repo_ids, cursor, limit)
+
+    @app.get("/api/v1/github/changes", response_model=GithubChanges,
+             responses={**ERRORS, 410: {"model": ErrorBody}})
+    async def github_changes(request: Request, since: int = 0, wait: int = 0,
+                             limit: int = CHANGES_PAGE_MAX,
+                             p: sessions.Principal = Depends(github_device)):
+        if since < 0 or wait < 0:
+            raise Problem(422, "invalid_request", "Invalid request.")
+        return await intake(request).changes.wait(since, min(wait, CHANGES_WAIT_MAX), limit)
 
     @app.post("/api/v1/github/app/manifest", response_model=GithubAppStarted,
               responses=ERRORS)
@@ -595,14 +650,16 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
               responses={**LOOKUP_ERRORS, 404: {"model": ErrorBody}})
     async def github_repo_add(request: Request, body: GithubRepoAdd,
                               p: sessions.Principal = Depends(admin)):
-        return await github_repos.add(database(request), github_app(request),
-                                      p.github_id, body.name)
+        return await github_repos.add(
+            database(request), github_app(request), p.github_id, body.name,
+            backfill=request.app.state.github_reconciler.backfill_quietly)
 
     @app.delete("/api/v1/github/repos/{repo_id}", response_model=GithubRepoRemoved,
                 responses={**ERRORS, 404: {"model": ErrorBody}})
     async def github_repo_remove(request: Request, repo_id: int,
                                  p: sessions.Principal = Depends(admin)):
-        return await github_repos.remove(database(request), p.github_id, repo_id)
+        return await github_repos.remove(database(request), p.github_id, repo_id,
+                                         forget=intake(request).state.forget_repo)
 
     @app.get("/github-app/create/{state}", response_class=HTMLResponse,
              include_in_schema=False)
@@ -666,6 +723,7 @@ async def _init_once(app: FastAPI) -> None:
     await team_mod.drain_audit(st.db)
     team = await team_mod.get(st.db)
     await st.github_app.load(st.db)
+    st.github_intake.bind(st.db)
     if st.github_app.state == "ready":
         st.github_app_refresh = asyncio.create_task(st.github_app.refresh_quietly())
     cfg = st.config
@@ -701,6 +759,17 @@ async def _start_attachments(app: FastAPI) -> None:
                                                    settings=s)
     await attachments.watch(st.attachment_storage, repository,
                             worker_id=f"{socket.gethostname()}-{uuid.uuid4()}")
+
+
+async def _start_github_reconcile(app: FastAPI) -> None:
+    """The reconciliation worker, once the database is ready; never when the
+    configuration turns it off (the tests run its passes themselves)."""
+    st = app.state
+    while not st.initialized:
+        await asyncio.sleep(0.05)
+    if st.config.github_reconcile:
+        await github_reconcile.watch(st.github_reconciler,
+                                     worker_id=f"{socket.gethostname()}-{uuid.uuid4()}")
 
 
 async def _init_until_done(app: FastAPI) -> None:

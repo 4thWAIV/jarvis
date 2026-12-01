@@ -78,6 +78,9 @@ class Config:
     github_app_webhook_secret_previous: Optional[str] = None
     github_app_store_key: Optional[bytes] = None
     github_app_store_key_previous: Optional[bytes] = None
+    # The reconciliation worker (github_reconcile.py). Always on in service;
+    # the tests turn it off and run its passes themselves.
+    github_reconcile: bool = True
 
     @property
     def github_app_from_environment(self) -> bool:

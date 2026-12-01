@@ -14,7 +14,7 @@ administrator check.
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError
@@ -48,7 +48,8 @@ def view(doc: dict) -> GithubRepo:
         full_name=doc["full_name"], installation_id=doc["installation_id"],
         status=doc["status"], added_by=doc["added_by"], added_at=doc["added_at"],
         last_delivery_at=doc.get("last_delivery_at"),
-        last_reconciled_at=doc.get("last_reconciled_at"))
+        last_reconciled_at=doc.get("last_reconciled_at"),
+        archived=bool(doc.get("archived", False)))
 
 
 async def listing(db: AsyncDatabase) -> GithubRepoList:
@@ -102,7 +103,8 @@ async def _installation_for(app: GithubAppService, owner: str, name: str) -> dic
 
 
 async def add(db: AsyncDatabase, app: GithubAppService, admin_id: int,
-              full_name: str) -> GithubRepo:
+              full_name: str, backfill: Optional[Callable[[dict], Awaitable]] = None
+              ) -> GithubRepo:
     owner, _, name = full_name.partition("/")
     if name in (".", ".."):
         raise Problem(422, "invalid_request", "That is not a repository name.")
@@ -133,7 +135,8 @@ async def add(db: AsyncDatabase, app: GithubAppService, admin_id: int,
            "name": canonical.partition("/")[2], "full_name": canonical,
            "full_name_lower": canonical.lower(), "installation_id": installation_id,
            "status": "active", "added_by": admin_id, "added_at": clock.now(),
-           "last_delivery_at": None, "last_reconciled_at": None}
+           "last_delivery_at": None, "last_reconciled_at": None, "backfilled_at": None,
+           "archived": False, "rev": 1}
     try:
         await db.github_repos.insert_one(doc)
     except DuplicateKeyError:
@@ -142,14 +145,29 @@ async def add(db: AsyncDatabase, app: GithubAppService, admin_id: int,
     await db.audit.insert_one(team_mod.audit_event(
         "github_repo_added", admin_id, None, repo_id=repo_id, full_name=canonical,
         installation_id=installation_id))
+    if backfill is not None:
+        await backfill(doc)        # a bounded read of its recent state; never fails the add
+        doc = await db.github_repos.find_one({"_id": repo_id}) or doc
     return view(doc)
 
 
-async def remove(db: AsyncDatabase, admin_id: int, repo_id: int) -> GithubRepoRemoved:
+async def remove(db: AsyncDatabase, admin_id: int, repo_id: int,
+                 forget: Optional[Callable[[int], Awaitable]] = None) -> GithubRepoRemoved:
     doc = await db.github_repos.find_one_and_delete({"_id": repo_id})
     if doc is None:
         raise _problem("repo_not_watched", "That repository is not on the list.")
     await db.audit.insert_one(team_mod.audit_event(
         "github_repo_removed", admin_id, None, repo_id=repo_id,
         full_name=doc["full_name"]))
+    if forget is not None:
+        await forget(repo_id)      # its state goes; every JARVIS is told
     return GithubRepoRemoved(removed=True, repo_id=repo_id)
+
+
+async def ids_of(db: AsyncDatabase, repo: str) -> list[int]:
+    """The one listed repository `repo` names, by numeric ID or `owner/name`."""
+    doc = await db.github_repos.find_one(
+        {"_id": int(repo)} if repo.isdigit() else {"full_name_lower": repo.lower()})
+    if doc is None:
+        raise _problem("repo_not_watched", "That repository is not on the list.")
+    return [doc["_id"]]
