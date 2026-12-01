@@ -57,7 +57,7 @@ def test_the_working_set_never_exceeds_its_budget_on_a_large_evidence():
         looked = [{"tool": "knowledge_search", "query": "q", "hits": [
             {"path": f"/x/{n}.md", "score": 0.5, "text": "hit " * 400} for n in range(50)]}]
         ws = working_set.build(rows, texts, marked, ["q1"], looked, room, reads="its tools.")
-        assert ws.tokens <= room and not ws.whole
+        assert ws.tokens <= room
         assert ws.cut and ws.given["sentences"] < ws.total["sentences"]
         assert ws.given["contents"] == len(rows), "every file named"
         assert "were left out" in ws.text and "its tools." in ws.text
@@ -99,37 +99,25 @@ def test_only_the_handoff_s_questions_rank_a_sentence():
     assert all("background" not in s.questions for s in found)
 
 
-def test_the_files_come_whole_with_short_marks_in_place_when_they_fit():
+def test_evidence_that_would_fit_whole_is_still_given_as_the_working_set():
+    """Tim 2026-11-21: never the evidence whole, fit or not (package-1e99ffdfe127
+    measured 344,000 to 1,907,379 tokens a turn with whole files)."""
     rows, texts, marked = _small()
     ws = working_set.build(rows, texts, marked, ["q1"], [], 10_000, reads="its tools.")
-    assert ws.whole and not ws.cut
-    assert "[s2 q1 .9 background .7] High one." in ws.text, "a short mark, in place"
-    assert "[s3 filler .9] Not asked." in ws.text, "every marked sentence, whole files"
-    assert "# A plan\n[s1 q1 .6 evidence .9] Low one." in ws.text
-    assert ws.text.count('path="files/a.md"') == 2, "named once whole, once in the contents"
-    assert "start=" not in ws.text and "end=" not in ws.text, "no position repeated"
-    assert "q1: Build it?" in ws.text, "the legend names the questions"
-    assert ws.text.index("<contents>") < ws.text.index("<document")
-    assert "its tools." in ws.text
-    # Every mark taken out gives each file back exactly.
-    import re
-    for path, text in texts.items():
-        body = ws.text.split(f'<document path="{path}"')[1].split(">", 1)[1].split("</document>")[0]
-        assert re.sub(r"\[s\d+ [^\]]*\] ", "", body).strip("\n") == text
-
-
-def test_the_working_set_only_when_the_files_do_not_fit():
-    rows, texts, marked = _small()
-    whole = working_set.build(rows, texts, marked, ["q1"], [], 10_000, reads="x")
-    ws = working_set.build(rows, texts, marked, ["q1"], [], whole.tokens - 1, reads="x")
-    assert not ws.whole
+    assert "<document" not in ws.text, "no file whole"
+    assert "Unmarked words." not in ws.text and "Not asked." not in ws.text
     assert ws.text.index("<contents>") < ws.text.index("<prioritized")
     assert ws.text.count("High one.") == 1, "its words once, under the question it bears on most"
     assert "[s2 q1 .9 background .7] High one." in ws.text
     assert ws.text.count('<from file="files/a.md">') == 1, "a file named once a question"
-    assert "Not asked." not in ws.text
-    # Cut to a room that holds only the legend, contents and the first
-    # sentence: the lowest go first.
+    assert "q1: Build it?" in ws.text, "the legend names the questions"
+    assert "start=" not in ws.text and "end=" not in ws.text, "no position repeated"
+    assert ws.given == ws.total and ws.tokens < 10_000 and "its tools." in ws.text
+    assert ws.tokens < sum(pages.tokens(t) for t in texts.values()), "smaller than the whole"
+
+
+def test_the_working_set_is_cut_lowest_priority_first_to_its_room():
+    rows, texts, marked = _small()
     names = working_set.numbered(["q1"])
     head = working_set.legend(names, {"q1": "Build it?"})
     toc = sum(pages.tokens(line) + 1 for line in working_set.contents(rows, texts))
@@ -191,3 +179,16 @@ def test_the_author_s_tool_server_offers_the_batch_search_and_logs_it(tmp_path, 
     assert not role_mcp.call("search_at_once", {"searches": []})[0]
     monkeypatch.setattr(role_mcp, "ROLE", "editor")
     assert not role_mcp.call("search_at_once", {"searches": [{"words": "a"}]})[0]
+
+
+def test_the_author_s_tools_still_read_a_whole_file_the_working_set_left_out(tmp_path):
+    from jarvis import role_files
+    rows, texts, marked = _small()
+    ws = working_set.build(rows, texts, marked, ["q1"], [], 10_000, reads="its tools.")
+    evidence = tmp_path / "evidence" / "files"
+    evidence.mkdir(parents=True)
+    (evidence / "a.md").write_text(texts["files/a.md"])
+    assert "Unmarked words." not in ws.text
+    ok, text = role_files.call(role_files.Files([tmp_path, evidence.parent]),
+                               "read_package_file", {"path": str(evidence / "a.md")})
+    assert ok and "Unmarked words." in text

@@ -20,9 +20,7 @@ run's folder (data/work/<id>/packages/<package id>/runs/<run id>/):
              working set and calls back for more", Tim 2026-11-21): the
              sender's two answers, the handoff's questions, a table of
              contents of the evidence and the searches' short hits, each
-             with Tim's knowledge state, and every evidence file whole with
-             its marks short and in place while that fits the model's
-             window (never over half of it), else for each question the
+             with Tim's knowledge state, and for each question the
              sentences marking prioritized for it, highest first, lowest
              priority cut first, saying what was left out. In ONE turn at medium effort
              it writes `research.md` and `prep.md` together; when it needs
@@ -67,8 +65,8 @@ run's folder (data/work/<id>/packages/<package id>/runs/<run id>/):
 Each participant is given exactly its share of what Tim knows (tim_knowledge
 who_gets_what, sessions.SHARES): Tim's reader only what he knows and had
 access to, kept apart; everyone else everything, each item marked. A share
-that would not fit the participant's window whole is given as the working
-set of that share instead, as the author's is, read further with its tools.
+is given as its working set, never whole, as the author's is, read further
+with its tools.
 
 Asking the sender (swarm ask_sender): what the participants ask in their
 turns since the sender was last asked, every one of them, is grouped by
@@ -342,8 +340,8 @@ def _tools_note(run: "Run", name: str) -> str:
 def material_set(run: Run, name: str, room_tokens: int,
                  states: Optional[tuple[str, ...]] = None) -> working_set.WorkingSet:
     """A participant's material of the evidence (working_set.build), its
-    share (`states`) of it, in `room_tokens`: every file whole with its
-    marks in place when that fits, else the working set. Only the
+    share (`states`) of it, in `room_tokens`: always the prioritized working
+    set, never the evidence whole, even when it would fit. Only the
     handoff's own questions rank a sentence (never classification's
     background)."""
     return working_set.build(run.rows, run.texts, run.marked, question_ids(run.doc),
@@ -483,8 +481,8 @@ class _Firsts:
     """Each participant's first message, made when its first turn comes:
     its approved prompt's closing material with its share, and where the
     evidence is for one that searches it. Its share of the evidence is
-    every file whole with its marks in place while that fits its window
-    with what goes with it, else the working set of that share
+    the prioritized working set of that share, sized to its window with
+    what goes with it, never the files whole
     (working_set.build; construction-drafts.md "The author works from a
     prioritized working set and calls back for more")."""
 
@@ -540,8 +538,7 @@ class _Firsts:
             self.sizes[name] = self._size(ws)
             return self._fill(name, {**values, key: ws.text})
         # Its share's placeholders (sessions.share_values gives their names),
-        # each filled with its share whole and marked when that fits, else
-        # the working set of it (Tim's reader: knows and had access, each its
+        # each filled with the working set of it (Tim's reader: knows and had access, each its
         # own, kept apart as its share is).
         values = {**sessions.share_values(name, []), "{the prep}": prep}
         values.setdefault("{the evidence, each item with its knowledge state}", "")
@@ -554,10 +551,10 @@ class _Firsts:
         if sessions.PROBABLY_NOT not in sessions.SHARES[name]:
             knows = material_set(run, name, left, (sessions.KNOWS,))
             access = material_set(run, name, left, (sessions.HAD_ACCESS,))
-            if not (knows.whole and access.whole and knows.tokens + access.tokens <= left):
+            if knows.tokens + access.tokens > left:
                 knows = material_set(run, name, left // 2, (sessions.KNOWS,))
                 access = material_set(run, name, left - left // 2, (sessions.HAD_ACCESS,))
-            self.sizes[name] = {"working_set": not (knows.whole and access.whole),
+            self.sizes[name] = {"working_set": True,
                                 "tokens": knows.tokens + access.tokens}
             return self._fill(name, {**values, "{knows}": knows.text,
                                      "{had_access}": access.text})
@@ -567,7 +564,7 @@ class _Firsts:
 
     @staticmethod
     def _size(ws: working_set.WorkingSet) -> dict:
-        return {"working_set": not ws.whole, "tokens": ws.tokens, "given": ws.given,
+        return {"working_set": True, "tokens": ws.tokens, "given": ws.given,
                 "total": ws.total}
 
 
@@ -831,7 +828,7 @@ def research(doc: dict) -> None:
             given = (getattr(swarm._first, "sizes", None) or {}).get(AUTHOR)
             if given:
                 kept.setdefault("given", {})[AUTHOR] = given
-                what = "a working set" if given["working_set"] else "the evidence whole"
+                what = "a working set"
                 _log(f"research: the author's material, {what}, {given['tokens']:,} tokens: "
                      f"{given['given']} of {given['total']}")
         finally:

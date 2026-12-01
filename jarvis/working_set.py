@@ -2,10 +2,12 @@
 "The author works from a prioritized working set and calls back for more",
 approved by Tim 2026-11-21).
 
-Every file is given whole with its marks in place when the evidence fits
-the room the model's window leaves (`room`: pages.Budget, never over half
-the window); only when it does not is it given as a working set. Either
-way it holds, in this order:
+Every turn is given the prioritized working set, never the evidence
+whole, whether or not the whole would fit the room the model's window
+leaves (`room`: pages.Budget, never over half the window): measured on
+package-1e99ffdfe127, giving every file whole took author turns of 344,000
+to 1,907,379 tokens. A file is read whole only on request, through the
+tools. It holds, in this order:
 
   legend       what a mark says: [s4 q1 .9 evidence .8] is sentence (or
                fact) s4, bearing on question q1 at .9 and marked evidence
@@ -15,13 +17,7 @@ way it holds, in this order:
   contents     a table of contents of the evidence: each stored file, its
                type, size, Tim's knowledge state and a one-line summary
                (its first heading, else its first sentence; no model call)
-  the files    whole: each file once, named once, its marks short and in
-               place before the sentence they mark (`in_place`), no
-               position repeated (measured on package-870e45145b2d: the
-               working set with each sentence's id, file, positions,
-               questions and labels as attributes came to 289 KB against
-               253 KB of whole files)
-     or        the working set: for each question, the sentences (and
+  the working  set: for each question, the sentences (and
                facts) bearing on it at BEARS or more, highest first, then
                by their label scores, under the file they are in (named
                once), each with its mark, its words given once (under the
@@ -187,30 +183,6 @@ def prioritized(marked: dict, rows, question_order: list[str],
     return out
 
 
-def in_place(text: str, sentences: list[Sentence], names: dict[str, str]) -> str:
-    """A file's words with each sentence's mark put in place before it, and
-    each fact's at the start of the line it is in (a value is never split
-    from the words around it), where its position holds exactly its words;
-    nothing else of the file changed."""
-    at: list[tuple[int, str]] = []
-    for s in sentences:
-        shown = s.mark(names)
-        if not shown or s.start is None or s.end is None:
-            continue
-        if 0 <= s.start < s.end <= len(text) and (
-                text[s.start:s.end] == s.text or s.fact and s.text.endswith(text[s.start:s.end])):
-            at.append((text.rfind("\n", 0, s.start) + 1 if s.fact else s.start, shown))
-    out, last = [], len(text)
-    # From the end back, so each position still holds; marks at one place
-    # come out in the order given.
-    for n, (start, shown) in sorted(enumerate(at), key=lambda x: (x[1][0], x[0]), reverse=True):
-        out.append(text[start:last])
-        out.append(shown + " ")
-        last = start
-    out.append(text[:last])
-    return "".join(reversed(out))
-
-
 def legend(names: dict[str, str], question_text: Optional[dict[str, str]] = None) -> str:
     """What a mark says, and the questions by their short names."""
     said = "\n".join(f"{short}: {(question_text or {}).get(q) or q}" for q, short in names.items())
@@ -245,7 +217,6 @@ def short_hits(looked: list[dict]) -> list[str]:
 class WorkingSet:
     text: str
     tokens: int
-    whole: bool                 # every file whole with its marks, not a working set
     given: dict                 # how many of each part are in it
     total: dict                 # how many of each there were
     left_out_tokens: int        # what was left out, counted as given
@@ -255,45 +226,19 @@ class WorkingSet:
         return any(self.given[k] < self.total[k] for k in self.total)
 
 
-def _file_tag(path: str, row, text: str) -> str:
-    return sessions._tag("document", "\n" + text + "\n", path=path,
-                         type=row.file_type or row.type, state=row.knowledge_state)
-
-
-def whole_files(rows, texts: dict[str, str], marked: dict, question_order: list[str],
-                states: Optional[tuple[str, ...]] = None) -> list[str]:
-    """Every file of this share whole, each named once, its marks in place."""
-    names = numbered(question_order)
-    by_file = {file: _sentences(entry, file, state, question_order)
-               for entry, file, state in _entries(marked, rows, states)}
-    return [_file_tag(r.stored, r, in_place(texts[r.stored], by_file.get(r.stored, []), names))
-            for r in rows if r.stored in texts
-            and (states is None or r.knowledge_state in states)]
-
-
 def build(rows, texts: dict[str, str], marked: dict, question_order: list[str],
           looked: list[dict], room_tokens: int, *, reads: str,
           states: Optional[tuple[str, ...]] = None) -> WorkingSet:
     """What a participant is given of the evidence in at most `room_tokens`:
-    every file whole with its marks in place, the contents and the hits,
-    when they fit; else the working set, cutting the lowest priority first
-    (the contents, then the hits, then the sentences highest first), with a
-    note of what was left out and how to read it (`reads`: the tools and
-    where). `question_order` is the handoff's questions only."""
+    always the working set, never the files whole, cutting the lowest
+    priority first (the contents, then the hits, then the sentences highest
+    first), with a note of what was left out and how to read it (`reads`:
+    the tools and where). `question_order` is the handoff's questions only."""
     names = numbered(question_order)
     asks = {q.get("id"): q.get("asks") for q in marked.get("questions") or []}
     head = legend(names, asks)
     toc = contents(rows, texts, states)
     hits = short_hits(looked)
-    toc_text = sessions._tag("contents", "\n" + "\n".join(toc) + "\n") if toc else ""
-    hits_text = sessions._tag("hits", "\n" + "\n".join(hits) + "\n") if hits else ""
-
-    files = whole_files(rows, texts, marked, question_order, states)
-    whole_text = "\n".join(p for p in [head, toc_text, *files, hits_text, sessions._tag(
-        "more", f"These are the evidence's files whole. Search or read more: {reads}")] if p)
-    if pages.tokens(whole_text) <= room_tokens:
-        counts = {"contents": len(toc), "files": len(files), "hits": len(hits)}
-        return WorkingSet(whole_text, pages.tokens(whole_text), True, counts, dict(counts), 0)
 
     sentences = prioritized(marked, rows, question_order, states)
     ranked = ([("contents", line) for line in toc] + [("hits", h) for h in hits]
@@ -338,7 +283,7 @@ def build(rows, texts: dict[str, str], marked: dict, question_order: list[str],
     if shown_hits:
         parts.append(sessions._tag("hits", "\n" + "\n".join(shown_hits) + "\n"))
     note = (f"This is a working set, not everything: the evidence whole (about {whole:,} "
-            f"tokens) does not fit, and the contents name every file ({total['contents']}). It "
+            f"tokens) is never given, and the contents name every file ({total['contents']}). It "
             f"holds {given['contents']} of {total['contents']} contents lines, "
             f"{given['sentences']} of {total['sentences']} prioritized sentences and "
             f"{given['hits']} of {total['hits']} search hits")
@@ -347,4 +292,4 @@ def build(rows, texts: dict[str, str], marked: dict, question_order: list[str],
     note += f"Read anything more you need: {reads}"
     parts.append(sessions._tag("left_out", note))
     text = "\n".join(parts)
-    return WorkingSet(text, pages.tokens(text), False, given, total, left)
+    return WorkingSet(text, pages.tokens(text), given, total, left)

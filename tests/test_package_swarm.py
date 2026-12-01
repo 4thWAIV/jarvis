@@ -271,15 +271,15 @@ def test_research_is_the_program_s_searches_then_the_author_s_one_turn(marked, p
     assert (question, None, ["turn"]) in plan.searched
     first = plan.sent["author"][0]
     # Its approved material: the sender's two answers, the questions, and
-    # the evidence: small enough here, every file whole with its marks in
-    # place, the contents of the evidence, each file with Tim's knowledge
-    # state, and the searches' short hits.
+    # the evidence: the prioritized working set even though it is small
+    # enough to fit whole, the contents of the evidence, each file with
+    # Tim's knowledge state, and the searches' short hits.
     assert "PR 171 moves the Work items." in first and question in first
     assert "<contents>" in first and '<file path="files/situation.md"' in first
-    assert '<document path="files/situation.md"' in first and "<left_out>" not in first
+    assert "<document" not in first and "<prioritized" in first
     assert "[s2 q1 .5 evidence .8] The Work items moved into folders on the copy." in first
     assert 'state="probably_does_not_know"' in first and 'state="knows"' in first
-    assert "files whole" in first and "search_at_once" in first
+    assert "a working set" in first and "search_at_once" in first
     # What the searches found, short in the working set, and whole beside the run.
     assert f"Found for {question}." in first and "<hit " in first
     assert f"Found for {question}." in (folder / ps.SEARCHES_MD).read_text()
@@ -299,7 +299,7 @@ def test_research_is_the_program_s_searches_then_the_author_s_one_turn(marked, p
     assert [t["stage"] for t in kept["times"]] == ["research-searches", "research"]
     assert plan.opened == [("author", None)], "only the author researches"
     assert plan.forms["author"] == [ps.TALK], "one turn: it calls back with its tools for more"
-    assert kept["given"]["author"]["working_set"] is False, "small enough: the evidence whole"
+    assert kept["given"]["author"]["working_set"] is True, "never the evidence whole"
     # Medium effort for the research turn alone.
     assert ("author", ps.RESEARCH_EFFORT) in plan.efforts
     assert dict(plan.efforts)["tims_reader"] == roles.role("tims_reader").effort
@@ -436,9 +436,10 @@ def test_each_participant_is_given_exactly_its_share(marked, plan):
     assert "What the current user knows:" in first["tims_reader"]
     assert "Why does the current user need this now?" in first["author"]
     for name in ("context_owner", "structure_owner"):
-        assert secret in first[name] and "Does Tim care: yes." in first[name], "with the prep"
+        assert "retrieved/ci_run-99881.md" in first[name], "named in the contents"
+        assert secret not in first[name] and "Does Tim care: yes." in first[name], "with the prep"
         assert "knowledge_search under that path" in first[name]
-    assert secret in first["editor"] and 'state="probably_does_not_know"' in first["editor"]
+    assert secret not in first["editor"] and 'state="probably_does_not_know"' in first["editor"]
     assert '<marked file="script.yaml">' in first["editor"], "the editor works from the marks"
     assert "Does Tim care: yes." in first["editor"], "the editor is given the prep it names"
     assert "Does Tim care: yes." not in first["tims_reader"]
