@@ -1264,6 +1264,7 @@ export const mainEn = {
   "main.updates.event.start_setup.reverted":"JARVIS went back to the last start setup that worked; see Settings, Server",
   "main.updates.event.communications.down": "Communications with the agents are down",
   "main.updates.event.work_routes.slow": "Work reports are taking over five seconds; see Diagnostics, Work tracker",
+  "main.updates.event.github_intake.degraded": "The team server's GitHub intake needs a look ({problems}); see Diagnostics, Team server",
   "main.updates.event.messaging.failing": "Messages between people have failed {failures} times in a row to get through; see Diagnostics, Team server",
   "main.updates.language.en": "English",
   "main.updates.language.es": "Spanish",

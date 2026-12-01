@@ -1120,6 +1120,39 @@ returned; `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` and
 `docs/team-server.md`, "The GitHub App". JARVIS's only use of it so far is
 Settings, Team (see "The GitHub App in Settings").
 
+### GitHub state and CI reads
+Pieces 5 and 7 of the intake (design `docs/planning/github-intake/design.md`).
+`github_state.py` holds JARVIS's copy of the team server's GitHub state in
+memory only (`GithubState`, one record per object, replaced only by a record
+not older, `rev`; a removal is a record) and `GithubFeed` follows the team
+connection like `MessagingRuntime.follow_once`: while signed in to a team
+server whose `/version` offers `github.v1` (`team_client.server_capabilities`)
+it loads `GET /api/v1/github/snapshot` and then holds `GET
+/api/v1/github/changes?since=&wait=25` (`team_client.call`'s `timeout`);
+410 `snapshot_required` loads the snapshot again; signed out or paired
+elsewhere forgets it. The feed unreached for `STALE_AFTER_SEC` (60 s) makes
+every answer `stale`. The team server's intake status is read every minute
+(`github_state.trouble`: a budget under the warning level, refused
+deliveries, a sweep older than 30 minutes, a repository not active).
+`github_read.py` is the one set of reads (the page's `/api/github/*` in
+`github_api.py`, the brain's tools and the agents' tools `ci_runs`, `ci_run`,
+`ci_wait`, `pull_request_status`, with `github_repos`, all in the `research`
+right): an `Answer` is `facts`, JARVIS's own (every word through `_word` or
+`_sha`), and `untrusted`, everything people wrote on GitHub, which `render`
+puts inside `_wrap_untrusted`, a page at a time under `TOOL_RESULT_CAP`. A
+repository not on the list answers `not_watched` naming it; none of it makes
+a request to GitHub or the team server. `ci_wait` waits on the copy
+(`GithubState.wait_change`): `settled`, `timeout` (call again, free),
+`no_run` after `appear_sec` (60), `stale`, `not_watched`, `repo_unavailable`,
+`unavailable`; an agent's holds up to 300 s (`AGENT_WAIT_MAX_SEC`, MCP
+timeout `TIMEOUT_FOR["ci_wait"]` 310 s, Codex `tool_timeout_sec`
+`agent_mcp.CODEX_TOOL_TIMEOUT_SEC` 330 s in the installed config block), the
+brain's 15 s. Diagnostics' team server row has a `github_feed` and a
+`github` check (degraded at worst); entering degraded is one silent
+`github_intake` attention item. The talk-to-jarvis skill's "CI and pull
+requests" section tells agents to use these and never `gh`. The acceptance
+test is `tests/test_github_agent_reads.py`.
+
 ### The GitHub App in Settings
 For administrators only (`GithubPanel.tsx`, under the members, `githubApp.ts`
 the page's calls), pulled forward from piece 6 of the design. Not a row of

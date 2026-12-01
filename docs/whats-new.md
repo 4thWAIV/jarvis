@@ -2,6 +2,19 @@
 
 Updated 2026-11-17. This guide describes functionality present in the checkout. The [roadmap](roadmap.md) describes the development direction and successor engines.
 
+## Agents wait for CI through JARVIS, not GitHub
+
+An agent that pushed a branch can now wait for its CI run and read its
+conclusion, its jobs and its failed steps through JARVIS (`ci_wait`,
+`ci_run`, `ci_runs`) and ask whether a pull request's checks are green and
+whether it can merge (`pull_request_status`). JARVIS answers from the state
+the team server keeps from GitHub's webhooks, so none of it spends your
+GitHub request budget and nobody needs `gh run watch`. Only watched
+repositories can be asked about. Diagnostics, Team server, shows the feed and
+the intake, and Settings, Team shows when each watched repository was last
+checked and warns when GitHub's request budget runs low. Agents learn it by
+reinstalling the skill (`python -m jarvis.session_skill install`).
+
 ## Create the team's GitHub App from Settings
 
 An administrator can now create the team's GitHub App, install it and choose

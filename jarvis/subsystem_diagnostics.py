@@ -311,6 +311,17 @@ SAID: dict[str, str | dict[str, str]] = {
     "messagingRetrying": {"one": "{count} delivery pass failed; trying again: {error}",
                           "other": "{count} delivery passes failed in a row; trying again: {error}"},
     "messagingFailing": "{count} delivery passes failed in a row: {error}",
+    "githubFeedOk": "Following the team server's GitHub feed ({runs} records, up to date)",
+    "githubFeedLoading": "Loading the team server's GitHub state",
+    "githubFeedStale": "The GitHub feed has not been reached for {age}; CI answers are marked stale",
+    "githubFeedFailing": "The GitHub feed failed {count} times in a row: {error}",
+    "githubFeedIdle": "Not in use: signed out, or the team server does not offer GitHub state",
+    "githubOk": "The team server's GitHub intake is healthy",
+    "githubIdle": "Not in use: signed out, or the team server does not offer GitHub state",
+    "githubBudget": "GitHub's request budget for {organization} is {level}: {remaining} of {limit} left",
+    "githubRefused": "{count} GitHub deliveries were refused in the last hour",
+    "githubSweepStale": "The team server has not checked the watched repositories lately",
+    "githubReposInactive": "{count} watched repositories are not active",
     "knowledgeContentOk": "Reading files",
     "knowledgeContentOff": "Not running",
     "knowledgeContentLooping": "The file reader started {count} times in {window}; it last ended with code {exit}",
@@ -369,6 +380,8 @@ NAMES: dict[str, str] = {
     "setupSpeechInput": "Speech input",
     "setupVectorSearch": "Vector search",
     "messaging": "Messages between people",
+    "githubFeed": "GitHub feed",
+    "github": "GitHub intake",
     "knowledgeContent": "File reader",
     "workView": "Work view",
     "agentKeysLoop": "Agent keys",
@@ -998,8 +1011,47 @@ def messaging_check(delivery: dict) -> Check:
     return check("messaging", "messaging", *line)
 
 
+def github_checks(github: Optional[dict]) -> list[Check]:
+    """The team server's GitHub state as this JARVIS follows it: the feed
+    (connected, its age, its failures) and the intake on the team server
+    (budget, refused deliveries, the sweep, repositories not active). Idle
+    when signed out or on a server without github.v1; never worse than
+    degraded, as the row is."""
+    if github is None:
+        return [check("github_feed", "githubFeed", IDLE, say("githubFeedIdle")),
+                check("github", "github", IDLE, say("githubIdle"))]
+    count, error = github.get("failures") or 0, str(github.get("error") or "")
+    if not github.get("loaded"):
+        feed = (DEGRADED, say("githubFeedFailing", count=count, error=error)) if count >= 3 \
+            else (UNKNOWN, say("githubFeedLoading"))
+    elif github.get("stale"):
+        feed = (DEGRADED, say("githubFeedStale", age=age(github.get("age") or 0)))
+    elif count >= 3:
+        feed = (DEGRADED, say("githubFeedFailing", count=count, error=error))
+    else:
+        feed = (OK, say("githubFeedOk", runs=github.get("records", 0)))
+    out = [check("github_feed", "githubFeed", *feed)]
+    trouble = github.get("trouble") or []
+    if not trouble:
+        out.append(check("github", "github", OK, say("githubOk")))
+    for t in trouble:
+        code = t.get("code")
+        if code == "budget":
+            line = say("githubBudget", organization=t.get("organization") or "?",
+                       level=t.get("level"), remaining=t.get("remaining") if t.get("remaining") is not None else "?",
+                       limit=t.get("limit") if t.get("limit") is not None else "?")
+        elif code == "refused":
+            line = say("githubRefused", count=t.get("count"))
+        elif code == "sweep_stale":
+            line = say("githubSweepStale")
+        else:
+            line = say("githubReposInactive", count=t.get("count"))
+        out.append(check("github", "github", DEGRADED, line))
+    return out
+
+
 def team_server(team: dict, now: float, minted: Optional[dict] = None,
-                messaging: Optional[dict] = None) -> Subsystem:
+                messaging: Optional[dict] = None, github: Optional[dict] = None) -> Subsystem:
     """The team server connection, from team_client's snapshot. Optional,
     so at worst degraded: a team server that is gone never turns the
     Diagnostics tab red. A node ID made although one had been kept
@@ -1044,6 +1096,7 @@ def team_server(team: dict, now: float, minted: Optional[dict] = None,
         when = now - minted["at"]
         checks.append(check("node_id", "nodeId", DEGRADED if when < NODE_ID_NOTICE_SEC else IDLE,
                             say("nodeIdMinted", age=age(when))))
+    checks += github_checks(github)
     if messaging is not None:
         delivering = messaging_check(messaging)
         checks.append(delivering)
@@ -1136,7 +1189,7 @@ def gather(*, watcher, brain_now, autostart: bool, has_fish_key: bool, started_a
            start: Optional[dict] = None,
            attention_open: bool = False, attention_problem: Optional[str] = None,
            preflight: Optional[list] = None, messaging: Optional[dict] = None,
-           now: Optional[float] = None) -> list[Subsystem]:
+           github: Optional[dict] = None, now: Optional[float] = None) -> list[Subsystem]:
     """Every subsystem, read now. Blocking (it reads the database): run it
     off the event loop."""
     now = time.time() if now is None else now
@@ -1154,7 +1207,7 @@ def gather(*, watcher, brain_now, autostart: bool, has_fish_key: bool, started_a
         folder_catalog(folders, beats_now.get(FOLDERS_LOOP), now),
         knowledge(knowledge_health, now),
         attention(attention_open, attention_problem),
-        team_server(team or {}, now, data_paths.node_id_minted(), messaging),
+        team_server(team or {}, now, data_paths.node_id_minted(), messaging, github),
         start_setup(start, now),
         setup(preflight),
     ]

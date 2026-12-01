@@ -351,6 +351,29 @@ PRINTERS = _functions_that_print_a_foreign_field()
 # to-do: every one of them is a place where a session's own words DO reach a
 # string, and the argument is why that string is safe.
 EXEMPT = {
+    "github_read.pull_request_status": (
+        "every word in its facts passes `_word` or `_sha` (a hostile value reads `other`); the "
+        "title, branch names, author and check names go in the answer's `untrusted` part only, "
+        "which `render` puts inside the untrusted wall (tests/test_github_state.py drives it)"),
+    "github_read.status": (
+        "it returns the module's own fixed status code from the answer's facts, a code this module chose and never a word from GitHub"),
+    "github_state._code_of": (
+        "it keeps the team server's refusal code only if it is lower-case letters, digits and "
+        "underscores, else `refused`; it is a code, never a sentence"),
+    "server._watch_subsystems": (
+        "the GitHub attention item's facts are the fixed codes github_state.trouble makes and "
+        "counts; nothing a person wrote on GitHub reaches it"),
+    "server.look_at_subsystems": (
+        "the same as `_watch_subsystems`, which it is the body of: fixed codes and counts only, never a word a person wrote on GitHub"),
+    "server.tool_ci_runs": (
+        "it only passes its arguments to github_read and returns `render`'s page: JARVIS's own "
+        "facts as JSON and everything people wrote inside `_wrap_untrusted`"),
+    "server.tool_ci_run": "the same as `tool_ci_runs`: only github_read's rendered page, the facts as JSON and every word people wrote inside the wall",
+    "server.tool_ci_wait": "the same as `tool_ci_runs`: only github_read's rendered page, the facts as JSON and every word people wrote inside the wall",
+    "server.tool_pull_request_status": "the same as `tool_ci_runs`: only github_read's rendered page, the facts as JSON and every word people wrote inside the wall",
+    "subsystem_diagnostics.github_checks": (
+        "its details are fixed words, counts, an age and a codes-only error; the organization is "
+        "kept only when it is a valid GitHub login (github_state.trouble)"),
     "run_report.step": (
         "it times a package run's step and writes its numbers into the run's timing.json; the one "
         "text it builds is the name of the exception class that ended the step, and the job id it "

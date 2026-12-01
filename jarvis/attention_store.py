@@ -402,7 +402,7 @@ Clock = Callable[[], float]
 # anyone: a package Tim was sent (package_inbox.py) waits in his backlog
 # until he asks for it. Recorded silent, and never raised to audible.
 SILENT_KINDS = frozenset({"package", "work_follow_up", "work_stalled", "work_unlinked",
-                          "language_kit"})
+                          "language_kit", "github_intake"})
 
 
 def _load_last_started() -> Optional[float]:

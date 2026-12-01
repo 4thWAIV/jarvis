@@ -67,7 +67,10 @@ TIMEOUT_SEC = 20.0
 # its own limit, self_update.GIT_TIMEOUT_SEC and GITHUB_TIMEOUT_SEC);
 # update_jarvis checks the same way and leaves the update itself to run after
 # the turn.
-TIMEOUT_FOR: dict[str, float | None] = {"read_capture": 75.0, "attach_message_files": 60.0, "draft_message": 60.0,
+TIMEOUT_FOR: dict[str, float | None] = {"read_capture": 75.0,
+               # A wait on JARVIS's own copy of the GitHub state: an agent's holds up
+               # to 300 s (github_read.AGENT_WAIT_MAX_SEC), so a few seconds over.
+               "ci_wait": 310.0, "attach_message_files": 60.0, "draft_message": 60.0,
                "update_status": 90.0, "update_jarvis": 90.0,
                # A download and a check, or a reader's page or render.
                "inspect_attachment": 120.0, "read_bundle_member": 60.0,
@@ -1663,6 +1666,92 @@ TOOL_SPECS = [
             "Settings, Team, Watched repositories: the repositories the team server watches "
             "for CI and pull requests, each with its status."),
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "ci_runs",
+        "description": (
+            "CI runs the team server's GitHub feed holds for a watched repository, newest first, "
+            "optionally those of one branch or commit (`sha`, 7 or more hex digits): each run's "
+            "status, conclusion and job counts. Answers from JARVIS's own copy; makes no GitHub "
+            "request, so use it instead of `gh run list`. A repository not on the list answers "
+            "not_watched. A long answer comes a page at a time."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "The repository as owner/name; it must be on the watched list."},
+                "branch": {"type": "string", "description": "Only runs of this branch."},
+                "sha": {"type": "string", "description": "Only runs of this commit."},
+                "limit": {"type": "integer", "description": "At most this many (default 10, most 20)."},
+                "page": {"type": "integer", "description": "The next page of a long answer."},
+            },
+            "required": ["repo"],
+        },
+    },
+    {
+        "name": "ci_run",
+        "description": (
+            "One CI run with its jobs and steps: by `run_id`; by `sha`, every run of that commit; "
+            "or by `branch`, every run of the branch's newest commit. Shows each job's conclusion "
+            "and the failed steps (`steps`: all for every step). From JARVIS's own copy, no GitHub "
+            "request: use it instead of `gh run view`."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "The repository as owner/name; it must be on the watched list."},
+                "run_id": {"type": "integer"},
+                "sha": {"type": "string", "description": "A commit: every run of it."},
+                "branch": {"type": "string", "description": "A branch: every run of its newest commit."},
+                "steps": {"type": "string", "enum": ["failed", "all"]},
+                "page": {"type": "integer", "description": "The next page of a long answer."},
+            },
+            "required": ["repo"],
+        },
+    },
+    {
+        "name": "ci_wait",
+        "description": (
+            "Wait for a CI run to finish, then read its jobs and conclusion: give `run_id`, or a "
+            "commit `sha` (every run of it must be finished; `workflow` names, or `expect` a "
+            "count, say which runs must exist). Holds on JARVIS's own copy of the GitHub state, so "
+            "it costs no GitHub request: use it instead of `gh run watch`, `gh run view` and "
+            "polling. The answer's status is `settled` (each run's conclusion, each job's, the "
+            "failed steps), `timeout` (still running: call again with the same arguments, it is "
+            "free), `no_run` (none appeared within `appear_sec`, default 60), `stale` (the feed "
+            "has been unreachable for a minute), `not_watched`, `repo_unavailable` or "
+            "`unavailable`. An agent's wait holds up to 300 seconds."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "The repository as owner/name; it must be on the watched list."},
+                "run_id": {"type": "integer"},
+                "sha": {"type": "string", "description": "A commit (7 or more hex digits)."},
+                "workflow": {"type": "array", "items": {"type": "string"},
+                             "description": "Workflow names that must each have a run for the commit."},
+                "expect": {"type": "integer", "description": "How many runs the commit must have."},
+                "timeout_sec": {"type": "integer", "description": "At most 300 (default 300)."},
+                "appear_sec": {"type": "integer", "description": "How long to wait for a first run (default 60)."},
+                "page": {"type": "integer", "description": "The next page of a long answer."},
+            },
+            "required": ["repo"],
+        },
+    },
+    {
+        "name": "pull_request_status",
+        "description": (
+            "Whether pull request N's checks are green and its mergeable state, from the team "
+            "server's GitHub feed (no GitHub request: use it instead of `gh pr checks` and "
+            "`gh pr view`): `checks_state` (green, failing, pending or none) with every check "
+            "result for the head commit, and `mergeable_state` (clean, blocked, behind, dirty, "
+            "unstable or unknown)."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "The repository as owner/name; it must be on the watched list."},
+                "number": {"type": "integer"},
+                "page": {"type": "integer", "description": "The next page of a long answer."},
+            },
+            "required": ["repo", "number"],
+        },
     },
     {
         "name": "start_github_app",

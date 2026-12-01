@@ -54,6 +54,11 @@ _AS_SESSION_SPEC = {
                    "the request is signed with that session's key."}
 
 
+# What Codex waits for any one of this server's tools (its default is 60 s):
+# above the longest `ci_wait` call (jarvis_mcp.TIMEOUT_FOR, 310 s).
+CODEX_TOOL_TIMEOUT_SEC = 330
+
+
 def session_of(arguments: dict) -> str:
     """The session a call signs as: JARVIS_AGENT_SESSION, else Claude Code's
     own session, else the call's `as_session`, else "" (a work-item key in
