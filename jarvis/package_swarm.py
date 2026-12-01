@@ -752,8 +752,9 @@ def research_note(run: Run) -> str:
 # the script's form and marking, the research log and the Work item's
 # research (step_cache.code).
 SWARM_CODE = ("jarvis.package_swarm", "jarvis.package_script", "jarvis.script_visuals",
-              "jarvis.research_log",
-              "jarvis.work_research", "jarvis.package_mark", "jarvis.package_evidence")
+              "jarvis.working_set")
+# Research's own: the author's turn and the material it is given.
+RESEARCH_CODE = ("jarvis.package_swarm", "jarvis.working_set", "jarvis.work_research")
 
 
 def tool_of(doc: dict, names: tuple[str, ...] = NAMES, more: tuple = (),
@@ -765,12 +766,12 @@ def tool_of(doc: dict, names: tuple[str, ...] = NAMES, more: tuple = (),
     (every one's id, question and owner, and `more`, the deck's), the
     labels the script is marked with, whole, the embedding model that
     groups what is asked and left by meaning, and the code."""
-    return {"roles": step_cache.roles_tool(names, doc, had=_had(kept)),
+    return {"roles": step_cache.roles_tool(names, doc, had=_had(kept), keyed=True),
             "concerns": [dataclasses.asdict(c) for c in list(concerns()) + list(more)],
             "labels": step_cache.labels_key(),
-            "marking": step_cache.role_tool("marking", doc, had=_had(kept).get("marking")),
+            "marking": step_cache.role_tool("marking", doc, keyed=True),
             "embedding": step_cache.embedding_key(),
-            "code": step_cache.code(*step_cache.MODEL_CODE, *SWARM_CODE)}
+            "code": step_cache.own_code(*SWARM_CODE)}
 
 
 def research_unit(run: Run, kept: Optional[dict] = None) -> step_cache.Unit:
@@ -784,13 +785,12 @@ def research_unit(run: Run, kept: Optional[dict] = None) -> step_cache.Unit:
     program's searches and the Work item's research folder find now is
     not a reason to research again. An author `kept` runs on in this run
     (_had) is named by that model."""
-    had = _had(kept).get(AUTHOR)
     return step_cache.Unit(RESEARCH, "", {
         "request": run.doc.get("request"), "work": run.doc.get("work"),
         "evidence": sorted([r.stored, r.sha256] for r in run.rows if r.stored),
         "marks": package_mark.marks_digest(run.place),
-        "tool": {"author": step_cache.role_tool(AUTHOR, run.doc, had=had),
-                 "code": step_cache.code(*step_cache.MODEL_CODE, *SWARM_CODE)}})
+        "tool": {"author": step_cache.role_tool(AUTHOR, run.doc, keyed=True),
+                 "code": step_cache.own_code(*RESEARCH_CODE)}})
 
 
 def research(doc: dict) -> None:

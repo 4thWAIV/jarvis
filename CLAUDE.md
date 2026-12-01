@@ -1639,15 +1639,15 @@ Model answers are not deterministic, so a key is of the inputs, never the
 output, and a unit that reads another names that unit's output digest
 (`Entry.digest`); only finished work is kept (a stage that failed or waits
 on the sender keeps nothing until it finishes). Every key covers the tool
-as well as the material: the source of the code that shapes the output
-(`step_cache.code`: each named module and every jarvis module it imports
-at any depth, read from its source with `ast`, never imported
-(`step_cache.closure`), by its SHA-256; never a hand-raised version),
-and for a model step each role's approved prompt, tier, effort, release
-and the engine and the model that runs it (`step_cache.role_tool`,
-`roles_tool`: `model_tiers.pick`'s model, the tier resolved on the chosen
-brain, on Codex the newest of its live list read once a process,
-`step_cache._listed`), the labels whole (`step_cache.labels_key`), the
+as well as the material, each step on its own (Tim, 2026-11-23): the
+source of the modules that shape that step's output and no others
+(`step_cache.own_code`, by SHA-256, never what they import and never a
+hand-raised version; the deck build alone keeps `step_cache.code`'s
+closure, being code), and for a model step each role's approved prompt,
+tier, effort and release (`step_cache.role_tool(keyed=True)`,
+`roles_tool`), never the engine or model that ran it: that is recorded
+with the output, so another model for a later run reuses what finished.
+the labels whole (`step_cache.labels_key`), the
 concerns and, where meaning groups what is put together (mark's pages,
 the swarm's asks and what is left), the embedding model
 (`step_cache.embedding_key`). A model a session's sweep found refused is

@@ -239,6 +239,14 @@ def code(*modules: str) -> dict[str, Optional[str]]:
     return {m: _path_sha(path) for m, path in sorted(closure(*set(modules)).items())}
 
 
+def own_code(*modules: str) -> dict[str, Optional[str]]:
+    """The code that shapes one step's output: only the named modules,
+    each by its source file's SHA-256, never what they import (Tim,
+    2026-11-23: each step keyed on its own code, its prompt and its form),
+    so a change to another module redoes no finished step."""
+    return {m: _path_sha(module_path(m)) for m in sorted(set(modules))}
+
+
 def tree_sha(folder: Path, skip: tuple[str, ...] = ("__pycache__",)) -> dict[str, Optional[str]]:
     """Every file under a folder (a folder of shipped files, such as the
     shared deck), by its path in it, with its SHA-256."""
@@ -271,7 +279,7 @@ def _listed(engine: str) -> list[str]:
 
 
 def role_tool(name: str, doc: Optional[dict], *, author_engine: Optional[str] = None,
-              had: Optional[dict] = None) -> dict:
+              had: Optional[dict] = None, keyed: bool = False) -> dict:
     """A model role as a key names it: the role (tier, effort, kind,
     lifetime, release), its approved prompt (system and material, word for
     word, hashed), and the engine and model that run it. A participant
@@ -282,10 +290,16 @@ def role_tool(name: str, doc: Optional[dict], *, author_engine: Optional[str] = 
     resolved to its model on that brain (on Codex the newest its live list
     holds), the models this package's runs found refused passed over. Why
     it was picked is not named: a model picked and the same model resumed
-    are one key."""
+    are one key. With `keyed`, the key's own form (Tim, 2026-11-23: the
+    model is recorded with a finished output, never part of its key): the
+    role and its prompt alone, no pick made, so a different model for a
+    later run reuses what was finished."""
     from jarvis import model_tiers, role_prompts, roles
     role = roles.role(name)
     prompt = role_prompts.PROMPTS.get(name)
+    if keyed:
+        return {"role": dataclasses.asdict(role),
+                "prompt": digest(dataclasses.asdict(prompt)) if prompt is not None else None}
     requester = (doc or {}).get("engine")
     unreadable = None
     if had and had.get("engine") and had.get("model"):
@@ -321,12 +335,16 @@ def labels_key() -> str:
 
 
 def roles_tool(names: Iterable[str], doc: Optional[dict],
-               author: Optional[str] = "author", had: Optional[dict] = None) -> dict:
+               author: Optional[str] = "author", had: Optional[dict] = None,
+               keyed: bool = False) -> dict:
     """Several roles of one step (`role_tool`), the owners' engine worked
     out from the author's as the swarm picks it; `had`, each resumed
     participant's kept engine and model by name (the swarm's
     `participants`)."""
     had = had or {}
+    if keyed:
+        return {n: role_tool(n, doc, keyed=True)
+                for n in ([author] if author else []) + [n for n in names if n != author]}
     out = {}
     author_engine = None
     if author:

@@ -533,10 +533,9 @@ def writing_tool(doc: dict, kept: Optional[dict] = None) -> dict:
     """What the deck source is written with: the author's role, prompt and
     engine choice (the model `kept` runs it on in this run, ps._had), the
     format it is told and the code."""
-    had = ps._had(kept).get(ps.AUTHOR)
-    return {"author": step_cache.role_tool(ps.AUTHOR, doc, had=had),
+    return {"author": step_cache.role_tool(ps.AUTHOR, doc, keyed=True),
             "format": format_digest(),
-            "code": step_cache.code(*step_cache.MODEL_CODE, *ps.SWARM_CODE, *DECK_CODE)}
+            "code": step_cache.own_code(*ps.SWARM_CODE, *DECK_CODE)}
 
 
 def review_tool(doc: dict, kept: Optional[dict] = None) -> dict:
@@ -547,7 +546,7 @@ def review_tool(doc: dict, kept: Optional[dict] = None) -> dict:
     return {**ps.tool_of(doc, more=DECK_CONCERNS, kept=kept),
             "questions": [list(q) for q in DECK_QUESTIONS],
             "program": list(PROGRAM_QUESTIONS),
-            "code": step_cache.code(*step_cache.MODEL_CODE, *ps.SWARM_CODE, *DECK_CODE)}
+            "code": step_cache.own_code(*ps.SWARM_CODE, *DECK_CODE)}
 
 
 def _ids_in(value) -> set[str]:

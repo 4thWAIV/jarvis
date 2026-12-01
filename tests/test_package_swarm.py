@@ -624,14 +624,12 @@ def test_a_stage_resumed_after_the_model_list_changed_is_kept_under_the_model_it
     entry = json.loads((step_cache._dir(pj.get(marked["id"]), record["kind"], begun)
                         / step_cache.ENTRY).read_text())
     roles_ = entry["inputs"]["tool"]["roles"]
-    assert {r["model"].split("-")[0] for r in roles_.values()} == {"m1"}
-    assert entry["inputs"]["tool"]["marking"]["model"].startswith("m1-"), \
-        "the script marked on the model the run marks on"
+    assert all("model" not in r and "engine" not in r for r in roles_.values()), \
+        "the model is recorded with the output, never in its key"
     assert {m["model"].split("-")[0] for m in kept["models"].values()} == {"m1"}, \
         "the editor too started on the model the run started it on"
-    # A new run of the package starts every session afresh, on the newer
-    # model, and its keys name it.
-    assert ps.tool_of(pj.get(marked["id"]))["roles"]["editor"]["model"].startswith("m2-")
+    # A new run starts its sessions afresh on the newer model; its keys are the same.
+    assert ps.tool_of(pj.get(marked["id"])) == ps.tool_of(pj.get(marked["id"]), kept=kept)
 
 
 def test_a_resumed_participant_s_key_names_its_session_s_model(marked, monkeypatch):
@@ -640,10 +638,10 @@ def test_a_resumed_participant_s_key_names_its_session_s_model(marked, monkeypat
         "claude", "newer", tier, "test", []))
     kept = {"participants": {"author": {"session": "s", "engine": "codex", "model": "older"}},
             "models": {"editor": {"engine": "claude", "model": "kept"}}}
-    roles_ = ps.tool_of(marked, kept=kept)["roles"]
-    assert (roles_["author"]["engine"], roles_["author"]["model"]) == ("codex", "older")
-    assert roles_["editor"]["model"] == "kept"
-    assert roles_["context_owner"]["model"] == "newer"
+    # A key names no model: resumed on one or picked another, it is one key.
+    assert ps.tool_of(marked, kept=kept) == ps.tool_of(marked)
+    assert step_cache.role_tool("author", marked, had=kept["participants"]["author"])["model"] \
+        == "older"
     # Picked or resumed, the same model is one key.
     assert step_cache.role_tool("author", marked, had={"engine": "claude", "model": "newer"}) \
         == step_cache.role_tool("author", marked)
