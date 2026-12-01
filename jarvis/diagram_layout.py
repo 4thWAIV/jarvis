@@ -59,10 +59,18 @@ def _char(px: float) -> float:
     return deck_capacity.char_px(px)
 
 
+# Shares are kept to SHARE_DIGITS places, which moves a width by at most
+# W * 5e-9 px, far under HAIR_PX: a width worked out to hold a line exactly
+# holds it after the rounding (a node of the deposit timeline once took a
+# third line at 662 x 489 for want of 0.0003 px).
+HAIR_PX = 1e-4
+SHARE_DIGITS = 8
+
+
 def lines_of(text: str, width: float, px: float) -> int:
     # A hair over, so a width worked out to hold a line exactly holds it at
     # every frame, whatever the rounding.
-    return deck_capacity.lines_of(text, max(width, 1.0) * (1 + 1e-9) + 1e-6, px)
+    return deck_capacity.lines_of(text, max(width, 1.0) * (1 + 1e-9) + HAIR_PX, px)
 
 
 @dataclass(frozen=True)
@@ -94,10 +102,13 @@ def room(box) -> Room:
 class _M:
     """The spec's lengths in px for one room."""
 
-    def __init__(self, r: Room):
+    def __init__(self, r: Room, flip: bool = False):
         d = spec()
         self.d = d
         self.W, self.H, self.px, self.lpx = r.width, r.height, r.px, r.link_px
+        # Across when the slot is wider than tall, unless asked for the
+        # other way (`layout`'s `flip`, the program's fit).
+        self.across = (r.width >= r.height) != flip
         em = r.px
         self.em = em
         self.lh = r.px * _style(d["node"])["line"]
@@ -300,7 +311,7 @@ def _flow(obj, m: _M, problems: list, held) -> dict | None:
             count[r][lane_of[i]] += 1
     lane_slots = [max(1, max(count[r][l] for r in range(R))) for l in range(L)]
 
-    across = m.W >= m.H
+    across = m.across
     adjacent = [l for l in links if (l.source, l.to) not in back and rank[l.to] - rank[l.source] == 1]
     skipping = [l for l in links if (l.source, l.to) not in back and rank[l.to] - rank[l.source] > 1]
     backs = [l for l in links if (l.source, l.to) in back]
@@ -650,7 +661,7 @@ def _timeline(obj, m: _M, problems: list, held) -> dict | None:
     def when_lines(width):
         return max(lines_of(x.when or "", width - 2 * m.lpad, m.lpx) for x in nodes)
 
-    if m.W >= m.H:
+    if m.across:
         def option(w, sides):
             quiet: list = []
             h = _height(nodes, w, m, quiet)
@@ -792,7 +803,7 @@ def holds(kind: str, r: Room) -> dict:
     m = _M(r)
     d = m.d
     if kind == "flow":
-        across = m.W >= m.H
+        across = m.across
         rg = d["rank_gap"] * m.em if across else d["rank_gap_down"] * m.em
         if across:
             return {"ranks": int((m.W + rg) // (m.w_min + rg)),
@@ -910,13 +921,49 @@ def structure(obj) -> list[tuple[str, str]]:
 
 # -- the layout ------------------------------------------------------------------------
 
+# What the program tries, before anything is asked of the author, when a
+# diagram laid out in its slot's whole room still does not hold its words at
+# some frame: the room made a little less (so each node's box is sized to its
+# words with room to spare), and the diagram laid out the other way, across
+# or down (issue 198; the owner's decision of 2026-11-22: a layout failure is
+# the program's to fix).
+FIT_SLACKS = (0.0, 0.01, 0.02, 0.04, 0.08)
+
+
 def layout(obj, box) -> dict:
-    """`obj` laid out in its slot `box` (deck units): every node's, label's,
+    """`obj` laid out in its slot `box` (deck units). One whose structure the
+    slot cannot hold (too many nodes, words over the spec's lines) is said so
+    as `problems`, never made to fit by turning it. One that is laid out but
+    whose words do not hold at some frame is laid out again by the program, in
+    each of `FIT_SLACKS` and then the other orientation, and the first that
+    holds every word at every frame is given (`fitted` says which); when none
+    does, the first layout, whose words do not fit, for presentation_proof to
+    say."""
+    first = _laid(obj, box)
+    if first["problems"]:
+        return first
+    for flip in (False, True):
+        for slack in FIT_SLACKS:
+            out = first if not (flip or slack) else _laid(obj, box, slack, flip)
+            if out["problems"]:
+                continue
+            if not any(frame_problems(out, box, f) for f in layout_spec.frames()):
+                if flip or slack:
+                    out["fitted"] = {"slack": slack, "flipped": flip}
+                return out
+    return first
+
+
+def _laid(obj, box, slack: float = 0.0, flip: bool = False) -> dict:
+    """`obj` laid out in its slot `box` (deck units), its room made `slack`
+    less and its orientation turned when `flip`: every node's, label's,
     group's box and every connector's points as shares of the slot's inner
     box, with the room it was laid out in and `problems` (what does not fit,
     in the author's words; then nothing else is given)."""
     r = room(box)
-    m = _M(r)
+    if slack:
+        r = Room(r.width * (1 - slack), r.height * (1 - slack), r.px, r.link_px)
+    m = _M(r, flip)
     problems: list[str] = []
     drawn = LAYOUTS[obj.kind](obj, m, problems, lambda: holds(obj.kind, r))
     out = {"kind": obj.kind, "problems": problems,
@@ -928,10 +975,10 @@ def layout(obj, box) -> dict:
     W, H = r.width, r.height
 
     def share_box(b):
-        return [round(b[0] / W, 6), round(b[1] / H, 6), round(b[2] / W, 6), round(b[3] / H, 6)]
+        return [round(b[0] / W, SHARE_DIGITS), round(b[1] / H, SHARE_DIGITS), round(b[2] / W, SHARE_DIGITS), round(b[3] / H, SHARE_DIGITS)]
 
     def share_point(p):
-        return [round(p[0] / W, 6), round(p[1] / H, 6)]
+        return [round(p[0] / W, SHARE_DIGITS), round(p[1] / H, SHARE_DIGITS)]
 
     for node in drawn["nodes"]:
         node["lines"] = _need(SimpleNamespace(label=node["label"], shape=node["shape"]),

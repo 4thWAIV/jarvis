@@ -637,6 +637,8 @@ EXEMPT = {
         "and names a slide id the script does not have, quoted; said into the package swarm's "
         "own conversation as the program's turn to the author, never a brain header, never "
         "said. Driven by tests/test_package_deck.py"),
+    "package_deck.fit_by_program": (
+        "the deck step's own fit (issue 198): it reads the run's deck source and says, in the program's fixed words, which object id on which slide id it moved to which of JARVIS's slots and layouts; those ids are the run's own deck source, the lines go into the package swarm's own conversation between role sessions; never a brain header, never said. Driven by tests/test_package_deck.py"),
     "package_deck.given": (
         "the deck step's script stage (package_deck.ScriptStage, deck.go's nested turns): it reads the run's own script slide ids and the author's and owners' structured answers to say the program's fixed words, those ids and the stage's slides into the package swarm's own conversation between role sessions; never a brain header, never said. Driven by tests/test_package_deck.py"),
     "package_deck.go": (
