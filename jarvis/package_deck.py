@@ -428,6 +428,102 @@ def _findings_of_build(problems: list[str]) -> list[dict]:
              "raised_by": [PROGRAM], "concerns": [], "fixes": [], "evidence_missing": []}]
 
 
+# How many times the program fits the deck itself, without changing a word,
+# before the author is asked (issue 198): it moves an object over its slot's
+# capacity to the slot or layout that holds it, and a diagram is laid out by
+# diagram_layout in the room, orientation and node sizes that hold its words.
+FIT_BY_PROGRAM_ROUNDS = 2
+
+
+def _unfit(run: ps.Run) -> dict[str, list[str]]:
+    """What the deck source as it stands does not fit, by object id: every
+    slot over its capacity (`capacity`) and every diagram whose words do not
+    hold at some frame (`layout`), each in its words. Empty when it fits or
+    fails for something that is not a fit."""
+    from jarvis import presentation_proof, presentation_source
+    source = source_of(run)
+    out: dict[str, list[str]] = {}
+    try:
+        with deck_capacity.at_the_deck():
+            make_package.fill_assets(source)
+            parsed = presentation_source.read_source(source, language=make_package.built_language())
+    except presentation_source.DeckCompileError as e:
+        for d in e.diagnostics:
+            if d.code == "capacity" and d.member:
+                out.setdefault(d.member, []).append(d.message)
+        return out
+    except (OSError, ValueError, yaml.YAMLError, dp.Refused):
+        return out
+    for failure in presentation_proof.prove_diagrams(parsed):
+        out.setdefault(failure.member, []).append(failure.message)
+    return out
+
+
+def _slides_with(data: dict, member: str) -> list[dict]:
+    return [slide for slide in data.get("slides") or [] if isinstance(slide, dict)
+            and any(isinstance(o, dict) and o.get("id") == member
+                    for o in slide.get("objects") or [])]
+
+
+def _arrangements(slide: dict, member: str):
+    """Every other way to put the slide's objects in the layouts' slots,
+    the current layout's first: each (layout, {object id: slot}), the object
+    that is over first moved the least. Words are never touched."""
+    import itertools
+    objects = [o for o in slide.get("objects") or [] if isinstance(o, dict)]
+    now = {o.get("id"): o.get("slot") for o in objects}
+    layouts = sorted(layout_spec.layouts(), key=lambda name: name != slide.get("layout"))
+    for layout in layouts:
+        slots = layout_spec.slots_of(layout)
+        if len(slots) < len(objects):
+            continue
+        for chosen in itertools.permutations(slots, len(objects)):
+            assigned = {o.get("id"): slot for o, slot in zip(objects, chosen)}
+            if layout == slide.get("layout") and assigned == now:
+                continue
+            yield layout, assigned
+
+
+def fit_by_program(run: ps.Run) -> list[str]:
+    """The deck made to fit by the program, with no word changed (issue 198;
+    Tim 2026-11-22, a layout failure is the program's): each object over its
+    capacity moved to the slot, or its slide to the layout, whose room holds
+    it, tried in the layouts' order and kept only when the source then fits
+    at least what it did and the object no longer fails. A diagram's own
+    fit (its room, its other orientation, its nodes' boxes sized to their
+    words) is diagram_layout's, already in every build. What was done is
+    said in words, empty when nothing could be."""
+    source = source_of(run)
+    before = _unfit(run)
+    done: list[str] = []
+    for member in list(before):
+        if member not in _unfit(run):
+            continue
+        original = source.read_text(encoding="utf-8")
+        data = yaml.safe_load(original) or {}
+        for slide in _slides_with(data, member):
+            kept = (slide.get("layout"), {o.get("id"): o.get("slot") for o in slide["objects"]})
+            for layout, assigned in _arrangements(slide, member):
+                slide["layout"] = layout
+                for o in slide["objects"]:
+                    o["slot"] = assigned[o.get("id")]
+                source.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True),
+                                  encoding="utf-8")
+                after = _unfit(run)
+                if member not in after and set(after) <= set(before):
+                    done.append(f"{member} on slide {slide.get('id')} to the {assigned[member]} "
+                                f"slot of {layout}")
+                    break
+                slide["layout"] = kept[0]
+                for o in slide["objects"]:
+                    o["slot"] = kept[1][o.get("id")]
+            else:
+                source.write_text(original, encoding="utf-8")
+                continue
+            break
+    return done
+
+
 def build_problems_note(problems: list[str]) -> str:
     note = "The deck did not build. Revise it:\n" + "\n".join(f"- {p}" for p in problems)
     if over_capacity(problems):
@@ -1510,6 +1606,15 @@ def deck(doc: dict) -> Optional[str]:
     def build_now() -> Optional[Built]:
         state["builds"] += 1
         built, problems = build_and_prove(run, state["builds"])
+        for _ in range(FIT_BY_PROGRAM_ROUNDS):
+            if built is not None or not over_capacity(problems):
+                break
+            fitted = fit_by_program(run)
+            if not fitted:
+                break
+            _log("deck: the program fitted " + "; ".join(fitted))
+            state.setdefault("fitted", []).extend(fitted)
+            built, problems = build_and_prove(run, state["builds"])
         state["problems"] = list(problems)
         state["unfit"] = over_capacity(problems)
         last["built"] = built
@@ -1614,7 +1719,13 @@ def deck(doc: dict) -> Optional[str]:
                 if back:
                     swarm_.say(PROGRAM, f"JARVIS put back slides {', '.join(back)} as they "
                                         f"were: their script slides did not change.")
-                if build_now() is not None:
+                built_now = build_now()
+                fitted = (state.get("fitted") or [])[state.get("fitted_said", 0):]
+                if fitted:
+                    state["fitted_said"] = len(state["fitted"])
+                    swarm_.say(PROGRAM, "JARVIS fitted the deck itself, changing no words: "
+                                        + "; ".join(fitted) + ".")
+                if built_now is not None:
                     return True
                 if plan.parts or plan.header is not None:
                     # The kept slides are in the deck that does not build:

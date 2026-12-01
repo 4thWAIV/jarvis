@@ -515,7 +515,7 @@ def test_each_object_s_capacity_is_a_fact_for_the_reviewers_and_no_browser_draws
     assert not (Path(pd.__file__).parent / "deck_fit.py").exists()
 
 
-def test_a_slot_over_its_capacity_goes_back_to_the_author_never_the_sender(marked, deck_plan):
+def test_a_slot_over_its_capacity_is_fitted_by_the_program_with_no_author_or_sender_round(marked, deck_plan):
     # The author arranges the script's objects: first the steps in the
     # small words slot, over its capacity; told how much over, it takes
     # JARVIS's arrangement.
@@ -539,14 +539,14 @@ def test_a_slot_over_its_capacity_goes_back_to_the_author_never_the_sender(marke
     assert pd.deck(doc) is None
     review = json.loads((Path(doc["folder"]) / pd.REVIEW).read_text())
     said = _said_on_the_deck(review)
-    assert said[0].startswith("The deck did not build.")
-    assert "The words slot of slide what-changed (two-pictures) is over its capacity" in said[0]
-    assert "lines of body text where it holds" in said[0] and "%) over" in said[0]
-    # It offers only what can be done at the deck; a split goes back to the
-    # script stage.
-    from jarvis import deck_capacity
-    assert "At the deck: " + deck_capacity.AT_DECK_WAYS in said[0]
-    assert "split it across slides" not in said[0] and "Split the slide in two" not in said[0]
+    # The program moved the object to the slot that holds it, changing no
+    # word, before the author was asked: no author round, no sender round.
+    state = json.loads((Path(doc["folder"]) / ps.STATE).read_text())["deck"]
+    assert state["fitted"] == ["what-changed-v3 on slide what-changed to the second slot of "
+                               "two-pictures"]
+    assert not any(t.startswith("The deck did not build.") for t in said)
+    assert not any("The deck did not build" in told for told in deck_plan.sent["author"])
+    assert sum("Now write the deck" in told for told in deck_plan.sent["author"]) == 1
     assert pj.get(doc["id"])["deck"]["result"] == "passed"
     assert pj.get(doc["id"])["rounds"] == [], "nothing goes to the sender"
 

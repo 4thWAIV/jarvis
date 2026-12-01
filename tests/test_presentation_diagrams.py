@@ -334,3 +334,35 @@ def test_the_capacity_report_says_what_its_slot_holds():
     room = deck_capacity.object_capacity(_object(FLOW), BODY)
     assert room["fits"] and room["kind"] == "flow" and room["nodes"] == 4
     assert room["holds"] == _holds("flow", BODY)
+
+
+def test_a_node_whose_words_wrap_to_a_third_line_only_after_rounding_is_fitted_by_the_program():
+    # Issue 198, package-1e99ffdfe127 run-7: a timeline node's words took two
+    # lines in the layout and three at 662 x 489 for want of 0.0003 px lost to
+    # rounding the shares. The layout holds every word at every frame now,
+    # with no word changed and nothing asked of the author or the sender.
+    nodes = [_n("a", "Complete the inspection form.", when="Move-in", shape="document"),
+             _n("b", "Keys, lockout or damage: pay in 5 days.", when="On invoice receipt"),
+             _n("c", "Pay final rent separately.", when="Move-out"),
+             _n("d", "Itemized deductions and balance", when="Usually within 21 days of moving out",
+                shape="document")]
+    obj = _object(_diagram("timeline", nodes))
+    drawn = diagram_layout.layout(obj, BODY)
+    assert drawn["problems"] == []
+    assert [diagram_layout.frame_problems(drawn, BODY, f) for f in layout_spec.frames()] == \
+        [[]] * len(layout_spec.frames())
+
+
+def test_a_diagram_that_holds_its_words_only_with_room_to_spare_is_laid_out_so_by_the_program(
+        monkeypatch):
+    # Whatever the first layout does at a frame, the program tries the room a
+    # little less, then the other orientation, and gives the first that holds.
+    real, calls = diagram_layout.frame_problems, []
+
+    def failing_once(drawn, box, frame):
+        calls.append(drawn["room"]["width"])
+        return ["node x's words take 3 lines, more than its 54 px box holds"] if len(set(calls)) == 1 \
+            else real(drawn, box, frame)
+    monkeypatch.setattr(diagram_layout, "frame_problems", failing_once)
+    drawn = diagram_layout.layout(_object(_diagram("flow", [_n("a"), _n("b")], [_l("l", "a", "b")])), BODY)
+    assert drawn["problems"] == [] and drawn["fitted"] == {"slack": 0.01, "flipped": False}
