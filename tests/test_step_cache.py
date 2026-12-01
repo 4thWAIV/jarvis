@@ -95,8 +95,10 @@ def test_each_unit_reused_or_computed_is_in_the_step_s_timing(tmp_path):
 # ── every run of a package ────────────────────────────────────────────────
 
 def _units(doc: dict) -> list[dict]:
+    """The units the run's process(es) timed; for a run gone on in the same
+    job (`_resume`), only those since it went on."""
     timing = json.loads((Path(doc["folder"]) / run_report.TIMING).read_text())
-    return [u for s in timing["steps"] for u in s.get("units") or []]
+    return [u for s in timing["steps"] for u in s.get("units") or []][doc.get("_since", 0):]
 
 
 def _computed(doc: dict) -> set[str]:
@@ -121,6 +123,16 @@ def _run(job_id: str, plan) -> dict:
     doc = pj.get(job_id)
     _never_recomputed(doc)
     return doc
+
+
+def _resume(job_id: str, plan) -> dict:
+    """The SAME run goes on (the sender's answer, change or correction
+    queued it again): its process runs the steps not done. The doc carries
+    where its timing stood, so `_computed` and `_reused` say only what this
+    pass did."""
+    since = len(_units(pj.get(job_id)))
+    assert pj.get(job_id)["state"] == pj.QUEUED
+    return {**_run(job_id, plan), "_since": since}
 
 
 def _turns(plan) -> int:
@@ -171,9 +183,9 @@ def test_a_change_naming_one_slide_recomputes_only_that_slide(marked, deck_plan,
     first = _run(marked["id"], deck_plan)
     words = "The second slide should say who brings the food."
     pj.answer(first["id"], {"check": "change", "what_is_wrong": words})
-    later = pj.new_run(first["id"], "the sender said what is wrong",
-                       revision={"words": words, "by": ps.SENDER})
+    later = pj.get(first["id"])
     assert later["inputs"]["revisions"] == [{"run": "run-1", "by": "sender", "words": words}]
+    assert later["done"] == ["gather", "mark", "research"], "carried forward, not redone"
     script = json.loads(json.dumps(deck_plan.script))
     script["slides"][1]["on_screen"][0]["text"] = "Food is brought in by the caterer."
     script["slides"][1]["facts"][0]["fact"] = "Food is brought in by the caterer."
@@ -185,7 +197,8 @@ def test_a_change_naming_one_slide_recomputes_only_that_slide(marked, deck_plan,
     deck["slides"][1]["narration"][0]["say"] = "Food is brought in by the caterer."
     deck_plan.decks = [deck]
     marked_calls = len(Marking.calls)
-    done = _run(later["id"], deck_plan)
+    done = _resume(later["id"], deck_plan)
+    assert done["run"] == "run-1" and pj.later_run(first["id"]) is None
     # Only the slide named is written again; every slide is reviewed again,
     # against the sender's words (a slide kept as it was among them).
     assert _computed(done) == {"swarm-revision:1",
@@ -272,10 +285,11 @@ def test_a_findings_answer_on_the_deck_recomputes_only_the_review_onward(
     assert first["rounds"][-1]["stage"] == "deck-review"
     pj.answer(first["id"], {q["id"]: "Each option now says what it changes."
                             for q in first["rounds"][-1]["questions"]})
-    later = pj.new_run(first["id"], "the sender answered the findings")
+    later = pj.get(first["id"])
     assert later["inputs"]["findings"][0]["stage"] == "deck-review"
+    assert later["done"] == ["gather", "mark", "research", "swarm"], "only the deck is to do"
     left.on, deck_plan.signoffs = False, {}
-    done = _run(later["id"], deck_plan)
+    done = _resume(later["id"], deck_plan)
     assert _computed(done) == {"deck-review:opening", "deck-review:what-changed",
                                "deck-review:where", "deck", "deliver"}
     review = json.loads((Path(done["folder"]) / pd.REVIEW).read_text())
@@ -289,8 +303,9 @@ def test_a_findings_answer_on_the_swarm_recomputes_only_its_fix_passes_onward(
     first = _run(marked["id"], deck_plan)
     assert first["rounds"][-1]["stage"] == "swarm-passes"
     pj.answer(first["id"], {q["id"]: "Fixed." for q in first["rounds"][-1]["questions"]})
+    assert pj.get(first["id"])["done"] == ["gather", "mark", "research"]
     deck_plan.signoffs = {}
-    done = _run(pj.new_run(first["id"], "answered")["id"], deck_plan)
+    done = _resume(first["id"], deck_plan)
     computed = _computed(done)
     assert "swarm-passes" in computed and "deliver" in computed
     assert not computed & {"gather", "research", "swarm-outline", "swarm-fill"}
@@ -467,10 +482,9 @@ def test_the_sender_s_answers_to_a_deck_that_never_built_reach_the_author_s_writ
     assert first["rounds"][-1]["stage"] == pd.WRITE_LABEL
     pj.answer(first["id"], {q["id"]: "Use the title layout for the opening."
                             for q in first["rounds"][-1]["questions"]})
-    later = pj.new_run(first["id"], "the sender answered the findings")
     deck_plan.decks = [deck_with_his_words()]
     sent = len(deck_plan.sent["author"])
-    done = _run(later["id"], deck_plan)
+    done = _resume(first["id"], deck_plan)
     writing = [t for t in deck_plan.sent["author"][sent:] if "Now write the deck" in t
                or "Revise the deck" in t]
     assert writing and "Use the title layout for the opening." in writing[0]
@@ -567,6 +581,67 @@ def test_make_package_rerun_and_the_tool_ask_jarvis(monkeypatch, capsys):
     ok, text, _ = agent_mcp.call("package_rerun", {"job": "job-1", "as_session": "sess-b"})
     assert ok and json.loads(text)["id"] == "job-2"
     assert asked == [("job-1", "sess-a"), ("job-1", "sess-b")]
+
+
+def test_make_package_amend_and_the_tool_ask_jarvis(monkeypatch, capsys):
+    from jarvis import agent_mcp, make_package
+    asked = []
+
+    def amend(job, text, *, session):
+        asked.append((job, text, session))
+        return {"id": job, "amendments": [{"n": 1, "words": text}]}
+    monkeypatch.setattr(pr, "amend", amend)
+    assert make_package.main(["--amend", "job-1", "--text", "By weight.", "--session",
+                              "sess-a"]) == 0
+    assert json.loads(capsys.readouterr().out)["amendments"][0]["words"] == "By weight."
+    ok, text, _ = agent_mcp.call("package_amend", {"job": "job-1", "text": "By age.",
+                                                   "as_session": "sess-b"})
+    assert ok and json.loads(text)["id"] == "job-1"
+    assert asked == [("job-1", "By weight.", "sess-a"), ("job-1", "By age.", "sess-b")]
+
+
+def test_an_amend_and_a_check_change_leave_gather_mark_and_research_reused(
+        marked, deck_plan, keygen, monkeypatch):  # noqa: F811
+    """The sender's correction, in the run's evidence for the record, and
+    its words at the check are inputs of the swarm and the deck alone: the
+    same run goes on with gather, mark and research carried forward."""
+    from jarvis import package_evidence as pe
+    first = _run(marked["id"], deck_plan)
+    place = pe.place_of(first)
+    rows = lambda: [(r.stored, r.sha256) for r in pe.gathered_rows(pe.read_manifest(place))]  # noqa: E731
+    before = rows()
+    # A correction while the job is going, past the swarm: kept in the
+    # evidence, and one fix pass of its own (a revision stage).
+    pj._change(first["id"], "going", lambda d: d.update(
+        state=pj.RUNNING, step="deck", pid=os.getpid(),
+        done=["gather", "mark", "research", "swarm"]))
+    words = "The switch-over is by weight."
+    pj.amend(first["id"], words, session=first["session"])
+    stored = [r for r in pe.read_manifest(place) if "correction" in r.source]
+    assert stored and words in (place.folder / stored[0].stored).read_text()
+    assert rows() == before, "the correction changes no row gather made"
+    assert pj.absorbed(first["id"], "deck")
+    pj._change(first["id"], "queued", lambda d: d.update(state=pj.QUEUED))
+    after_amend = _resume(first["id"], deck_plan)
+    computed = _computed(after_amend)
+    assert "swarm-revision:1" in computed and "deliver" in computed
+    assert not {"research", "gather"} & computed
+    assert not [c for c in computed if c.startswith("mark-file")]
+    assert not {"swarm-outline", "swarm-fill"} & computed, "finished stages stand"
+    timing = json.loads((Path(after_amend["folder"]) / run_report.TIMING).read_text())
+    assert timing["resumes"][-1]["carried_forward"] == ["gather", "mark", "research"]
+    assert after_amend["run"] == "run-1" and pj.later_run(first["id"]) is None
+    # Then the sender's check: what is wrong goes on in the same run too.
+    pj.answer(first["id"], {"check": "change", "what_is_wrong": "Say who brings the food."})
+    assert pj.get(first["id"])["inputs"]["revisions"][-1]["words"] == "Say who brings the food."
+    done = _resume(first["id"], deck_plan)
+    computed = _computed(done)
+    assert "swarm-revision:2" in computed
+    assert "swarm-revision:1" not in computed, "the first correction's stage is reused"
+    assert not {"research", "gather"} & computed
+    assert not [c for c in computed if c.startswith("mark-file")]
+    assert rows() == before
+    assert pj.kind_of(done["rounds"][-1]) == pj.CHECK and done["state"] == pj.WAITING
 
 
 # ── what a key covers that no list names ──────────────────────────────────
@@ -766,7 +841,10 @@ def test_a_findings_answer_does_not_change_the_inputs_of_gather_mark_or_research
     after = [(r.stored, r.sha256) for r in pe.gathered_rows(pe.read_manifest(place))]
     assert before == after
     deck_plan.signoffs = {}
-    done = _run(pj.new_run(first["id"], "answered")["id"], deck_plan)
+    done = _resume(first["id"], deck_plan)
     assert not {"research"} & _computed(done)
     assert not [c for c in _computed(done) if c.startswith("mark-file")]
-    assert {"research", "swarm-outline", "swarm-fill"} <= _reused(done)
+    assert not {"swarm-outline", "swarm-fill"} & _computed(done), "finished stages stand"
+    # Gather, mark and research are carried forward: not run again at all.
+    timing = json.loads((Path(done["folder"]) / run_report.TIMING).read_text())
+    assert timing["resumes"][-1]["carried_forward"] == ["gather", "mark", "research"]

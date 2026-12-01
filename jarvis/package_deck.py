@@ -1585,6 +1585,16 @@ def deck(doc: dict) -> Optional[str]:
                                          f"in this install ({DOC}).",
                                    "JARVIS reached the deck step.",
                                    "Install JARVIS with its docs folder, then a new run.")
+    # The run went on in the same job (the sender's change, answers or a
+    # correction: package_jobs.carry_on): the deck step's own state from
+    # the pass before is done with, as a new run's would be, so the deck
+    # is made again from what the swarm passed now.
+    gone_on = int(package_jobs.get(doc["id"]).get("resumed") or 0)
+    if int(kept.get("deck_resumed") or 0) != gone_on:
+        for key in (DECK, "deck_units", "deck_flow", "deck_script_base", "deck_change_base",
+                    "deck_change_outline", SCRIPT_STAGE):
+            kept.pop(key, None)
+        kept["deck_resumed"] = gone_on
     # The script as the swarm passed it, kept for the run: the slides the
     # deck step changes are keyed by it (`deck-script`), and an earlier
     # run's changes of it are taken back once, as the step begins.

@@ -696,7 +696,7 @@ tools calling the command's own `main` with the same command line
 `work_answers` are `work_report.py`'s; `workflow_start`, `workflow_event`,
 `workflow_answer` `workflow_report.py`'s; `retrieve_attachment`;
 `language_document`), so each lands through its own route and right; the
-package tools (`package_start`, `package_status`, `package_answer`) are the
+package tools (`package_start`, `package_status`, `package_answer`, `package_amend`, `package_rerun`) are the
 sender's signed calls in `package_request.py` (see "Package requests"). `agent_key` stays a command. The talk-to-jarvis skill
 teaches the tools beside the commands.
 
@@ -1680,12 +1680,30 @@ it once (`server._package_swarm_failed`, `to_tell_sender`,
 `told_sender`): JARVIS's message to its session with each finding to
 answer by its id, and the findings on the Work item as JARVIS's message
 there (proof `jarvis`, source `package_failed`; for no Work item in his
-Inbox), with one update (`package_job`, `failed`); its answer ends the run
-`failed` and starts the package's next run (`_answer_package_job`), which
-goes on from where it failed; no answer within 2 hours is Error as any.
-A package's next run (`server._new_package_run`,
-`package_jobs.new_run`) keeps the package id and names the run before it
-(`after`). Every run goes through one mechanism, the step cache
+Inbox), with one update (`package_job`, `failed`); its answer takes the SAME
+run on (`_answer_package_job`, `package_jobs.carry_on`: below), from the
+stage that failed; no answer within 2 hours is Error as any.
+The owner's rules govern a run's life: only what failed is run again,
+never throw away what worked, and whatever can be corrected in place is
+corrected, never restarted. So the sender's answers to findings, its
+words at its check (`check=change`) and its corrections (below) do not
+end the run and start another: `carry_on` adds them to THIS job's `inputs`
+(`revisions`, `findings`; only the swarm's and the deck's keys read them,
+never gather's, mark's or research's), takes the steps they affect off
+`done` (`affected_step`: the deck for a `deck` stage's findings, the
+swarm, whose stages are reused up to the one they change, for anything
+else and for a revision), counts `resumed`, queues the job and the server
+starts its process again (`package_jobs.start`); gather, mark and research
+are carried forward (`run()` skips what is `done`; `run_report.carried`
+writes them as `resumes` in timing.json, and the steps run now are
+further `resumed` entries with their units reused or computed, so the
+record says what was reused and what redone, each round on the same run:
+`rounds`). The deck step's own transient state of the pass before is
+dropped when the run has gone on (`package_deck.deck`, `deck_resumed`),
+as a new run's would be. A package's next run (`server._new_package_run`,
+`package_jobs.new_run`) is only for what is after the run: an Error or
+`--rerun`, and Tim's Reject of a delivered package; it keeps the package
+id and names the run before it (`after`). Every run goes through one mechanism, the step cache
 (`step_cache.py`, construction-drafts.md "Step cache keyed by inputs", Tim
 2026-11-22: the standard design, make and Bazel): every unit of a step is
 `step_cache.Unit` (kind, name, inputs), its key the SHA-256 of its inputs
@@ -1697,7 +1715,7 @@ never indexed, `knowledge_content.run_bookkeeping`), and reused
 is one package's (Tim, 2026-11-22: reusing work across two different
 packages has no value, they are two different problems): every run of
 the same package (findings answered, an Error run again, the sender's
-change, his Reject) reuses whatever its changes did not touch, and a new
+change or correction, his Reject) reuses whatever its changes did not touch, and a new
 package always starts fresh, whatever its handoff; the shared
 `<data>/package-cache` of before is removed at start.
 Model answers are not deterministic, so a key is of the inputs, never the
@@ -1782,11 +1800,15 @@ with its key already kept is `recomputed`, never expected
 (`tests/test_step_cache.py` fails on any). A new run carries the run
 before's `inputs` (`package_jobs.inputs_after`: `revisions`, each
 `{run, by, words}`, and `findings`, each `{run, stage, questions,
-answers}`, the stage from `failed_swarm`'s `stage`) and adds its own: an
+answers}`, the stage from `failed_swarm`'s `stage`) and adds its own (a new
+run for an Error rerun and Tim's Reject; the same run's for the sender's
+answers, change and corrections, `carry_on`): an
 Error rerun or `--rerun` adds none and reuses everything up to the step
 that stopped; a findings answer recomputes only the failed stage onward; a
-change at the check or Tim's Reject (`by` `sender` or `tim`, from
-`server._answer_package_job` and `_rejected_starts_new_run`) is one more
+change at the check, the sender's correction once the run is past the swarm,
+or Tim's Reject (`by` `sender` or `tim`, from
+`server._answer_package_job`, `package_jobs.absorbed` and
+`_rejected_starts_new_run`; a correction also has `amend`) is one more
 stage after the passed script: the words said into the conversation, the
 author revises the script naming in `changed` the slides it changes
 (`revision_note`), every slide not named is put back exactly
@@ -1812,7 +1834,29 @@ tool `package_rerun`, `POST /api/packages/requests/<job>/rerun`, the
 `packages` right): `package_jobs.rerun` checks it is its own, refused while
 a later run of the package is still going (a run waiting on its findings
 ends `failed`, unanswered), and `server._rerun_package_job` starts the next
-run resumed. A new run clears the Error every earlier run of its package
+run resumed.
+The sender corrects its running job (`make_package --amend <job> --text
+"<correction>" --session <id>`, the agent tool `package_amend`, `POST
+/api/packages/requests/<job>/amend`, the `packages` right, its own job only,
+at most once per report key, `report_keys.once`): `package_jobs.amend`
+numbers and keeps it on the job (`amendments`, `taken`) and writes it into
+the package's evidence for the record (`package_evidence.
+add_sender_correction`, `sender-answers/<n>.md`, written after gather so
+`gathered_rows` leaves it out and no input of gather, mark or research
+changes). Only a going job (`queued`, `running`) takes one: any other is
+refused (409) naming its state, and one at its deliver step says to
+answer its check instead. While the swarm works, `package_swarm.
+_take_amendments`, called by `BrainSwarmSession.before_turn` before every
+turn, says each correction into the conversation as the sender's (a
+`correction` element, word for word, `words_said`), so the next turn of
+every participant acts on it, and records it taken (`said`). Past the swarm
+(the deck step is running) or not reached by a turn, the run's process
+takes it after the step that finishes (`package_jobs.absorbed`, called by
+`run()`): it becomes a revision stage of the same run (`amend` in its
+inputs, `taken` `revision`), the swarm onward done again from what was
+kept, then the deck for the slides it changes: the script stage for a
+script fact, the deck's reviews, which read the revisions, for the deck.
+A new run clears the Error every earlier run of its package
 left (`package_jobs.errored_work`: a run in Error counts until any later
 run of its package). JARVIS signs the packages it makes with its own key
 (`agent_keys.jarvis_key`, made once in `<data>/jarvis/agent-keys/jarvis/`;
@@ -2443,10 +2487,11 @@ recorded `approved_by`) delivers it at once (`server._deliver_package_run`, from
 agent that asked, on the Work item's Messages tab (his Inbox with none),
 the job `delivered` with its inbox id and message (`result`); what stops it
 is the run's Error on the Work item. `{"check": "change", "what_is_wrong":
-<its words>}` ends the run `failed` and starts the next as a revision of
-it with its words (see "Package requests"), which are also kept in the
-package's evidence (`sender-answers/<n>.md`, n counting across the
-package's runs); any other answer is refused, saying the form. His Reject
+<its words>}` takes the same run on from the swarm with its words, one
+more revision stage, only what they change done again (see "Package
+requests"), and the package comes back to it to check; its words are also
+kept in the package's evidence (`sender-answers/<n>.md`, n counting across
+the package's runs); any other answer is refused, saying the form. His Reject
 of a delivered package (the standard vote, at sign-off) starts the
 package's next run too, a revision with his words
 (`server._rejected_starts_new_run`, `package_jobs.delivered_as`,

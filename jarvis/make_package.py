@@ -9,6 +9,7 @@
                                   [--document ID --revision REV]...
     python -m jarvis.make_package --status JOB --session ID
     python -m jarvis.make_package --answer JOB --reply ID=TEXT [--reply ID=TEXT ...] --session ID
+    python -m jarvis.make_package --amend JOB --text "CORRECTION" --session ID
     python -m jarvis.make_package --rerun JOB --session ID
     python -m jarvis.make_package --withdraw INBOX_ID --session ID
 
@@ -19,7 +20,10 @@ the job with its run (package_jobs.py), and runs it itself; the job, the
 package and the run come back at once. `--status` follows it, and when the
 run has asked its sender questions (waiting_on_sender) `--answer` gives the
 answers and the run goes on. A run that cannot go on is in Error: `--status`
-says the step, why, what was tried and what would fix it. `--rerun` asks for
+says the step, why, what was tried and what would fix it. `--amend` adds a
+correction to a job that is still going (queued or running): the swarm's
+participants act on it in their next turn, or, past the swarm, a fix pass of
+what it affects follows; the run goes on and keeps what it made. `--rerun` asks for
 the package again after a run that ended in Error or failed, with no new
 answers: the next run reuses every step whose inputs are unchanged (the step
 cache, step_cache.py), so it goes on from the step that stopped.
@@ -778,7 +782,7 @@ def withdraw(inbox_id: str, session: str, base: str = dp.LIVE) -> int:
 
 
 def _job_command(parser, args) -> int:
-    """--start, --status, --answer and --rerun: the sender's calls to JARVIS
+    """--start, --status, --answer, --amend and --rerun: the sender's calls to JARVIS
     (package_request.py), signed with the session's own key, as the agent
     MCP server's tools make them, printed as JSON."""
     from jarvis import package_request
@@ -790,6 +794,10 @@ def _job_command(parser, args) -> int:
             result = package_request.status(args.status, session=session)
         elif args.rerun:
             result = package_request.rerun(args.rerun, session=session)
+        elif args.amend:
+            if not args.text.strip():
+                parser.error("--amend takes --text \"<the correction>\"")
+            result = package_request.amend(args.amend, args.text, session=session)
         elif args.answer:
             answers = {}
             for reply in args.reply:
@@ -875,13 +883,18 @@ def main(argv: list[str] | None = None, prog: str = "python -m jarvis.make_packa
                         help="ask for the package again after this run ended in Error or "
                              "failed: the next run goes on from the step that failed, "
                              "reusing what this run kept")
+    parser.add_argument("--amend", metavar="JOB", default="",
+                        help="add a correction (--text) to a package job that is still going: "
+                             "the swarm acts on it in its next turn, or a fix pass follows; "
+                             "the run keeps everything it made")
+    parser.add_argument("--text", default="", help="the correction --amend adds")
     parser.add_argument("--reply", action="append", default=[], metavar="ID=TEXT",
                         help="one answer to --answer's job, by the question's id")
     parser.add_argument("--deliver-to", default=dp.LIVE, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.withdraw:
         return withdraw(args.withdraw, args.session, args.deliver_to)
-    if args.status or args.answer or args.rerun or args.start:
+    if args.status or args.answer or args.rerun or args.amend or args.start:
         return _job_command(parser, args)
     if len(args.document) != len(args.revision):
         parser.error("--document and --revision go together")

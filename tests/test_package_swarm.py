@@ -520,7 +520,32 @@ def test_after_two_passes_what_is_left_goes_to_the_sender(marked, plan):
     assert [d["id"] for d in pj.to_tell_sender()] == [marked["id"]]
     done = pj.answer(marked["id"], {"left-1": "Lead with the decision."},
                      session=job["session"])
-    assert done["state"] == pj.FAILED and pj.FAILED in pj.ENDED
+    # The same run goes on: queued again, the answer an input of the stage
+    # that failed, gather, mark and research (and the swarm's step) not done.
+    assert done["state"] == pj.QUEUED and pj.later_run(marked["id"]) is None
+    assert done["inputs"]["findings"][0]["answers"] == {"left-1": "Lead with the decision."}
+    assert done["inputs"]["findings"][0]["stage"] == "swarm-passes"
+    assert done["resumed"] == 1
+
+
+def test_a_correction_is_said_into_the_conversation_before_the_next_turn(marked, plan):
+    """package_jobs.amend: what the sender adds to its running job reaches
+    every participant's next turn as the sender's words, word for word, and
+    is taken once said; it changes nothing gather, mark or research read."""
+    ps.research(pj.get(marked["id"]))
+    words = "The switch-over is by weight, not by turns."
+    pj.amend(marked["id"], words, session=marked["session"])
+    assert [a["taken"] for a in pj.get(marked["id"])["amendments"]] == [None]
+    assert ps.swarm(pj.get(marked["id"])) is None
+    [taken] = pj.get(marked["id"])["amendments"]
+    assert taken["taken"] == "said" and taken["words"] == words
+    [said] = [t for t in plan.sent["author"] if "<correction>" in t][:1]
+    assert f"<correction>{words}</correction>" in said
+    assert "added a correction while the run was going" in said
+    conversation = json.loads((Path(marked["folder"]) / ps.STATE).read_text()
+                              )["swarm"]["conversation"]
+    assert [m for m in conversation if m["from"] == "sender" and words in m["text"]]
+    assert pj.pending_amendments(pj.get(marked["id"])) == []
 
 
 def test_the_sender_is_asked_once_the_outline_is_signed_off_grouped_by_meaning(marked, plan):

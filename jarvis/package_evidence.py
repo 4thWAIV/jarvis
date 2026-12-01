@@ -176,6 +176,16 @@ def write_manifest(place: Place, rows: list[Row]) -> None:
                                      ensure_ascii=False).encode("utf-8"))
 
 
+def add_sender_correction(place: Place, n: int, words: str) -> Row:
+    """The sender's correction to its running job (package_jobs.amend, the
+    nth), kept for the record beside its answers as `sender-answers/<k>.md`.
+    Like them it is written after the gather step, so it is never an input
+    of gather, mark or research (`gathered_rows`)."""
+    return add_sender_answers(place, n, [{"id": "correction", "question": "A correction the "
+                                          "sender added while the run was going"}],
+                              {"correction": words}, title=f"The sender's correction {n}")
+
+
 # ── what Tim knows of each item ──────────────────────────────────────────
 
 # The stored files of JARVIS's own records, by what they are.
@@ -489,14 +499,15 @@ def gathered(place: Place) -> Optional[dict]:
 # ── the sender's answers ─────────────────────────────────────────────────
 
 def add_sender_answers(place: Place, round_no: int, questions: list[dict],
-                       answers: dict) -> Row:
+                       answers: dict, *, title: str = "") -> Row:
     """The sender's answers to one round of questions (`round_no`, its
     run's round), written as `sender-answers/<n>.md`, n counting every time
     the package's sender answered, across its runs (the evidence is the
     package's, so a later run's answers never overwrite an earlier run's):
     a row in the manifest and indexed as it is written (swarm ask_sender;
     gather index)."""
-    lines = [f"# The sender's answers, round {round_no}", ""]
+    heading = title or "The sender's answers, round " + str(round_no)
+    lines = [f"# {heading}", ""]
     asked = {q.get("id"): q.get("question", "") for q in questions}
     for key, answer in answers.items():
         lines += [f"## {key}: {asked.get(key, '')}", "", str(answer), ""]
@@ -505,7 +516,8 @@ def add_sender_answers(place: Place, round_no: int, questions: list[dict],
     stored = f"{SENDER_ANSWERS}/{n}.md"
     sha, size = place.write(stored, "\n".join(lines).encode("utf-8"))
     rows = [r for r in rows if r.stored != stored]
-    row = Row(id=f"answers-{n}", type=SENDER_ANSWER, source=f"round {round_no}",
+    row = Row(id=f"answers-{n}", type=SENDER_ANSWER,
+              source=f"round {round_no}" if not title else title.lower(),
               stored=stored, sha256=sha, size=size, origin="sender")
     row.knowledge_state = knowledge_state(row)
     write_manifest(place, rows + [row])
