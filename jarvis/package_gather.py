@@ -589,9 +589,9 @@ def lookups_unit(doc: dict, labels: list[tuple[int, dict]], read: str) -> step_c
     tool's discovered inputs are checked."""
     return step_cache.Unit(LOOKUPS, "", {
         "labels": [[n, e.get("text") or ""] for n, e in labels], "read": read,
-        "tool": {"role": step_cache.role_tool("retrieval", doc),
-                 "code": step_cache.code(*step_cache.MODEL_CODE, *GATHER_CODE,
-                                         "jarvis.role_lookups", "jarvis.role_mcp")}})
+        "tool": {"role": step_cache.role_tool("retrieval", doc, keyed=True),
+                 "code": step_cache.own_code(*GATHER_CODE,
+                                             "jarvis.role_lookups", "jarvis.role_mcp")}})
 
 
 def labels_unit(asked: step_cache.Unit, found: str) -> step_cache.Unit:

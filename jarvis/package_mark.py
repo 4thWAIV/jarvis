@@ -412,7 +412,8 @@ def _write_marks(place: pe.Place, marks: dict) -> None:
 # out (each package's evidence has its own; put back as it is restored).
 KEPT = "marks.json"
 # The code that types, reads, extracts, marks and classifies a file.
-MARK_CODE = ("jarvis.package_mark", "jarvis.evidence_structured", "jarvis.package_evidence")
+MARK_CODE = ("jarvis.package_mark", "jarvis.evidence_structured", "jarvis.pages",
+             "jarvis.text_parts")
 READING_ROLES = ("extraction", "marking", "classification")
 
 
@@ -420,9 +421,9 @@ def tool_of(doc: dict) -> dict:
     """What a file is marked with, as its key names it: the reading roles
     (step_cache.role_tool), the labels whole (step_cache.labels_key) and
     the code."""
-    return {"roles": step_cache.roles_tool(READING_ROLES, doc, author=None),
+    return {"roles": step_cache.roles_tool(READING_ROLES, doc, author=None, keyed=True),
             "labels": step_cache.labels_key(), "embedding": step_cache.embedding_key(),
-            "code": step_cache.code(*step_cache.MODEL_CODE, *MARK_CODE)}
+            "code": step_cache.own_code(*MARK_CODE)}
 
 
 def unit_of(doc: dict, place: pe.Place, f: FileMarks, rows: list[Row],

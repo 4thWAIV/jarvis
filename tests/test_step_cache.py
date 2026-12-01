@@ -366,7 +366,7 @@ def test_a_changed_prompt_redoes_only_the_steps_of_that_role(marked, deck_plan, 
     assert {"research", "deck-header", "deck-source:where", "deck-build"} <= _reused(done)
 
 
-def test_a_changed_engine_choice_redoes_the_role_s_steps(marked, deck_plan, keygen,  # noqa: F811
+def test_a_changed_engine_choice_reuses_every_finished_step(marked, deck_plan, keygen,  # noqa: F811
                                                         monkeypatch, real_picks):
     from jarvis import engine_choice
     first = _run(marked["id"], deck_plan)
@@ -377,23 +377,36 @@ def test_a_changed_engine_choice_redoes_the_role_s_steps(marked, deck_plan, keyg
     monkeypatch.setitem(step_cache._LISTED, "codex", ["gpt-6.2-astra", "gpt-6.2-sol",
                                                       "gpt-6.1-terra", "gpt-6-luna"])
     done = _again(first, deck_plan)
-    assert {"research", "swarm-outline", "deck-header", "deck-source:where"} <= _computed(done)
-    assert not [c for c in _computed(done) if c.startswith("mark-file")]
+    # The model is recorded with a finished output, never part of its key.
+    assert _computed(done) == set()
+    assert {"research", "swarm-outline", "deck-header", "deck-source:where"} <= _reused(done)
 
 
-def test_a_change_to_the_deck_pipeline_s_code_redoes_every_unit_whose_code_imports_it(
+def test_a_change_to_the_deck_pipeline_s_code_redoes_the_build_and_leaves_mark_and_research(
         marked, deck_plan, keygen, files_marked, monkeypatch):  # noqa: F811
     first = _run(marked["id"], deck_plan)
     real = step_cache._path_sha
     monkeypatch.setattr(step_cache, "_path_sha", lambda path: "changed" if path.name ==
                         "presentation_proof.py" else real(path))
     done = _again(first, deck_plan)
-    # The build is made again; so is every unit whose code imports the
-    # proof at any depth (step_cache.closure), the model steps among them;
-    # mark's code never does, and nothing is computed with its key kept.
-    assert {"deck-build", "research"} <= _computed(done)
-    importing = set(step_cache.closure(*step_cache.MODEL_CODE, *ps.SWARM_CODE))
-    assert "jarvis.presentation_proof" in importing
+    # Each step is keyed on its own code (Tim, 2026-11-23): the build is
+    # made again, the steps that merely import the proof are not.
+    assert "deck-build" in _computed(done)
+    assert {"research", "swarm-outline", "swarm-fill"} <= _reused(done)
+    assert not [c for c in _computed(done) if c.startswith("mark-file")]
+
+
+def test_a_code_change_in_an_unrelated_module_reuses_mark_and_research(
+        marked, deck_plan, keygen, files_marked, monkeypatch):  # noqa: F811
+    first = _run(marked["id"], deck_plan)
+    real = step_cache._path_sha
+    monkeypatch.setattr(step_cache, "_path_sha", lambda path: "changed" if path.name in (
+        "sessions.py", "roles.py", "model_tiers.py", "presentation_proof.py",
+        "work_packages.py") else real(path))
+    done = _again(first, deck_plan)
+    assert not [c for c in _computed(done) if c.startswith("mark-file")]
+    assert "research" not in _computed(done)
+    assert "research" in _reused(done)
 
 
 def test_code_is_named_by_its_source_hash(tmp_path, monkeypatch):
@@ -683,7 +696,7 @@ def test_a_rerun_of_the_same_package_reuses_everything_unchanged(marked, deck_pl
     assert MODEL_STEPS | {"deck-build", "deck", "deliver"} <= _reused(done)
 
 
-def test_a_changed_resolved_model_recomputes_the_model_steps(marked, deck_plan, keygen,  # noqa: F811
+def test_a_changed_resolved_model_reuses_the_finished_model_steps(marked, deck_plan, keygen,  # noqa: F811
                                                              files_marked, monkeypatch,
                                                              real_picks):
     from jarvis import model_tiers
@@ -696,9 +709,8 @@ def test_a_changed_resolved_model_recomputes_the_model_steps(marked, deck_plan, 
         f"{m}-next" for m in real(engine, family, listed)])
     assert step_cache.role_tool(ps.AUTHOR, first)["model"] == f"{before}-next"
     done = _again(first, deck_plan)
-    assert MODEL_STEPS <= _computed(done)
-    assert [c for c in _computed(done) if c.startswith("mark-file")], "the reading roles too"
-    assert "deck-build" in _reused(done), "the build runs no model"
+    assert _computed(done) == set(), "the model is recorded with the output, not its key"
+    assert MODEL_STEPS <= _reused(done)
 
 
 def test_a_model_refused_in_the_package_is_passed_over_in_its_keys(marked, deck_plan,  # noqa: F811
@@ -716,10 +728,8 @@ def test_a_model_refused_in_the_package_is_passed_over_in_its_keys(marked, deck_
     assert swept and swept != tool["model"]
     assert package_mark.pick_args(first)["refused"] == {tool["engine"]: [tool["model"]]}
     done = _again(first, deck_plan)
-    # Marking reads every file and the swarm's script: those are made again
-    # on the model the sweep ends on; the author's research is not.
-    assert {"swarm-outline", "swarm-fill", "swarm-passes"} <= _computed(done)
-    assert [c for c in _computed(done) if c.startswith("mark-file")]
+    # The model is not in a key: finished work stays, whatever the sweep ended on.
+    assert _computed(done) == set()
     assert "research" in _reused(done)
     # Another package has seen no refusal.
     assert step_cache.refused({**first, "package": "pkg-other"}) == {}
@@ -743,3 +753,20 @@ def test_the_deck_step_s_record_is_made_again_when_only_the_build_changed(
     # again; the slides' reviews are not.
     assert {"deck-build", "deck"} <= _computed(done)
     assert "deck-review:where" in _reused(done)
+
+
+def test_a_findings_answer_does_not_change_the_inputs_of_gather_mark_or_research(
+        marked, deck_plan, keygen):  # noqa: F811
+    from jarvis import package_evidence as pe
+    deck_plan.signoffs = {"editor": [("not_yet", LEFT)] * 4}
+    first = _run(marked["id"], deck_plan)
+    place = pe.place_of(first)
+    before = [(r.stored, r.sha256) for r in pe.gathered_rows(pe.read_manifest(place))]
+    pj.answer(first["id"], {q["id"]: "Fixed." for q in first["rounds"][-1]["questions"]})
+    after = [(r.stored, r.sha256) for r in pe.gathered_rows(pe.read_manifest(place))]
+    assert before == after
+    deck_plan.signoffs = {}
+    done = _run(pj.new_run(first["id"], "answered")["id"], deck_plan)
+    assert not {"research"} & _computed(done)
+    assert not [c for c in _computed(done) if c.startswith("mark-file")]
+    assert {"research", "swarm-outline", "swarm-fill"} <= _reused(done)
