@@ -76,12 +76,15 @@ import argparse
 import asyncio
 import contextlib
 import copy
+import hashlib
+import json
 import importlib
 import logging
 import os
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Awaitable, Callable, Optional, TypeVar
@@ -284,6 +287,50 @@ def _this_server() -> str:
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}-{secrets.token_hex(6)}"
+
+
+ACCEPTING = threading.Lock()
+"""Held while a request is checked against the packages already asked for
+and, when it is new, recorded, so two of the same request arriving at once
+are one package (`asked_before`, `accept`)."""
+
+
+def request_digest(doc: dict) -> str:
+    """What makes two requests the same ask: the checked handoff (its words,
+    evidence and the SHA-256 of every file it names) and where the package
+    goes (its Work item or none, its workflow). Who asked is the session,
+    kept apart."""
+    body = {"request": doc.get("request"), "work": doc.get("work") or None,
+            "general": bool(doc.get("general")), "workflow": doc.get("workflow") or ""}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"),
+                                     default=str).encode()).hexdigest()
+
+
+def _run_number(doc: dict) -> int:
+    try:
+        return int(str(doc["run"]).rsplit("-", 1)[-1])
+    except (KeyError, ValueError):
+        return 0
+
+
+def asked_before(session: str, request: dict, *, work: str = "", general: bool = False,
+                 workflow: str = "") -> Optional[dict]:
+    """The package this session already asked for with this same request
+    (#211): the current run of the oldest package of `session` whose
+    request is the same and whose latest run is not delivered (a delivered
+    package is finished, so the same words asked again are a new package).
+    None when there is none."""
+    digest = request_digest({"request": request, "work": work, "general": general,
+                             "workflow": workflow})
+    packages: dict[str, dict] = {}
+    for d in _jobs([["session", "=", session]]):
+        if request_digest(d) != digest:
+            continue
+        latest = packages.get(d["package"])
+        if latest is None or _run_number(d) > _run_number(latest):
+            packages[d["package"]] = d
+    open_ones = [d for d in packages.values() if d["state"] != DELIVERED]
+    return min(open_ones, key=lambda d: d.get("requested_at") or 0) if open_ones else None
 
 
 def accept(request: dict, *, session: str, work: str = "", general: bool = False,
@@ -876,46 +923,71 @@ def _spawn_detached(doc: dict) -> int:
 SPAWN: Callable[[dict], int] = _spawn_detached
 
 
-RUNS_AT_ONCE = 1      # package runs whose process runs at a time; the rest wait their turn queued
+RUNS_AT_ONCE = 1
+"""How many package runs have their process running at once (#211). A run
+reads, marks and embeds a package's whole evidence and holds several
+model sessions; the engine and the brain they share are one process and one
+subscription each, so runs queued behind one another finish sooner than the
+same runs together, and a request sent twice can never double the load. A
+run past the limit stays `queued` with no process and takes its turn, the
+oldest first (`start_next`); it is not in Error, and waits for nothing but a
+free place."""
+
+_STARTING = threading.Lock()
 
 
-def _running_elsewhere(job_id: str) -> bool:
-    """Whether RUNS_AT_ONCE other runs' processes are running now (started
-    and not yet running counts)."""
-    alive = [d for d in _jobs([["state", "in", [QUEUED, RUNNING]]])
-             if d["id"] != job_id and d.get("pid") and _alive(d["pid"])]
-    return len(alive) >= RUNS_AT_ONCE
+def _running_now(job_id: str = "") -> list[dict]:
+    """The runs whose process is running (one started and not yet running
+    included), other than `job_id`."""
+    return [d for d in _jobs([["state", "in", [QUEUED, RUNNING]]])
+            if d["id"] != job_id and d.get("pid") and _alive(d["pid"])]
 
 
-def start_next() -> Optional[dict]:
-    """The oldest run waiting its turn (queued by this server, no process
-    yet), started once fewer than RUNS_AT_ONCE runs are running; None when
-    none was started."""
-    waiting = sorted((d for d in _jobs([["state", "=", QUEUED]])
-                      if not d.get("pid") and d.get("queued_by") == _this_server()),
-                     key=lambda d: d.get("updated_at") or 0)
-    if not waiting or _running_elsewhere(waiting[0]["id"]):
-        return None
-    return start(waiting[0])
+def waiting_for_a_turn() -> list[dict]:
+    """The runs queued by this server with no process yet, the oldest first."""
+    return sorted((d for d in _jobs([["state", "=", QUEUED]])
+                   if not d.get("pid") and d.get("queued_by") == _this_server()),
+                  key=lambda d: (d.get("requested_at") or 0, d.get("created_at") or 0))
+
+
+def start_next() -> list[dict]:
+    """Start the runs waiting for a turn while fewer than RUNS_AT_ONCE are
+    running, the oldest first; the runs it started."""
+    started = []
+    while True:
+        waiting = waiting_for_a_turn()
+        if not waiting:
+            return started
+        before = waiting[0]
+        after = start(before)
+        if not after.get("pid") or after["state"] == ERROR:
+            if after["state"] == ERROR:
+                started.append(after)
+                continue                       # in Error: the next may go
+            return started                     # still waiting its turn
+        started.append(after)
 
 
 def start(doc: dict) -> dict:
     """Start the run's process; the job names its pid. A process that
     cannot be started puts the job in Error, saying why. While RUNS_AT_ONCE
-    other runs are running it stays queued, its turn taken by start_next."""
+    other runs are running it stays queued, and `start_next` starts it in
+    its turn."""
     step = doc.get("step") or STEPS[0]
-    if doc.get("state") == QUEUED and _running_elsewhere(doc["id"]):
-        log.info("package_jobs: job %s waits its turn behind a running package run", doc["id"])
-        return doc
-    try:
-        pid = SPAWN(doc)
-    except OSError as e:
-        return error(doc["id"], step, f"The run's process could not be started: {e}",
-                     f"JARVIS started python -m jarvis.package_jobs run {doc['id']} in "
-                     f"{doc['folder']}.",
-                     "Fix what stopped the process starting (the error says what); once it "
-                     "is fixed, a new run.")
-    return _change(doc["id"], "started", lambda d: d.update(pid=pid))
+    with _STARTING:
+        if len(_running_now(doc["id"])) >= RUNS_AT_ONCE:
+            log.info("package_jobs: job %s waits its turn behind %d running run(s)",
+                     doc["id"], RUNS_AT_ONCE)
+            return doc
+        try:
+            pid = SPAWN(doc)
+        except OSError as e:
+            return error(doc["id"], step, f"The run's process could not be started: {e}",
+                         f"JARVIS started python -m jarvis.package_jobs run {doc['id']} in "
+                         f"{doc['folder']}.",
+                         "Fix what stopped the process starting (the error says what); once it "
+                         "is fixed, a new run.")
+        return _change(doc["id"], "started", lambda d: d.update(pid=pid))
 
 
 def _producer(step: str) -> Optional[Callable[[dict], Optional[str]]]:

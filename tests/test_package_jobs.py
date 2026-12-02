@@ -1067,19 +1067,100 @@ def test_an_approved_package_that_cannot_be_delivered_is_in_error(wired, marks, 
     assert "could not be delivered" in error["reason"]
 
 
-# -- one package run at a time (stopgap for #210) -----------------------------------------
+# -- the same request twice is one package (#211) ------------------------------------------
 
-def test_a_second_run_waits_its_turn_and_starts_when_the_first_ends(tmp_path, spawned,
-                                                                     monkeypatch):
-    alive = {4242}
-    monkeypatch.setattr(pj, "_alive", lambda pid: pid in alive)
+def test_the_same_request_sent_twice_is_answered_with_the_package_already_asked_for(
+        wired, tmp_path, spawned):
+    server, *_, folder, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    work = _start_work(client, agent, folder)
+    body = {"handoff": handoff(tmp_path), "project": "jarvis"}
+    first = ask(client, agent, body, work=work).json()
+    again = ask(client, agent, body, work=work)       # a new report key, the same handoff
+    assert again.status_code == 200, again.text
+    again = again.json()
+    assert (again["job"], again["package"], again["run"]) == (
+        first["job"], first["package"], first["run"]), "the existing package and its current run"
+    assert again["again"] is True and "again" not in first
+    assert spawned == [first["job"]], "no second run started"
+    assert [d["package"] for d in pj._jobs([["session", "=", PLAN]])] == [first["package"]]
+
+
+def test_a_different_handoff_or_place_is_another_package(wired, tmp_path, spawned):
+    server, *_, folder, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    work = _start_work(client, agent, folder)
+    first = ask(client, agent, {"handoff": handoff(tmp_path)}, work=work).json()
+    other_words = ask(client, agent, {"handoff": handoff(tmp_path, purpose="Something else.")},
+                      work=work).json()
+    general = ask(client, agent, {"handoff": handoff(tmp_path)}).json()
+    assert len({first["package"], other_words["package"], general["package"]}) == 3
+
+
+def test_a_delivered_package_is_finished_so_the_same_words_are_a_new_package(
+        wired, tmp_path, spawned):
+    server, *_, folder, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    first = ask(client, agent, {"handoff": handoff(tmp_path)}).json()
+    pj._change(first["job"], "delivered", lambda d: d.update(state=pj.DELIVERED))
+    second = ask(client, agent, {"handoff": handoff(tmp_path)}).json()
+    assert second["package"] != first["package"] and "again" not in second
+
+
+def test_two_of_the_same_request_arriving_at_once_are_one_package(wired, tmp_path, spawned):
+    import threading
+    server, *_, folder, home = wired
+    Agent(home, PLAN).onboarded()
+    body = {"handoff": handoff(tmp_path)}
+    answers, gate = [], threading.Barrier(6)
+
+    def send():
+        gate.wait()
+        answers.append(server._accept_package_request(PLAN, "", True, body))
+    threads = [threading.Thread(target=send) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len({a["package"] for a in answers}) == 1 and len(spawned) == 1
+
+
+# -- runs take their turn (#211) ----------------------------------------------------------
+
+def test_runs_past_the_limit_queue_and_take_their_turn_oldest_first(tmp_path, spawned,
+                                                                    monkeypatch):
+    running = {}
+    monkeypatch.setattr(pj, "_alive", lambda pid: pid in running.values())
+    pids = iter(range(5000, 5100))
+    monkeypatch.setattr(pj, "SPAWN", lambda doc: (spawned.append(doc["id"]), running.setdefault(
+        doc["id"], next(pids)))[1])
     request = pr.check(handoff(tmp_path))
-    first = pj.start(pj.accept(request, session=PLAN, general=True))
-    second = pj.start(pj.accept(request, session=PLAN, general=True))
-    assert spawned == [first["id"]], "the second waits while the first starts"
-    pj._change(first["id"], "running", lambda d: d.update(state=pj.RUNNING))
-    assert pj.start_next() is None and spawned == [first["id"]]
-    assert pj.overdue() == [], "a run waiting its turn is not in Error"
-    alive.clear()
-    pj.start_next()
-    assert spawned == [first["id"], second["id"]], "its turn once the first has ended"
+    docs = [pj.start(pj.accept(request, session=PLAN, general=True)) for _ in range(4)]
+    assert spawned == [docs[0]["id"]], "one at a time: the others wait, queued, no process"
+    assert [d["id"] for d in pj.waiting_for_a_turn()] == [d["id"] for d in docs[1:]]
+    assert pj.overdue() == [] and pj.start_next() == [], "waiting is not Error, and no place is free"
+    del running[docs[0]["id"]]                              # the first run's process ends
+    assert [d["id"] for d in pj.start_next()] == [docs[1]["id"]], "the oldest waiting goes next"
+    assert spawned == [docs[0]["id"], docs[1]["id"]]
+    assert pj.RUNS_AT_ONCE == 1
+
+
+def test_a_process_that_cannot_start_is_in_error_and_the_next_run_goes(tmp_path, monkeypatch):
+    calls = []
+
+    def spawn(doc):
+        calls.append(doc["id"])
+        if len(calls) == 1:
+            raise OSError("no such python")
+        return 777
+    monkeypatch.setattr(pj, "SPAWN", spawn)
+    monkeypatch.setattr(pj, "_alive", lambda pid: pid == 777)
+    request = pr.check(handoff(tmp_path))
+    a = pj.accept(request, session=PLAN, general=True)
+    b = pj.accept(request, session=PLAN, general=True)
+    started = pj.start_next()
+    assert [d["state"] for d in started] == [pj.ERROR, pj.QUEUED]
+    assert pj.get(a["id"])["state"] == pj.ERROR and pj.get(b["id"])["pid"] == 777
