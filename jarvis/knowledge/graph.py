@@ -110,6 +110,7 @@ class Graph:
     def __init__(self, docs: DocumentStore) -> None:
         self.docs = docs
         self.store = docs.store
+        self.read = docs.get          # the point read of a walk's node; the engine gives the planner's
         docs.put_hooks.append(self._reference_ops)
         docs.delete_hooks.append(self._delete_ops)
         docs.forget_hooks.append(self._forget_keys)
@@ -259,7 +260,7 @@ class Graph:
         at = spec.get("at")
         partial = False
         with self.store.reading(at) as lsn:
-            start_doc = self.docs.get(start, lsn)
+            start_doc = self.read(start, lsn)
             if start_doc is None:
                 return {"start": None, "steps": [], "partial": False, "lsn": lsn}
             frontier = [start]
@@ -284,7 +285,7 @@ class Graph:
                         other = edge["to"] if step["dir"] == "out" else edge["from"]
                         if other in seen:
                             continue
-                        doc = self.docs.get(other, lsn)
+                        doc = self.read(other, lsn)
                         if doc is None:
                             continue
                         if step["kinds"] and doc["_kind"] not in step["kinds"]:

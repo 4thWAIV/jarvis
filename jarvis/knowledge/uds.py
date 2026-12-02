@@ -200,10 +200,16 @@ class Transaction:
         self.writes: list[dict] = []
 
     def put(self, path: Path, data: Mapping[str, Any], *, content: Any = KEEP,
-            expect_version: Optional[int] = None, absent: bool = False) -> "Transaction":
+            expect_version: Optional[int] = None, absent: bool = False,
+            moved_from: Optional[Path] = None) -> "Transaction":
+        """`moved_from`: the item is the one that was at that path (its
+        notice says `moved`, with where from; a delete of that path in the
+        same transaction says moved too, with where to)."""
         w = {"op": "put", "path": path, "data": dict(data)}
         if content is not KEEP:
             w["content"] = content
+        if moved_from is not None:
+            w["moved_from"] = moved_from
         return self._conditions(w, expect_version, absent)
 
     def merge(self, path: Path, set_: Optional[Mapping[str, Any]] = None, unset: tuple = (), *,

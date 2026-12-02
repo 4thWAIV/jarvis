@@ -175,6 +175,7 @@ class Engine:
         self.paths = PathIndex(self.docs, self.rights)
         self.planner = Planner(self.docs, self.paths, self.rights, self.directory)
         self.docs.planner = self.planner
+        self.graph.read = self.planner.point
         self.items = Items(self.docs, self.graph, self.rights, self.paths, self.planner)
         self.items.on_plan = self._plan_seen
         from jarvis.knowledge.lexical import Lexical
@@ -364,6 +365,8 @@ class Engine:
                 time.monotonic() - self._cards_refreshed >= CARDS_REFRESH_SEC:
             self._cards_refreshed = time.monotonic()
             self.cards.refresh()
+        if not self.held() and self.planner is not None and self.planner.due():
+            self.planner.calibrate()           # reads the engine's data, writes only its costs file
         if not self.held() and self.advisor is not None and self.advisor.due():
             self.advisor.save()
             self.advisor.advise(rebuild=self.rebuild_indexes)

@@ -654,9 +654,9 @@ def move(src: str, dst: str) -> int:
         if step.op == "delete":
             tx.delete(dst, expect_version=n)
         elif n == 0 or steps[n - 1].op == "delete":
-            tx.put(dst, step.data, content=content, absent=True)
+            tx.put(dst, step.data, content=content, absent=True, moved_from=src if last else None)
         else:
-            tx.put(dst, step.data, content=content, expect_version=n)
+            tx.put(dst, step.data, content=content, expect_version=n, moved_from=src if last else None)
         uds().transaction(step.caller, tx, change=step.change, summary=step.summary)
     moved = get(dst)
     if moved is None or len(versions(dst)) != len(steps) or moved.data != now.data:

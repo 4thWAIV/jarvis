@@ -305,21 +305,30 @@ def test_a_subscription_waits_for_a_change_and_gives_it_with_its_log_number(open
     assert out["got"]["next"] > start
 
 
-def test_a_moved_item_is_one_notice_with_where_it_came_from(opened):
+def test_a_moved_item_says_moved_with_where_it_came_from_and_where_it_went(opened):
     engine, uds = opened
     uds.put(TIM, "/m/a.work", data={"n": 1})
     start = uds.changes(TIM, 0)["next"]
     tx = Transaction()
     tx.delete("/m/a.work")
-    tx.put("/m/b.work", {"n": 1}, moved_from="/m/a.work") if _takes_moved(tx) else tx.put("/m/b.work", {"n": 1})
+    tx.put("/m/b.work", {"n": 1}, moved_from="/m/a.work")
     uds.transaction(TIM, tx)
-    kinds_seen = [n["kind"] for n in uds.changes(TIM, start)["notices"]]
-    assert "deleted" in kinds_seen or "moved" in kinds_seen
+    got = {n["path"]: n for n in uds.changes(TIM, start)["notices"]}
+    assert got["/m/b.work"]["kind"] == "moved" and got["/m/b.work"]["from"] == "/m/a.work"
+    assert got["/m/a.work"]["kind"] == "moved" and got["/m/a.work"]["to"] == "/m/b.work"
 
 
-def _takes_moved(tx) -> bool:
-    import inspect
-    return "moved_from" in inspect.signature(tx.put).parameters
+def test_the_costs_are_measured_when_never_measured_old_or_the_store_has_doubled(opened):
+    engine, uds = opened
+    planner = engine.planner
+    assert planner.due() is False, "an empty store has nothing to measure"
+    _put_many(uds, [(f"/c/c{i}.work", {"n": i}) for i in range(50)])
+    assert planner.due() is True
+    planner.calibrate(samples=50)
+    assert planner.due() is False
+    assert planner.due(now=time.time() + planner_module.CALIBRATE_EVERY_SEC + 1) is True
+    _put_many(uds, [(f"/d/d{i}.work", {"n": i}) for i in range(120)])
+    assert planner.due() is True, "the store has more than doubled since it was measured"
 
 
 # -- the held sets: the loops read nothing while nothing changes ------------------------------------

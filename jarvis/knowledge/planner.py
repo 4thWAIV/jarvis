@@ -60,6 +60,7 @@ REPLAN_FLOOR = 200           # ... once it read at least this many (a small miss
 CACHE_MAX = 512
 GONE_EVERY = 256             # a read looks whether its caller has gone once per this many records
 COSTS_FORMAT = 1
+CALIBRATE_EVERY_SEC = 7 * 86400   # the costs are measured again after a week, or when the store doubles
 COSTS_FILE = "planner-costs.json"
 SYSTEM_PREFIX = "_"
 
@@ -275,6 +276,7 @@ class Planner:
         self._cache: dict[tuple, tuple[Plan, int]] = {}      # shape -> (plan, items when planned)
         self._lock = threading.Lock()
         self.planned = self.replanned = self.reused = 0
+        self.point_reads = 0
         if directory is not None:
             self.load()
 
@@ -297,6 +299,17 @@ class Planner:
             tmp.write_text(json.dumps(costs.to_json(), indent=1))
             os.replace(tmp, self.directory / COSTS_FILE)
         return costs
+
+    def due(self, now: Optional[float] = None) -> bool:
+        """Whether the costs should be measured (again): never measured on
+        this machine, or last measured over `CALIBRATE_EVERY_SEC` ago, or on
+        a store that has since grown past twice what was measured."""
+        measured = self.costs.measured
+        if measured.get("how") != "measured":
+            return len(self.index) > 0
+        now = time.time() if now is None else now
+        grown = len(self.index) > 2 * max(1, int(measured.get("items") or 0))
+        return grown or now - float(measured.get("at") or 0) >= CALIBRATE_EVERY_SEC
 
     def set_costs(self, costs: Costs) -> None:
         with self._lock:
@@ -701,10 +714,12 @@ class Planner:
         return best if best is not None else sum(1 for _ in docs.columns.live())
 
     def point(self, key: str, at: Optional[int] = None) -> Optional[dict]:
-        """One record by its path or key: the point read of a walk's step
-        or a link's end."""
+        """One record by its path or key: the point plan, the way a graph
+        walk reads each node it reaches (the walk's reads are counted here,
+        so the engine's health tells what walks cost)."""
+        self.point_reads += 1
         return self.docs.get(key, at)
 
     def health(self) -> dict:
         return {"planned": self.planned, "replanned": self.replanned, "reused": self.reused,
-                "plans_cached": len(self._cache), "costs": self.costs.to_json()}
+                "plans_cached": len(self._cache), "point_reads": self.point_reads, "costs": self.costs.to_json()}
