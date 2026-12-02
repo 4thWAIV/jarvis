@@ -964,3 +964,21 @@ def test_an_approved_package_that_cannot_be_delivered_is_in_error(wired, marks, 
     error = pj.get(job)["error"]
     assert pj.get(job)["state"] == pj.ERROR and error["step"] == "deliver"
     assert "could not be delivered" in error["reason"]
+
+
+# -- one package run at a time (stopgap for #210) -----------------------------------------
+
+def test_a_second_run_waits_its_turn_and_starts_when_the_first_ends(tmp_path, spawned,
+                                                                     monkeypatch):
+    alive = {4242}
+    monkeypatch.setattr(pj, "_alive", lambda pid: pid in alive)
+    request = pr.check(handoff(tmp_path))
+    first = pj.start(pj.accept(request, session=PLAN, general=True))
+    second = pj.start(pj.accept(request, session=PLAN, general=True))
+    assert spawned == [first["id"]], "the second waits while the first starts"
+    pj._change(first["id"], "running", lambda d: d.update(state=pj.RUNNING))
+    assert pj.start_next() is None and spawned == [first["id"]]
+    assert pj.overdue() == [], "a run waiting its turn is not in Error"
+    alive.clear()
+    pj.start_next()
+    assert spawned == [first["id"], second["id"]], "its turn once the first has ended"

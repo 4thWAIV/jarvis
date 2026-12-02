@@ -395,13 +395,13 @@ def _items_diff(engine: Engine, request: Request) -> Answer:
 @route("POST", "/v1/items/list")
 @_guard
 def _items_list(engine: Engine, request: Request) -> Answer:
-    return Answer(200, engine.items.list(request.body or {}))
+    return Answer(200, engine.items.list(request.body or {}, request.gone))
 
 
 @route("POST", "/v1/items/count")
 @_guard
 def _items_count(engine: Engine, request: Request) -> Answer:
-    return Answer(200, engine.items.count(request.body or {}))
+    return Answer(200, engine.items.count(request.body or {}, request.gone))
 
 
 @route("POST", "/v1/items/changes")

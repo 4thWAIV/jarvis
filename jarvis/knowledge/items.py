@@ -90,6 +90,9 @@ def never_gone() -> bool:
     return False
 
 
+GONE_EVERY = 256      # a read looks whether its caller has gone once per this many records looked at
+
+
 class ConditionFailed(DocumentError):
     """A write's condition did not hold; nothing in its transaction was
     written. Answered 409 with the path and the version it found."""
@@ -922,11 +925,19 @@ class Items:
 
     def _select(self, preds: list[Predicate], prefix: str, parent: Optional[str],
                 types: Optional[list[str]], lsn: int, start_after: Optional[str] = None,
-                person: str = OWNER) -> Iterator[dict]:
+                person: str = OWNER, gone: Callable[[], bool] = never_gone) -> Iterator[dict]:
         """Every live item under `prefix` matching the conditions that the
         reader may see; in path order when read by path, else in the
         index's order. A condition on a field hidden from the reader
-        matches nothing."""
+        matches nothing. Once `gone` says the caller has gone it stops with
+        `Cancelled` (looked at every GONE_EVERY records)."""
+        looked = 0
+
+        def still_wanted() -> None:
+            nonlocal looked
+            if looked % GONE_EVERY == 0 and gone():
+                raise Cancelled()
+            looked += 1
         user_fields = [p.path for p in preds if not p.path.startswith("_")]
 
         def keep(doc: dict) -> bool:
@@ -950,6 +961,7 @@ class Items:
             if found is not None:
                 docs = []
                 for o in found:
+                    still_wanted()
                     doc = self.docs.by_ordinal(o, lsn)
                     if doc is not None and doc.get("_kind") == kinds.ITEM and keep(doc):
                         doc.setdefault("_ord", o)
@@ -961,6 +973,7 @@ class Items:
                 return
         start = prefix.encode() if start_after is None else max(prefix.encode(), start_after.encode() + b"\x00")
         for v in self.store.scan(DOCS, start, prefix_end(prefix.encode()), lsn):
+            still_wanted()
             o, doc = decode_doc(v.value)
             if doc.get("_kind") != kinds.ITEM:
                 continue
@@ -968,7 +981,7 @@ class Items:
             if keep(doc):
                 yield doc
 
-    def list(self, body: dict) -> dict:
+    def list(self, body: dict, gone: Callable[[], bool] = never_gone) -> dict:
         """A page of items under a folder (or with a parent), matching the
         conditions, in path order or by a field, with a cursor for the next
         page; only the items the reader may see."""
@@ -986,7 +999,7 @@ class Items:
                 after = _decode_cursor(cursor) if cursor else None
                 if after is not None and not isinstance(after, str):
                     raise DocumentError("not a cursor this engine gave")
-                for doc in self._select(preds, prefix, parent, types, lsn, after, person):
+                for doc in self._select(preds, prefix, parent, types, lsn, after, person, gone):
                     out.append(doc)
                     if len(out) > limit:
                         break
@@ -998,7 +1011,8 @@ class Items:
                         or order[1] not in ("asc", "desc")):
                     raise DocumentError("order is [field, asc or desc]")
                 field, direction = order
-                docs = list(self._select(preds, prefix, parent, types, lsn, person=person))
+                docs = list(self._select(preds, prefix, parent, types, lsn, person=person,
+                                         gone=gone))
                 if person != OWNER:
                     docs = [d if self.access(person, d["_key"]).sees_field(field)
                             else {k: v for k, v in d.items() if k != field.split(".")[0].split("[")[0]}
@@ -1034,7 +1048,7 @@ class Items:
                 items.append(view)
         return {"items": items, "cursor": next_cursor, "lsn": lsn}
 
-    def count(self, body: dict) -> dict:
+    def count(self, body: dict, gone: Callable[[], bool] = never_gone) -> dict:
         """How many items match, each counted once; with `group_by`, how
         many have each value of that field (an item counted once per
         distinct value it holds; values `where` holds equal, text by its
@@ -1060,13 +1074,14 @@ class Items:
                 if out is not None:
                     out["lsn"] = lsn
                     return out
-            return self._count_each(preds, prefix, parent, types, group_by, person, lsn)
+            return self._count_each(preds, prefix, parent, types, group_by, person, lsn, gone)
 
-    def _count_each(self, preds, prefix, parent, types, group_by, person, lsn) -> dict:
+    def _count_each(self, preds, prefix, parent, types, group_by, person, lsn,
+                    gone: Callable[[], bool] = never_gone) -> dict:
         """The count read item by item, with the reader's rights on each."""
         total = embedded = waiting = 0
         groups: dict[str, list] = {}
-        for doc in self._select(preds, prefix, parent, types, lsn, person=person):
+        for doc in self._select(preds, prefix, parent, types, lsn, person=person, gone=gone):
             total += 1
             access = self.access(person, doc["_key"])
             if embedded_summary(doc) is not None and \
