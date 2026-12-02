@@ -291,3 +291,19 @@ def test_a_decision_s_objects_are_held_with_its_slide_in_the_band_above_its_opti
     with pytest.raises(DeckCompileError, match="each one's slot is 'shown'"):
         read_source(_write(tmp_path / "d", _with_decisions([_decision(
             objects=[{**steps(1), "slot": "body"}])])))
+
+
+def test_each_decision_name_over_its_share_of_the_answers_slide_is_named(tmp_path):
+    # Five decisions whose names (their slides' titles) take six lines each
+    # in the answers list's narrow first column: each is named, with its
+    # share, so the author can shorten every one in one pass.
+    five = [_decision(f"choice-{n}", short=f"Keep the private-constructor check while classes {n}",
+                      options=[{"id": f"yes-{n}", "name": "Yes", "says": "Go ahead."},
+                               {"id": f"no-{n}", "name": "No", "says": "Wait."}],
+                      recommended=f"yes-{n}") for n in range(1, 6)]
+    with pytest.raises(DeckCompileError) as refused:
+        read_source(_write(tmp_path / "five", _with_decisions(five)))
+    said = str(refused.value)
+    for n in range(1, 6):
+        assert f"choice-{n}'s name there" in said
+    assert "where each of the 5 has about" in said

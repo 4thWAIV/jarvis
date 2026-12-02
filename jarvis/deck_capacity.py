@@ -830,6 +830,24 @@ def answers_problems(decisions) -> list[tuple[str, str]]:
               + deck.lines("What is recorded", deck.width) * deck.question_line
               + listed + approve + 3 * deck.gap)
     if needed > deck.height + 0.5:
+        # Each name's fair share of the list: the room left for the rows,
+        # less each row's own button, shared evenly, in lines of text.
+        fixed = needed - listed
+        share = max(1, int(((deck.height - fixed - css_units(".slide.tight .answer-list", "gap")[0]
+                             * u * (len(rows) - 1)) / len(rows) - deck.button_h
+                            + deck.body_line) // deck.body_line))
+        named = False
+        for h, row in rows:
+            lines = deck.lines(row.short or row.id, first)
+            if lines > share:
+                named = True
+                out.append((row.id, f"The answers slide is over what it holds at {where}: its "
+                                    f"{n} decisions, a row each, need {_over(needed, deck.height)}; "
+                                    f"{row.id}'s name there (`short`, the decision slide's "
+                                    f"title) takes {lines} lines where each of the {n} has about "
+                                    f"{share}. Give it a shorter title."))
+        if named:
+            return out
         tallest, d = max(rows, key=lambda r: r[0])
         out.append((d.id, f"The answers slide is over what it holds at {where}: its {n} "
                           f"decisions, a row each, need {_over(needed, deck.height)}. The tallest "
