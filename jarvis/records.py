@@ -281,8 +281,14 @@ class Held:
     LOOK_LIMIT = 500
 
     def __init__(self, under: str, *, types: Optional[list[str]] = None,
-                 caller: Caller = JARVIS, keep: Optional[Callable[[dict], bool]] = None) -> None:
-        self.under, self.types, self.caller, self.keep = under, types, caller, keep
+                 caller: Caller = JARVIS, keep: Optional[Callable[[dict], bool]] = None,
+                 where: Optional[list] = None) -> None:
+        """`keep` says which records are held (checked on each notice as well
+        as on the load); `where` is the same cut as conditions the engine's
+        index answers, so the load reads only the records held and not
+        every record under `under`."""
+        self.under, self.types, self.caller, self.keep, self.where = under, types, caller, keep, where
+        self.revision = 0              # moves whenever the held records change
         self._lock = threading.RLock()
         self._held: dict[str, Rec] = {}
         self._cursor: Optional[int] = None
@@ -296,11 +302,12 @@ class Held:
     def _load(self) -> None:
         started = uds().changes(self.caller, 1 << 62, limit=1)["lsn"]
         held: dict[str, Rec] = {}
-        for rec in scan(self.under, types=self.types, caller=self.caller):
+        for rec in scan(self.under, types=self.types, where=self.where, caller=self.caller):
             if self._wanted(rec.data):
                 held[rec.path] = rec
         self._held, self._cursor, self._engine = held, started, engine_key()
         self.loads += 1
+        self.revision += 1
 
     def _look(self) -> None:
         self.looks += 1
@@ -317,6 +324,7 @@ class Held:
                 return
 
     def _apply(self, n: dict) -> None:
+        self.revision += 1
         path = n["path"]
         now = n.get("new")
         if n["kind"] == "deleted" or (n["kind"] == "moved" and now is None):
