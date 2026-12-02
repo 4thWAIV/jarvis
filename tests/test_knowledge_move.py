@@ -428,6 +428,9 @@ class _Slow:
         self.deadlines: list[float] = []
         self._late = None
 
+    def stream(self, method, path, body, deadline, cancel):
+        return self.inner.stream(method, path, body, deadline, cancel)
+
     def request(self, method, path, body, deadline):
         from jarvis.knowledge_client import EngineUnavailable
         if path.endswith("/txn"):

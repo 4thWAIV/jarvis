@@ -299,6 +299,7 @@ class DocumentStore:
         # The index advisor: offered first to answer a set of conditions from
         # an extra index, and told the shape of every query (never its values).
         self.extra_lookup: Optional[Callable[[list, Optional[list[str]]], Optional[tuple]]] = None
+        self.planner = None          # the cost-based planner (planner.py), set by the engine
         self.shape_hook: Optional[Callable[..., None]] = None
         self.last_read = 0
         self._load()
@@ -615,37 +616,11 @@ class DocumentStore:
                         out.setdefault(k, set()).update(live)
         return out
 
-    def candidates(self, preds: list[Predicate], kind_names: Optional[list[str]]) -> Optional[set[int]]:
-        """Probe and intersect: the smallest usable posting set, or None
-        when no predicate can use the index."""
-        best = self._smallest(preds, kind_names)
-        return None if best is None else best[1]()
-
     def estimate(self, preds: list[Predicate], kind_names: Optional[list[str]]) -> int:
         """How many documents the smallest usable list names (no decoding),
-        or every live document when no condition can use the index."""
-        best = self._smallest(preds, kind_names)
-        return best[0] if best is not None else sum(1 for _ in self.columns.live())
-
-    def _smallest(self, preds: list[Predicate], kind_names: Optional[list[str]]):
-        best = None
-        if self.extra_lookup is not None:
-            best = self.extra_lookup(preds, kind_names)
-        for pred in preds:
-            if not self._usable(pred, kind_names):
-                continue
-            fid = self.fields.get(pred.path)
-            if fid is None:
-                if pred.op in ("!=",) or (pred.op == "exists" and pred.value is False) or self.fields_full:
-                    continue
-                return (0, set)       # nobody has ever had this property
-            ranges = pred.ranges(fid, self._is_date(pred, kind_names))
-            if ranges is None:
-                continue
-            estimate, build = self._range_sources(ranges)
-            if best is None or estimate < best[0]:
-                best = (estimate, build)
-        return best
+        or every live document when no condition can use the index: the
+        planner's statistics."""
+        return self.planner.estimate_documents(preds, kind_names)
 
     def find(self, *, kinds_: Optional[list[str]] = None, where: Iterable = (),
              at: Optional[int] = None, limit: int = 200, order: Optional[tuple[str, str]] = None,
@@ -685,10 +660,7 @@ class DocumentStore:
                     if all(p.matches(doc, dates[id(p)]) for p in preds):
                         yield doc
                 return
-            found = self.candidates(preds, kind_names)
-            if within is not None:
-                found = within if found is None else (found & within)
-            ordinals = sorted(found) if found is not None else list(self.columns.live())
+            ordinals, _ = self.planner.documents(preds, kind_names, at=lsn, within=within)
             self.last_read = len(ordinals)
             for o in ordinals:
                 doc = self.by_ordinal(o, lsn)

@@ -276,6 +276,51 @@ DEFAULT = frozenset({Stream.ENTRY, Stream.DATA})
 NO_DEADLINE = object()     # a call waited for until it answers: a search
 
 
+class Cursor:
+    """A read streaming from the engine: iterate it for items. After it is
+    exhausted `partial` says a time limit ended it (`resume` continues from
+    there) and `plan` is the engine's EXPLAIN when asked for."""
+
+    def __init__(self, uds: "EngineUDS", body: dict, cancel=None) -> None:
+        self._uds, self._body, self._cancel = uds, body, cancel
+        self.partial = False
+        self.resume: Optional[str] = None
+        self.plan: Optional[dict] = None
+        self.lsn: Optional[int] = None
+        self._open: Optional[Iterator] = None
+        self.items_read = 0
+
+    def __iter__(self) -> Iterator[Item]:
+        from jarvis.knowledge_client import KnowledgeRefused, _Refused
+        uds = self._uds
+        wait = None if uds.deadline is NO_DEADLINE else uds.deadline
+        self._open = uds.transport.stream("POST", "/v1/items/stream", self._body, wait, self._cancel)
+        try:
+            for chunk in self._open:
+                if isinstance(chunk, _Refused):
+                    uds._refused(chunk.status, chunk.payload)
+                if chunk.get("done"):
+                    self.partial = bool(chunk.get("partial"))
+                    self.plan = chunk.get("plan")
+                    self.lsn = chunk.get("lsn")
+                    if self.partial:
+                        pass
+                    return
+                self.resume = chunk.get("cursor")
+                self.lsn = chunk.get("lsn")
+                for raw in chunk["items"]:
+                    self.items_read += 1
+                    yield Item.from_wire(raw)
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        """Stop reading: the connection closes and the engine stops."""
+        found, self._open = self._open, None
+        if found is not None:
+            found.close()
+
+
 class EngineUDS:
     """The UDS interface over the engine's `/v1/items/*` routes."""
 
@@ -297,6 +342,13 @@ class EngineUDS:
             status, payload = self.transport.request("POST", "/v1/items/" + route, body, wait, cancel=cancel)
         else:
             status, payload = self.transport.request("POST", "/v1/items/" + route, body, wait)
+        self._refused(status, payload, ok=True)
+        return status, payload
+
+    def _refused(self, status: int, payload: Any, ok: bool = False) -> None:
+        """Raise the refusal an answer of `status` is (nothing for an
+        ordinary answer when `ok`)."""
+        from jarvis.knowledge_client import EngineUnavailable
         if status == 409:
             raise Conflict(payload.get("detail", "conflict"), payload.get("path"),
                            payload.get("expected"), payload.get("found"))
@@ -306,7 +358,8 @@ class EngineUDS:
             raise Denied((payload or {}).get("detail") or "denied")
         if status >= 500:
             raise EngineUnavailable(f"engine answered {status}: {payload}")
-        return status, payload
+        if not ok and status >= 400:
+            raise EngineUnavailable(f"engine answered {status}: {payload}")
 
     # -- writing ------------------------------------------------------------
     def transaction(self, caller: Caller, tx: Transaction, *, change: Optional[str] = None,
@@ -397,15 +450,35 @@ class EngineUDS:
         found = self._call("list", body)[1]
         return Page(tuple(Item.from_wire(i) for i in found["items"]), found["cursor"], found["lsn"])
 
-    def scan(self, caller: Caller, under: Path = "/", **kw) -> Iterator[Item]:
-        """Every page of `list`, one item at a time."""
-        cursor = None
-        while True:
-            page = self.list(caller, under, cursor=cursor, **kw)
-            yield from page.items
-            if page.cursor is None:
-                return
-            cursor = page.cursor
+    def cursor(self, caller: Caller, under: Path = "/", *, parent: Optional[Path] = None,
+               types: Optional[list[str]] = None, where: Optional[list] = None,
+               order: Optional[tuple[str, str]] = None, batch: int = 100, limit: Optional[int] = None,
+               time_limit: Optional[float] = None, cursor: Optional[str] = None, streams=DEFAULT,
+               explain: bool = False, cancel=None) -> "Cursor":
+        """The read as a stream: one plan, one view of the store, batches as
+        they are read, each record decoded only as its batch is taken. It
+        stops when the caller stops iterating or `cancel` is cancelled (the
+        engine sees the connection close and stops reading), and, with
+        `time_limit` seconds, ends `partial` with `.resume` to go on from."""
+        body: dict = {"caller": caller.by(), "under": under, "batch": batch, "streams": _streams(streams)}
+        for k, v in (("parent", parent), ("types", types), ("where", where), ("cursor", cursor),
+                     ("limit", limit), ("time_limit_sec", time_limit)):
+            if v is not None:
+                body[k] = v
+        if order is not None:
+            body["order"] = list(order)
+        if explain:
+            body["explain"] = True
+        return Cursor(self, body, cancel)
+
+    def scan(self, caller: Caller, under: Path = "/", *, limit: int = 1000, **kw) -> Iterator[Item]:
+        """Every item the read matches, one at a time, from one cursor (the
+        server's `limit` of a page is the cursor's batch)."""
+        cursor = self.cursor(caller, under, batch=min(max(1, limit), 1000), **kw)
+        try:
+            yield from cursor
+        finally:
+            cursor.close()
 
     def count(self, caller: Caller, under: Path = "/", *, parent: Optional[Path] = None,
               types: Optional[list[str]] = None, where: Optional[list] = None,
@@ -420,11 +493,22 @@ class EngineUDS:
                       None if groups is None else tuple((g["value"], g["items"]) for g in groups))
 
     def changes(self, caller: Caller, since: int = 0, *, limit: int = 100,
-                under: Optional[Path] = None) -> dict:
+                under: Optional[Path | list[Path]] = None, types: Optional[list[str]] = None,
+                kinds: Optional[list[str]] = None, where: Optional[list] = None,
+                include: Optional[list[str]] = None, wait: float = 0, cancel=None) -> dict:
+        """The changes after log number `since` (see `Items.changes`): a
+        subscription by path, type, kind or live query, each change with its
+        log number so a reader that keeps `next` misses none. `wait` holds
+        the call open for a change (the call's deadline is that much
+        longer)."""
         body: dict = {"caller": caller.by(), "since": since, "limit": limit}
-        if under is not None:
-            body["under"] = under
-        return self._call("changes", body)[1]
+        for k, v in (("under", under), ("types", types), ("kinds", kinds), ("where", where),
+                     ("include", include)):
+            if v is not None:
+                body[k] = v
+        if wait:
+            body["wait"] = wait
+        return self._call("changes", body, deadline=self.deadline + wait if wait else None, cancel=cancel)[1]
 
     def embed(self, texts: list[str], deadline: Optional[float] = None) -> list[list[float]]:
         """Each text's vector by the engine's own embedding model (L2
