@@ -11533,6 +11533,18 @@ def _amend_package_job(session: str, job: str, text) -> dict:
     return doc
 
 
+def _cancel_package_job(session: str, job: str) -> dict:
+    """The asking agent calls its job off (make_package --cancel,
+    package_cancel): ended `cancelled`, its process stopped, nothing told
+    to Tim (package_jobs.cancel); the next queued run starts in its place.
+    Blocking."""
+    doc = package_jobs.cancel(job, session=session)
+    log.info("packages: %s cancelled job %s at its %s step", doc["requested_by"], job,
+             doc["cancelled"]["step"])
+    package_jobs.start_next()
+    return doc
+
+
 async def _deliver_package_run(doc: dict) -> dict:
     """The package its sender approved, delivered (workflow.yaml deliver
     deliver): signed with JARVIS's own key, it goes the one way an agent's
@@ -11772,7 +11784,7 @@ async def _watch_package_jobs() -> None:
 
 package_jobs_api.mount(app, package_jobs_api.Calls(
     accept=_accept_package_request, status=_package_job_status, answer=_answer_package_job,
-    rerun=_rerun_package_job, amend=_amend_package_job))
+    rerun=_rerun_package_job, amend=_amend_package_job, cancel=_cancel_package_job))
 
 
 # The states as the brain reads them.

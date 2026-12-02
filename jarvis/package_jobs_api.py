@@ -25,6 +25,12 @@ each calls the server's one function for it.
         swarm's participants act on it in their next turn, else a fix pass
         of the stage it affects follows. Refused (409) naming the state of a
         job that is not going; 403 for another session's job
+  POST /api/packages/requests/{job}/cancel
+        the asking agent calls its job off while it is queued, running or
+        waiting on it: ended `cancelled` for good, its process stopped,
+        never in Error and nothing told to Tim; the next queued run takes
+        its place. Refused (409) naming the state of a job that has ended;
+        403 for another session's job
   POST /api/packages/requests/{job}/rerun
         the asking agent asks for its package again after this run ended in
         Error or failed, with no new answers: the next run reuses every
@@ -57,6 +63,7 @@ class Calls:
     answer: Callable[[str, str, dict], Awaitable[dict]]
     rerun: Callable[[str, str], dict]
     amend: Callable[[str, str, object], dict]
+    cancel: Callable[[str, str], dict]
 
 
 def _refused(why: str, status: int, problems=None) -> JSONResponse:
@@ -137,7 +144,18 @@ def mount(app: FastAPI, calls: Calls) -> None:
                             else 403 if "is session" in str(e) else 409)
 
     app.add_api_route(ROUTE, report_keys.once(ask), methods=["POST"])
+    async def cancel(job: str, request: Request):
+        session = _session(request)
+        if not session:
+            return _refused(ONLY_AN_AGENT, 403)
+        try:
+            return await asyncio.to_thread(calls.cancel, session, job)
+        except package_jobs.JobError as e:
+            return _refused(str(e), 404 if "no package job" in str(e)
+                            else 403 if "is session" in str(e) else 409)
+
     app.add_api_route(ROUTE + "/{job}/rerun", rerun, methods=["POST"])
+    app.add_api_route(ROUTE + "/{job}/cancel", cancel, methods=["POST"])
     app.add_api_route(ROUTE + "/{job}/amend", report_keys.once(amend), methods=["POST"])
     app.add_api_route(ROUTE + "/{job}", one, methods=["GET"])
     app.add_api_route(ROUTE + "/{job}/answer", answer, methods=["POST"])

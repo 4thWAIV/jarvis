@@ -1164,3 +1164,72 @@ def test_a_process_that_cannot_start_is_in_error_and_the_next_run_goes(tmp_path,
     started = pj.start_next()
     assert [d["state"] for d in started] == [pj.ERROR, pj.QUEUED]
     assert pj.get(a["id"])["state"] == pj.ERROR and pj.get(b["id"])["pid"] == 777
+
+
+# -- the sender calls a job off -----------------------------------------------------------
+
+def test_a_sender_cancels_its_own_going_job_and_the_next_run_takes_its_place(
+        wired, tmp_path, monkeypatch):
+    """A package no longer wanted (Tim decided what it asks elsewhere): its
+    sender cancels it. It ends `cancelled`, never in Error, its process
+    group is stopped, nothing writes it after, and the next queued run
+    starts in its place."""
+    server, *_, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    running, stopped = {}, []
+    pids = iter(range(6000, 6100))
+    monkeypatch.setattr(pj, "_alive", lambda pid: pid in running.values())
+    monkeypatch.setattr(pj, "SPAWN", lambda doc: running.setdefault(doc["id"], next(pids)))
+    monkeypatch.setattr(pj.os, "killpg", lambda pid, sig: (stopped.append((pid, sig)),
+                                                           running.pop(next(
+                                                               k for k, v in running.items()
+                                                               if v == pid))))
+    first = ask(client, agent, {"handoff": handoff(tmp_path)}).json()["job"]
+    second = ask(client, agent, {"handoff": handoff(tmp_path, purpose="Another.")}).json()["job"]
+    assert pj.get(first)["pid"] == 6000 and not pj.get(second)["pid"], "the second waits its turn"
+    other = Agent(home, "other-session-0000").onboarded()
+    assert other.post(client, f"{pr.ROUTE}/{first}/cancel", {}).status_code == 403
+    r = agent.post(client, f"{pr.ROUTE}/{first}/cancel", {})
+    assert r.status_code == 200, r.text
+    done = pj.get(first)
+    assert done["state"] == pj.CANCELLED and done["pid"] is None
+    assert done["cancelled"]["pid"] == 6000 and done["cancelled"]["by"] == f"agent:{PLAN}"
+    import signal
+    assert stopped == [(6000, signal.SIGTERM)], "its process group stopped"
+    assert pj.get(second)["pid"] == 6001, "the next queued run started in its place"
+    # Nothing writes it after: a step's last write, an Error or the clock leave it cancelled.
+    pj.error(first, "swarm", "It broke.", "tried", "fix")
+    pj.ask(first, [{"id": "q1", "question": "Which?"}])
+    pj._change(first, "deck done", lambda d: d.update(done=d["done"] + ["deck"]))
+    assert pj.get(first)["state"] == pj.CANCELLED and pj.overdue() == []
+    assert first not in {d["id"] for d in pj._jobs([["state", "=", pj.ERROR]])}
+    again = agent.post(client, f"{pr.ROUTE}/{first}/cancel", {})
+    assert again.status_code == 409 and "cancelled" in again.json()["error"]
+
+
+def test_a_job_waiting_on_its_sender_is_cancelled_and_its_request_may_be_asked_again(
+        wired, tmp_path, spawned):
+    server, *_, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    body = {"handoff": handoff(tmp_path)}
+    first = ask(client, agent, body).json()
+    pj.ask(first["job"], [{"id": "q1", "question": "Which?"}])
+    assert agent.post(client, f"{pr.ROUTE}/{first['job']}/cancel", {}).status_code == 200
+    assert pj.get(first["job"])["state"] == pj.CANCELLED
+    second = ask(client, agent, body).json()
+    assert second["package"] != first["package"] and "again" not in second, \
+        "a cancelled package is no longer the one asked for"
+
+
+def test_make_package_cancel_and_the_tool_ask_jarvis(monkeypatch, capsys):
+    from jarvis import agent_mcp, make_package
+    asked = []
+    monkeypatch.setattr(pr, "cancel", lambda job, *, session: (
+        asked.append((job, session)), {"id": job, "state": pj.CANCELLED})[1])
+    assert make_package.main(["--cancel", "job-1", "--session", "sess-a"]) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == pj.CANCELLED
+    ok, text, _ = agent_mcp.call("package_cancel", {"job": "job-2", "as_session": "sess-b"})
+    assert ok and json.loads(text)["id"] == "job-2"
+    assert asked == [("job-1", "sess-a"), ("job-2", "sess-b")]

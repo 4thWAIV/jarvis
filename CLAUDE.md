@@ -1835,6 +1835,16 @@ tool `package_rerun`, `POST /api/packages/requests/<job>/rerun`, the
 a later run of the package is still going (a run waiting on its findings
 ends `failed`, unanswered), and `server._rerun_package_job` starts the next
 run resumed.
+The sender calls off a job no longer wanted (`make_package --cancel <job>
+--session <id>`, the agent tool `package_cancel`, `POST
+/api/packages/requests/<job>/cancel`, the `packages` right, its own job
+only; Tim 2026-12-02): `package_jobs.cancel` takes one queued, running or
+waiting on its sender, records it `cancelled` (`CANCELLED`, in `ENDED`),
+which nothing writes after (`_change` leaves it), stops its process group
+(SIGTERM) and `server._cancel_package_job` starts the next queued run;
+never Error, nothing told to Tim, and the same request asked again is a
+new package (`asked_before`). A job that has ended is refused naming its
+state.
 The sender corrects its running job (`make_package --amend <job> --text
 "<correction>" --session <id>`, the agent tool `package_amend`, `POST
 /api/packages/requests/<job>/amend`, the `packages` right, its own job only,
