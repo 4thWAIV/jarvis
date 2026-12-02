@@ -48,6 +48,7 @@ shown and spoken only through the same walls as any other.
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import re
@@ -976,6 +977,12 @@ def _change(unit, doc: dict, kind: str, how: str, now: float, **fields) -> Entry
     return _entry(doc)
 
 
+_HELD = records.Held(ROOT, types=[TYPE], keep=lambda d: _is_entry(d))
+"""Every package's entry, held and kept current by the engine's notices
+(#210): the Inbox's packages and the server's looks read no record while
+none changed."""
+
+
 def _scan(unit=None, states: Optional[tuple] = None, **where) -> list[dict]:
     """The entries whose fields equal `where` (exactly: the engine's text
     match ignores case) and, given `states`, whose state is one of them,
@@ -984,9 +991,12 @@ def _scan(unit=None, states: Optional[tuple] = None, **where) -> list[dict]:
     query = [[k, "=", v] for k, v in where.items()]
     if states is not None:
         query.append(["state", "in", list(states)])
-    found = (unit.scan if unit is not None else records.scan)(ROOT, types=[TYPE],
-                                                               where=query or None)
-    return [r.data for r in found if _is_entry(r.data)
+    if unit is None:
+        return [copy.deepcopy(r.data) for r in _HELD.records()
+                if all(r.data.get(k) == v for k, v in where.items())
+                and (states is None or r.data.get("state") in states)]
+    return [r.data for r in unit.scan(ROOT, types=[TYPE], where=query or None)
+            if _is_entry(r.data)
             and all(r.data.get(k) == v for k, v in where.items())
             and (states is None or r.data.get("state") in states)]
 

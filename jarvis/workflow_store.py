@@ -37,6 +37,7 @@ is shown and spoken only through the same walls as any other.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import re
@@ -742,9 +743,14 @@ def _snapshot(doc: dict, now: float) -> WorkflowSnapshot:
         items=items, open=open_items, reporter=doc["reporter"], work=doc["work"])
 
 
+_HELD = records.Held(ROOT, types=[TYPE], keep=lambda d: _is_workflow(d))
+"""Every workflow's document, held and kept current by the engine's notices
+(#210)."""
+
+
 def _docs() -> list[dict]:
     """Every workflow's document, the most recently heard from first."""
-    found = [r.data for r in records.scan(ROOT, types=[TYPE]) if _is_workflow(r.data)]
+    found = [copy.deepcopy(r.data) for r in _HELD.records()]
     return sorted(found, key=lambda d: d["last_event_at"], reverse=True)
 
 
