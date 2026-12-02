@@ -625,10 +625,11 @@ class Planner:
             yield o, doc
 
     def _feedback(self, plan: Plan) -> None:
-        """A read that cost far more records than estimated: the next one
-        of its shape is planned again."""
+        """A read that decoded far more records than estimated (the records
+        it returns are not a miss): the next one of its shape is planned
+        again."""
         a, e = plan.actual, plan.estimate
-        if plan.shape is not None and a.read >= REPLAN_FLOOR and a.read > max(1, e.read) * REPLAN_FACTOR:
+        if plan.shape is not None and a.read >= REPLAN_FLOOR and a.read > max(1, e.read, a.returned) * REPLAN_FACTOR:
             with self._lock:
                 self._cache.pop(plan.shape, None)
 
