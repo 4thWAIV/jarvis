@@ -1141,6 +1141,14 @@ CHANGED = {"type": "array", "items": {"type": "string"},
            "description": "The id of each slide you change, add or remove."}
 
 
+SCRIPT_FITS = ("The script checks. JARVIS's program laid out every slide at the smallest frame "
+               "(662 x 489, every word at its floor): each visual fits its slot, each decision "
+               "slide and the answers slide fit, and every number and picture was found at its "
+               "source. Fit is the program's check, made again on every edit; an edit that "
+               "would not fit is refused. Sign off on what each slide says and shows, not on "
+               "its fit.")
+
+
 async def author_writes(swarm: sessions.BrainSwarmSession, work, stage: str, add: str,
                         named: Optional[list] = None) -> bool:
     """The author's turn writing `work` (the outline, the script): what it
@@ -1157,6 +1165,8 @@ async def author_writes(swarm: sessions.BrainSwarmSession, work, stage: str, add
         swarm.ask(swarm.author, answer, stage)
         problems = work.take(answer)
         if not problems:
+            if work.key == "script":
+                swarm.say(PROGRAM, SCRIPT_FITS)
             if named is not None:
                 named.extend(str(i) for i in answer.get("changed") or [] if isinstance(i, str))
             forms_changed(swarm, getattr(work, "form_changes", None) or [], stage)
