@@ -748,10 +748,37 @@ def _spawn_detached(doc: dict) -> int:
 SPAWN: Callable[[dict], int] = _spawn_detached
 
 
+RUNS_AT_ONCE = 1      # package runs whose process runs at a time; the rest wait their turn queued
+
+
+def _running_elsewhere(job_id: str) -> bool:
+    """Whether RUNS_AT_ONCE other runs' processes are running now (started
+    and not yet running counts)."""
+    alive = [d for d in _jobs([["state", "in", [QUEUED, RUNNING]]])
+             if d["id"] != job_id and d.get("pid") and _alive(d["pid"])]
+    return len(alive) >= RUNS_AT_ONCE
+
+
+def start_next() -> Optional[dict]:
+    """The oldest run waiting its turn (queued by this server, no process
+    yet), started once fewer than RUNS_AT_ONCE runs are running; None when
+    none was started."""
+    waiting = sorted((d for d in _jobs([["state", "=", QUEUED]])
+                      if not d.get("pid") and d.get("queued_by") == _this_server()),
+                     key=lambda d: d.get("updated_at") or 0)
+    if not waiting or _running_elsewhere(waiting[0]["id"]):
+        return None
+    return start(waiting[0])
+
+
 def start(doc: dict) -> dict:
     """Start the run's process; the job names its pid. A process that
-    cannot be started puts the job in Error, saying why."""
+    cannot be started puts the job in Error, saying why. While RUNS_AT_ONCE
+    other runs are running it stays queued, its turn taken by start_next."""
     step = doc.get("step") or STEPS[0]
+    if doc.get("state") == QUEUED and _running_elsewhere(doc["id"]):
+        log.info("package_jobs: job %s waits its turn behind a running package run", doc["id"])
+        return doc
     try:
         pid = SPAWN(doc)
     except OSError as e:

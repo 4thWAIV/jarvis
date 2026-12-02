@@ -11731,6 +11731,7 @@ def _look_after_package_jobs() -> None:
     each Error, each failed swarm and each package to check told once.
     Blocking."""
     package_jobs.overdue()
+    package_jobs.start_next()
     for doc in package_jobs.to_tell():
         _package_job_errored(doc)
     for doc in package_jobs.to_tell_sender():

@@ -951,6 +951,8 @@ def decision_fits(built: Built, script: Optional[dict] = None,
             return [str(error).splitlines()[0]]
         found = [message for _, message in deck_capacity.decision_problems(
             models[index], index, models, built.id)]
+        mine = models[index].id
+        found += [message for i, message in deck_capacity.answers_problems(models) if i == mine]
         if out is None or len(found) > len(out):
             out = found
     return out or []

@@ -47,6 +47,7 @@ Nothing here classifies, marks, summarises, judges or selects.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import time
 from pathlib import Path
@@ -518,12 +519,20 @@ def sender_session_text(engine: str, session: str) -> tuple[Optional[str], str]:
     out = [f"# The sending session {session}", "", f"Source: {path}", "",
            "## The commands it ran and their results", ""]
     for n, c in enumerate(commands, 1):
-        out += [f"### {n}. {c['command']}", "", "```", str(c["result"] if c["result"] is not None
-                                                          else "(no result recorded)"), "```", ""]
+        result = str(c["result"] if c["result"] is not None else "(no result recorded)")
+        fence = _fence_for(result)
+        out += [f"### {n}. {c['command']}", "", fence, result, fence, ""]
     out += ["## Its final messages", ""]
     for n, words in enumerate(finals, 1):
         out += [f"### {n}", "", words, ""]
     return "\n".join(out), str(path)
+
+
+def _fence_for(text: str) -> str:
+    """A code fence longer than any run of backticks in `text` (CommonMark's
+    rule), so a result that itself holds fenced blocks stays one block."""
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
 
 
 def gather_jarvis_material(g: Gathering) -> None:
