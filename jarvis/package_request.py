@@ -35,7 +35,7 @@ JSON object of exactly these fields:
 `conclusion` and `audience` are refused (the sender's view is its labelled
 recommendation; the audience is always Tim), as is any structure for the
 briefing. `check` is the one reader, run by JARVIS as it accepts the
-request (package_jobs.accept); `start`, `status`, `answer` and `rerun` are the
+request (package_jobs.accept); `start`, `status`, `answer`, `amend` and `rerun` are the
 sender's calls, signed with its own key (make_package --start, --status,
 --answer and --rerun, and the agent MCP server's package tools, call them).
 """
@@ -318,3 +318,18 @@ def rerun(job: str, *, session: str) -> dict:
     stopped. The new run's job."""
     with _client(session) as client:
         return _answer(client.post(f"{ROUTE}/{urllib.parse.quote(job, safe='')}/rerun", {}))
+
+
+def amend(job: str, text: str, *, session: str) -> dict:
+    """Add a correction to the job while it is going (queued or running),
+    at most once (workflow_report.report): the running swarm's participants
+    act on it in their next turn, else a fix pass of the stage it affects
+    follows (package_jobs.amend). The job's record, or Refused naming why
+    (a job that is not going is refused with its state)."""
+    from jarvis.workflow_report import report
+    with _client(session) as client:
+        try:
+            return report(client, f"{ROUTE}/{urllib.parse.quote(job, safe='')}/amend",
+                          {"text": text})
+        except SystemExit as refused:
+            raise Refused([str(refused)]) from None

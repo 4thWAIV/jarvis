@@ -1065,6 +1065,22 @@ def _take_answers(run: Run, swarm: sessions.BrainSwarmSession, kept: dict) -> No
     asking["answers_said"] = said
 
 
+def _take_amendments(run: Run, swarm: sessions.BrainSwarmSession) -> None:
+    """The corrections the sender added to its running job (package_jobs.
+    amend) since the last turn, said into the conversation as the sender's,
+    word for word, just before a participant's turn so that turn acts on
+    them; each is recorded as taken only once said."""
+    pending = package_jobs.pending_amendments(package_jobs.get(run.doc["id"]))
+    if not pending:
+        return
+    swarm.say(PROGRAM, "The sender added a correction while the run was going. Act on it in "
+                       "your next turn, wherever it applies; what it says replaces what the "
+                       "sender said before.")
+    for a in pending:
+        swarm.say(SENDER, words_said(a["words"], SENDER, amend=True))
+    package_jobs.amendments_taken(run.doc["id"], [a["n"] for a in pending], "said")
+
+
 def _ask_sender(run: Run, swarm: sessions.BrainSwarmSession, kept: dict, among) -> bool:
     """At a checkpoint, what the participants asked since the sender was
     last asked, grouped by meaning, goes to the sender: True when the job
@@ -1231,11 +1247,18 @@ def _who(rev: dict) -> str:
     return "the sender" if rev.get("by") == SENDER else "the current user"
 
 
+def _said_wrong(rev: dict) -> str:
+    """How a revision's words are described: what is wrong at the sender's
+    check or Tim's Reject, or the sender's correction added while the run
+    was going (`amend`)."""
+    return f"{_who(rev)} {'corrected' if rev.get('amend') else 'said is wrong'}"
+
+
 def revision_note(run: Run, rev: dict) -> str:
     """The author's words for a revision (a change at the sender's check,
     or Tim's Reject): what is wrong is above, as said; only the slides the
     words touch change."""
-    return (f"Revise the script for what {_who(rev)} said is wrong, above. Give the whole "
+    return (f"Revise the script for what {_said_wrong(rev)}, above. Give the whole "
             f"script in your answer, as `script` in the schema given with this call "
             f"({package_script.VERSION}), changed only where those words need it, and name in "
             f"`changed` the id of each slide you change, add or remove: every slide you do not "
@@ -1415,10 +1438,12 @@ def revisions_of(doc: dict) -> list[dict]:
     return list((doc.get("inputs") or {}).get("revisions") or [])
 
 
-def words_said(words: str, by: str) -> str:
+def words_said(words: str, by: str, amend: bool = False) -> str:
     """The words of what is wrong as they are said into the conversation:
-    the sender's as its answer to its check, word for word; Tim's as they
-    are."""
+    the sender's as its answer to its check, word for word (a correction it
+    added while the run was going, as its correction); Tim's as they are."""
+    if by == SENDER and amend:
+        return sessions._tag("correction", words)
     if by == SENDER:
         return sessions._tag("answer", words, id=package_jobs.WHAT_IS_WRONG,
                              question=package_jobs.SENDER_CHECK)
@@ -1441,7 +1466,8 @@ def stage_specs(doc: dict) -> list[tuple[str, str, dict]]:
     out = [(kind, "", {}) for kind in STAGES]
     for n, rev in enumerate(revisions_of(doc), 1):
         out.append((REVISION_STAGE, str(n), {"words": rev.get("words") or "",
-                                              "by": rev.get("by") or ""}))
+                                              "by": rev.get("by") or "",
+                                              **({"amend": True} if rev.get("amend") else {})}))
     return out
 
 
@@ -1667,13 +1693,16 @@ def swarm(doc: dict) -> Optional[str]:
             flow.clear()
             flow.update({"stage": FIRST_STEP[kind], "pass": 1})
             if kind == REVISION_STAGE:
-                kept["revision"] = {"n": int(name), "by": more["by"], "words": more["words"]}
+                kept["revision"] = {"n": int(name), "by": more["by"], "words": more["words"],
+                                    **({"amend": True} if more.get("amend") else {})}
                 swarm_.say(PROGRAM, (
-                    f"This run revises the script: {_who(kept['revision'])} said what is "
-                    f"wrong. Everything made so far is kept (the research, the prep, the "
+                    f"This run revises the script: {_who(kept['revision'])} "
+                    f"{'added a correction' if more.get('amend') else 'said what is wrong'}. "
+                    f"Everything made so far is kept (the research, the prep, the "
                     f"outline and the script), and only what the words below change is made "
                     f"again. {'The sender' if more['by'] == SENDER else 'The user'} said:"))
-                swarm_.say(more["by"], words_said(more["words"], more["by"]))
+                swarm_.say(more["by"], words_said(more["words"], more["by"],
+                                                  bool(more.get("amend"))))
             said = findings_said(findings_for(doc, label))
             if said:
                 swarm_.say(PROGRAM, "The run before ended this stage with findings for the "
@@ -1682,6 +1711,7 @@ def swarm(doc: dict) -> Optional[str]:
                 swarm_.say("sender", said)
         run_stage = {OUTLINE_STAGE: outline_stage, FILL_STAGE: fill_stage,
                      PASSES_STAGE: passes, REVISION_STAGE: revision_stage}
+        swarm_.before_turn = lambda: _take_amendments(run, swarm_)
         try:
             await swarm_.open()
             _take_answers(run, swarm_, kept)

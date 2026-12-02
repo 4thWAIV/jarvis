@@ -761,7 +761,7 @@ def test_a_signature_only_naming_jarvis_is_not_jarvis_s(wired, marks, tmp_path):
 
 # -- a failed swarm ---------------------------------------------------------------------
 
-def test_a_failed_swarm_s_findings_go_to_the_sender_and_its_answer_starts_a_new_run(
+def test_a_failed_swarm_s_findings_go_to_the_sender_and_its_answer_goes_on_in_the_same_run(
         wired, tmp_path, spawned):
     server, _hints, store, folder, home = wired
     client = TestClient(server.app)
@@ -786,13 +786,112 @@ def test_a_failed_swarm_s_findings_go_to_the_sender_and_its_answer_starts_a_new_
     assert store.get("package_job", job).event == "failed"
     server._look_after_package_jobs()
     assert pj.to_tell_sender() == [], "told once"
-    # Its answer ends the run, and a new run of the package starts.
+    # Its answer takes the same run on: no new run, the answers an input of
+    # the stage that failed, the run's process started for it again.
     r = agent.post(client, f"{pr.ROUTE}/{job}/answer", {"answers": {"order": "Decision first."}})
-    assert r.status_code == 200 and r.json()["run"] == "run-2"
-    assert pj.get(job)["state"] == pj.FAILED
-    later = pj.get(r.json()["id"])
-    assert later["after"] == job and later["package"] == doc["package"]
-    assert spawned[-1] == later["id"]
+    assert r.status_code == 200 and r.json()["id"] == job and r.json()["run"] == "run-1"
+    assert pj.later_run(job) is None
+    again = pj.get(job)
+    assert again["state"] == pj.QUEUED and spawned[-1] == job
+    assert again["inputs"]["findings"] == [{
+        "run": "run-1", "stage": None, "questions": doc["rounds"][-1]["questions"],
+        "answers": {"order": "Decision first."}}]
+    assert again["rounds"][-1]["answers"] == {"order": "Decision first."}
+
+
+# -- a correction to a running job ------------------------------------------------------
+
+def test_a_correction_is_added_to_a_going_job_by_its_own_sender_once(wired, tmp_path, spawned):
+    server, *_, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    job = ask(client, agent, {"handoff": handoff(tmp_path)}).json()["job"]
+    route = f"{pr.ROUTE}/{job}/amend"
+    r = agent.post(client, route + "?report=amend-key-000000001", {"text": "  The switch is by weight.  "})
+    assert r.status_code == 200, r.text
+    [one] = pj.get(job)["amendments"]
+    assert one["n"] == 1 and one["words"] == "The switch is by weight." and one["taken"] is None
+    # At most once for a report key: the same key writes nothing more.
+    again = agent.post(client, route + "?report=amend-key-000000001", {"text": "The switch is by weight."})
+    assert again.status_code == 200 and again.headers.get("X-JARVIS-Report") == "repeated"
+    assert len(pj.get(job)["amendments"]) == 1
+    # Another correction, its own key, is the second.
+    assert agent.post(client, route + "?report=amend-key-000000002", {"text": "And by age."}).status_code == 200
+    assert [a["n"] for a in pj.get(job)["amendments"]] == [1, 2]
+    assert pj.pending_amendments(pj.get(job)) == pj.get(job)["amendments"]
+    assert agent.post(client, route + "?report=amend-key-000000003", {"text": "  "}).status_code == 409
+
+
+def test_a_correction_is_refused_for_a_job_that_is_not_going_naming_its_state(
+        wired, tmp_path, spawned):
+    server, *_, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    job = ask(client, agent, {"handoff": handoff(tmp_path)}).json()["job"]
+    pj.ask(job, [{"id": "q1", "question": "Which?"}])
+    r = agent.post(client, f"{pr.ROUTE}/{job}/amend?report=amend-key-00000000a", {"text": "Words."})
+    assert r.status_code == 409 and "waiting_on_sender" in r.json()["error"]
+    assert "amendments" not in pj.get(job) or pj.get(job)["amendments"] == []
+    other = Agent(home, "other-session-0000").onboarded()
+    r = other.post(client, f"{pr.ROUTE}/{job}/amend?report=amend-key-00000000b", {"text": "Words."})
+    assert r.status_code == 403, "only the asking agent's own job"
+    pj.error(job, "swarm", "It broke.", "tried", "fix")
+    r = agent.post(client, f"{pr.ROUTE}/{job}/amend?report=amend-key-00000000c", {"text": "Words."})
+    assert r.status_code == 409 and "error" in r.json()["error"]
+
+
+def test_a_check_change_and_findings_answers_carry_the_run_on_from_the_step_they_affect(
+        wired, marks, tmp_path, spawned):
+    server, *_, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    job = ask(client, agent, {"handoff": handoff(tmp_path)}).json()["job"]
+    every = list(pj.STEPS[:-1])
+    pj._change(job, "steps done", lambda d: d.update(done=every))
+    _checked(tmp_path, job)
+    r = agent.post(client, f"{pr.ROUTE}/{job}/answer",
+                   {"answers": {"check": "change", "what_is_wrong": "The cost is missing."}})
+    assert r.status_code == 200 and r.json()["id"] == job
+    done = pj.get(job)
+    assert done["state"] == pj.QUEUED and done["done"] == ["gather", "mark", "research"]
+    # A deck's findings redo the deck alone; the swarm's the swarm onward.
+    pj._change(job, "steps done", lambda d: d.update(done=every))
+    pj.failed_swarm(job, [{"id": "q", "question": "Q?"}], [{"question": "q"}],
+                    stage="deck-review")
+    pj.answer(job, {"q": "Done."}, session=PLAN)
+    assert pj.get(job)["done"] == ["gather", "mark", "research", "swarm"]
+    assert pj.get(job)["resumed"] == 2
+
+
+def test_corrections_that_came_past_the_swarm_become_a_revision_of_the_same_run(
+        wired, tmp_path, spawned):
+    server, *_, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    job = ask(client, agent, {"handoff": handoff(tmp_path)}).json()["job"]
+    pj._change(job, "running", lambda d: d.update(state=pj.RUNNING, step="deck", pid=1,
+                                                  done=["gather", "mark", "research", "swarm"]))
+    pj.amend(job, "The switch is by weight.", session=PLAN)
+    # Before the swarm its conversation takes them; none is left for a step.
+    assert pj.absorbed(job, "research") is False
+    assert pj.absorbed(job, "deck") is True
+    done = pj.get(job)
+    assert done["state"] == pj.RUNNING and done["pid"] == 1, "the process goes on"
+    assert done["done"] == ["gather", "mark", "research"]
+    assert done["inputs"]["revisions"] == [{"run": "run-1", "by": "sender", "amend": True,
+                                            "words": "The switch is by weight."}]
+    assert done["amendments"][0]["taken"] == "revision"
+    assert pj.absorbed(job, "deck") is False, "taken once"
+
+
+def test_a_job_being_sent_for_its_check_takes_no_correction(wired, tmp_path, spawned):
+    server, *_, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    job = ask(client, agent, {"handoff": handoff(tmp_path)}).json()["job"]
+    pj._change(job, "delivering", lambda d: d.update(state=pj.RUNNING, step="deliver"))
+    with pytest.raises(pj.JobError, match="check=change"):
+        pj.amend(job, "Words.", session=PLAN)
 
 
 # -- the sender's check and delivery ----------------------------------------------------
@@ -849,7 +948,7 @@ def test_the_sender_checks_the_package_and_its_approval_delivers_it(wired, marks
     assert entry.from_session == PLAN and entry.work_id == work
 
 
-def test_the_sender_s_words_of_what_is_wrong_start_a_new_run(wired, marks, tmp_path, spawned):
+def test_the_sender_s_words_of_what_is_wrong_go_on_in_the_same_run(wired, marks, tmp_path, spawned):
     server, *_, home = wired
     client = TestClient(server.app)
     agent = Agent(home, PLAN).onboarded()
@@ -857,15 +956,17 @@ def test_the_sender_s_words_of_what_is_wrong_start_a_new_run(wired, marks, tmp_p
     _checked(tmp_path, job)
     r = agent.post(client, f"{pr.ROUTE}/{job}/answer",
                    {"answers": {"check": "change", "what_is_wrong": "The cost is missing."}})
-    assert r.status_code == 200 and r.json()["run"] == "run-2"
-    assert pj.get(job)["state"] == pj.FAILED
+    assert r.status_code == 200 and r.json()["id"] == job and r.json()["run"] == "run-1"
+    assert pj.later_run(job) is None
+    assert pj.get(job)["state"] == pj.QUEUED
     assert pj.get(job)["rounds"][-1]["answers"] == {"check": "change",
                                                     "what_is_wrong": "The cost is missing."}
-    # A revision with the sender's words, an input of the next run, which
-    # reuses every step whose inputs are unchanged (step_cache.py).
+    # A revision with the sender's words, one more input of the same run, which
+    # reuses every step whose inputs are unchanged (step_cache.py); gather,
+    # mark and research stay done, the swarm onward is to do.
     assert r.json()["inputs"]["revisions"] == [
         {"run": "run-1", "by": "sender", "words": "The cost is missing."}]
-    assert spawned[-1] == r.json()["id"]
+    assert spawned[-1] == job
 
 
 @pytest.mark.parametrize("answers", [

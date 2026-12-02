@@ -864,6 +864,9 @@ class BrainSwarmSession:
         self._first = first if callable(first) else dict(first or {}).get
         self._introduced: set[str] = set()
         self._seen = {name: 0 for name in participants}
+        # Called before each turn (answer, together): what the sender added
+        # meanwhile is said into the conversation, so the turn acts on it.
+        self.before_turn: Optional[Callable[[], None]] = None
 
     def concerns_of(self, name: str, among=None) -> list[str]:
         """The concerns this participant owns (of `among`, when given)."""
@@ -928,6 +931,8 @@ class BrainSwarmSession:
         """One participant's turn: it is sent what the others said since its
         last, and `add` (the program's own message to it), and answers in
         `form`; its message goes into the conversation."""
+        if self.before_turn:
+            self.before_turn()
         answer = await self._ask(name, timeout, add, form)
         self.say(name, answer["message"])
         self._heard(name)
@@ -938,6 +943,8 @@ class BrainSwarmSession:
         """Several participants' turns in parallel, each (add, form): each is
         sent the conversation as it stood when they began; their messages go
         into it in the order given."""
+        if self.before_turn:
+            self.before_turn()
         upto = len(self.conversation)
         names = list(turns)
         answers = await asyncio.gather(*(self._ask(n, timeout, *turns[n]) for n in names))

@@ -11490,28 +11490,36 @@ def _package_job_status(session: str, job: str) -> dict:
 
 async def _answer_package_job(session: str, job: str, answers) -> dict:
     """The asking agent's answers to its run's questions: the run goes on.
-    Its answer to a failed swarm's findings ends that run, and a new run
-    of the package starts from the kept research (workflow.yaml swarm
-    when_it_fails); so does its answer to its check of the finished package
-    saying what is wrong, with its words (deliver sender_check), while its
-    approval delivers it (`_deliver_package_run`). The next run carries the
-    answers (or the words) as its inputs and reuses every step and stage
-    whose inputs are unchanged from the step cache (step_cache.py, Tim
-    2026-11-22), so only the stage that failed, or what the words change,
-    and what follows it is done again."""
+    So does its answer to a failed stage's findings, and its answer to its
+    check of the finished package saying what is wrong, with its words
+    (deliver sender_check): the SAME run carries on from the step they
+    affect, the answers or the words one more input of it, and gather, mark
+    and research are carried forward (package_jobs.carry_on; workflow.yaml
+    swarm when_it_fails). Its approval delivers the package
+    (`_deliver_package_run`). Every step and stage whose inputs are
+    unchanged is reused from the step cache (step_cache.py, Tim 2026-11-22),
+    so only the stage that failed, or what the words change, and what
+    follows it is done again."""
+    before = await asyncio.to_thread(package_jobs.status, job, session)
     doc = await asyncio.to_thread(package_jobs.answer, job, answers, session=session)
-    if doc["state"] == package_jobs.FAILED:
-        last = doc["rounds"][-1]
-        if package_jobs.kind_of(last) == package_jobs.CHECK:
-            words = (last.get("answers") or {}).get(package_jobs.WHAT_IS_WRONG) or ""
-            return await asyncio.to_thread(
-                _new_package_run, job, "the sender said what is wrong at its check",
-                {"words": words, "by": package_swarm.SENDER})
-        return await asyncio.to_thread(_new_package_run, job,
-                                       "the sender answered the swarm's findings")
     if package_jobs.to_deliver(doc):
         return await _deliver_package_run(doc)
+    if before["rounds"] and package_jobs.kind_of(before["rounds"][-1]) in (
+            package_jobs.FINDINGS, package_jobs.CHECK):
+        _attention_resolved("package_job", job)
     return await asyncio.to_thread(package_jobs.start, doc)
+
+
+def _amend_package_job(session: str, job: str, text) -> dict:
+    """The asking agent's correction to its job while it is going
+    (make_package --amend, package_amend): kept on the job and in its
+    evidence; the running swarm's participants act on it in their next
+    turn, else a fix pass of the stage it affects follows (package_jobs.
+    amend, `absorbed`). Blocking."""
+    doc = package_jobs.amend(job, text, session=session)
+    log.info("packages: %s corrected job %s (correction %d)", doc["requested_by"], job,
+             doc["amendments"][-1]["n"])
+    return doc
 
 
 async def _deliver_package_run(doc: dict) -> dict:
@@ -11753,7 +11761,7 @@ async def _watch_package_jobs() -> None:
 
 package_jobs_api.mount(app, package_jobs_api.Calls(
     accept=_accept_package_request, status=_package_job_status, answer=_answer_package_job,
-    rerun=_rerun_package_job))
+    rerun=_rerun_package_job, amend=_amend_package_job))
 
 
 # The states as the brain reads them.

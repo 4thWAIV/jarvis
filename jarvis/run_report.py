@@ -354,6 +354,24 @@ def step(doc: dict, name: str) -> Iterator[None]:
             log.warning("run_report: could not write the timing of %s", name, exc_info=True)
 
 
+def carried(doc: dict, steps: list[str]) -> None:
+    """The run goes on in a new process with these steps already done
+    (the sender's change, its answers to findings or a correction took the
+    SAME run on from a later step): written into its timing.json as one
+    `resumes` entry, so the report says which steps were carried forward,
+    never run again. The steps run now follow as entries of their own
+    (`resumed`, each with its units reused or computed)."""
+    try:
+        path = Path(doc["folder"]) / TIMING
+        body = _read(path)
+        if not body:
+            return
+        body.setdefault("resumes", []).append({"at": time.time(), "carried_forward": steps})
+        _write(path, body)
+    except Exception:  # noqa: BLE001 - the report never stops the run
+        log.warning("run_report: could not note the steps carried forward", exc_info=True)
+
+
 # ── the quality report ────────────────────────────────────────────────────
 
 # How free text (a finding, his Reject words) is mapped to the 28 labels:

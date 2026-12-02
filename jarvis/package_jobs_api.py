@@ -19,6 +19,12 @@ each calls the server's one function for it.
         job asked it; the run goes on. Its answer to its check of the
         finished package (`check`: approve, or what is wrong) delivers it,
         or starts a new run with its words
+  POST /api/packages/requests/{job}/amend
+        {"text": words}: the asking agent's correction to its job while it is
+        queued or running, once per report key (report_keys.once); the
+        swarm's participants act on it in their next turn, else a fix pass
+        of the stage it affects follows. Refused (409) naming the state of a
+        job that is not going; 403 for another session's job
   POST /api/packages/requests/{job}/rerun
         the asking agent asks for its package again after this run ended in
         Error or failed, with no new answers: the next run reuses every
@@ -50,6 +56,7 @@ class Calls:
     status: Callable[[str, str], dict]
     answer: Callable[[str, str, dict], Awaitable[dict]]
     rerun: Callable[[str, str], dict]
+    amend: Callable[[str, str, object], dict]
 
 
 def _refused(why: str, status: int, problems=None) -> JSONResponse:
@@ -114,7 +121,23 @@ def mount(app: FastAPI, calls: Calls) -> None:
         except package_jobs.JobError as e:
             return _refused(str(e), 404 if "no package job" in str(e) else 409)
 
+    async def amend(job: str, request: Request):
+        session = _session(request)
+        if not session:
+            return _refused(ONLY_AN_AGENT, 403)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        text = body.get("text") if isinstance(body, dict) else None
+        try:
+            return await asyncio.to_thread(calls.amend, session, job, text)
+        except package_jobs.JobError as e:
+            return _refused(str(e), 404 if "no package job" in str(e)
+                            else 403 if "is session" in str(e) else 409)
+
     app.add_api_route(ROUTE, report_keys.once(ask), methods=["POST"])
     app.add_api_route(ROUTE + "/{job}/rerun", rerun, methods=["POST"])
+    app.add_api_route(ROUTE + "/{job}/amend", report_keys.once(amend), methods=["POST"])
     app.add_api_route(ROUTE + "/{job}", one, methods=["GET"])
     app.add_api_route(ROUTE + "/{job}/answer", answer, methods=["POST"])

@@ -23,10 +23,12 @@ names for it:
     queued -> running (step) -> delivered
                  |    ^
                  v    |  (the sender answered)
-          waiting_on_sender ---> failed   (it answered a failed swarm's
-                 |                         findings: a new run follows)
-                 v
+          waiting_on_sender ---> queued   (it answered findings or said what is
+                 |                         wrong at its check: the SAME run goes
+                 v                         on, `carry_on`)
                error   (any step that cannot go on)
+
+(`failed` is a run asked again without answers, `rerun`.)
 
 A step that asks the sender questions (`ask`) leaves the job waiting on it;
 the sender answers with `answer` (package_answer, make_package --answer).
@@ -34,8 +36,8 @@ The finished package goes back to the sender before delivery
 (`ask_check`; workflow.yaml deliver sender_check), with the pre-written
 instructions (SENDER_CHECK): it answers `check` APPROVE, and JARVIS
 delivers it (server._deliver_package_run), or CHANGE with `what_is_wrong`,
-which ends the run `failed` and starts a new run revising it with its
-words (check_answer; `new_run`'s `revision`). Every round asked of the
+which takes the SAME run on from the swarm with its words as one more
+revision (check_answer; `carry_on`). Every round asked of the
 sender (questions, findings, its check) is told to it once in a message to
 its session (`to_tell_sender`). Tim's Reject of a delivered package starts
 a new run too, a revision with his words (`delivered_as`, `rejected`;
@@ -43,8 +45,10 @@ server._rejected_starts_new_run).
 At most MAX_ROUNDS rounds of questions are asked. A swarm that fails
 (`failed_swarm`) sends the sender its findings, through the same waiting:
 the server tells it once (`findings_to_tell`) and puts them on the Work
-item; its answer ends the run `failed` and a new run of the package
-follows with the answers (server._answer_package_job, `new_run`).
+item; its answer takes the same run on from the stage that failed
+(server._answer_package_job, `carry_on`). The sender may also correct
+a job that is going (`amend`), which the swarm's participants act on in
+their next turn or a fix pass follows (`absorbed`).
 
 Every run of a package goes through one mechanism, the step cache
 (step_cache.py, construction-drafts.md "Step cache keyed by inputs", Tim
@@ -109,6 +113,7 @@ SENDER_CHECK = ("This is the package JARVIS made from your request, before the c
                 "and judge broadly whether it does what you asked for and what the user needs from "
                 "it. Approve it, or say what is wrong, and a new run starts with your words.")
 APPROVE, CHANGE = "approve", "change"
+SENDER = "sender"
 WHAT_IS_WRONG = "what_is_wrong"
 CHECK_ANSWERS = (APPROVE, CHANGE)
 # The steps a run is produced by, in order (workflow.yaml record_and_start
@@ -421,8 +426,17 @@ def answer(job_id: str, answers: dict, *, session: str = "") -> dict:
             # it at once (server._deliver_package_run).
             last["approved_by"] = f"agent:{d['session']}"
             d.update(state=RUNNING, step=STEPS[-1], pid=None, queued_by=_this_server())
-        elif kind_of(last) in (FINDINGS, CHECK):
-            d["state"], d["pid"] = FAILED, None     # a new run follows (new_run)
+        elif kind_of(last) == CHECK:
+            # What is wrong: the SAME run goes on from the swarm, its words
+            # one more revision stage (`carry_on`); gather, mark and research
+            # are carried forward.
+            carry_on(d, revision={"by": SENDER, "words": given[WHAT_IS_WRONG]})
+        elif kind_of(last) == FINDINGS:
+            # Its answers to the findings: the same run does the stage that
+            # failed again, from the work as it stands.
+            carry_on(d, finding={"run": d["run"], "stage": last.get("stage"),
+                                 "questions": last.get("questions") or [],
+                                 "answers": given})
         else:
             d["state"], d["queued_by"] = QUEUED, _this_server()
     doc = _change(job_id, "answered", write)
@@ -434,6 +448,36 @@ def answer(job_id: str, answers: dict, *, session: str = "") -> dict:
         package_evidence.add_sender_answers(place, len(doc["rounds"]),
                                             doc["rounds"][-1]["questions"], given)
     return doc
+
+
+def carry_on(d: dict, *, revision: Optional[dict] = None, finding: Optional[dict] = None,
+             revisions: tuple[dict, ...] = ()) -> None:
+    """Edit a job (inside `_change`) so its own run goes on instead of a new
+    run starting (the owner's rules: only what failed is run again, never
+    throw away what worked): the sender's words at its check, its answers
+    to a failed stage's findings, or its corrections are one more input of
+    THIS run (`inputs`, which only the swarm's and the deck's keys read,
+    never gather's, mark's or research's), the steps from the one they
+    affect are no longer done, and the job is queued for its process
+    (`start`). A step before it stays done: carried forward, never run
+    again."""
+    had = d.get("inputs") or {}
+    inputs = {"revisions": list(had.get("revisions") or []),
+              "findings": list(had.get("findings") or [])}
+    for rev in (*([revision] if revision else []), *revisions):
+        inputs["revisions"].append({"run": d["run"], **rev})
+    if finding is not None:
+        inputs["findings"].append(finding)
+    first = affected_step(finding["stage"] if finding else None)
+    d.update(inputs=inputs, state=QUEUED, pid=None, queued_by=_this_server(),
+             resumed=int(d.get("resumed") or 0) + 1,
+             done=[s for s in d["done"] if STEPS.index(s) < STEPS.index(first)])
+
+
+def affected_step(stage: Optional[str]) -> str:
+    """The first step a failed stage's findings, or a correction, redo: the
+    deck for a deck stage, the swarm for anything else (the script stage)."""
+    return "deck" if str(stage or "").startswith("deck") else "swarm"
 
 
 def check_answer(job_id: str, answers: dict) -> dict:
@@ -457,6 +501,82 @@ def check_answer(job_id: str, answers: dict) -> dict:
         raise JobError(f"{CHECK_ID}={APPROVE} approves it as it is; to say what is wrong, "
                        f"answer {CHECK_ID}={CHANGE} with {WHAT_IS_WRONG}.")
     return {CHECK_ID: said, **({WHAT_IS_WRONG: wrong} if said == CHANGE else {})}
+
+
+AMENDING = (QUEUED, RUNNING)
+
+
+def amend(job_id: str, text: str, *, session: str = "") -> dict:
+    """The sender's correction to its job while it is going (make_package
+    --amend, package_amend): kept on the job, numbered, and taken into the
+    run: said into the running swarm's conversation as the sender's
+    before the participants' next turn (`pending_amendments`), else, once
+    the run is past the swarm, a dedicated fix pass (a revision stage, see
+    `absorbed`). Only its own sender; a job that is not going is refused
+    naming its state. Kept for the record in the package's evidence, which
+    changes no input of gather, mark or research."""
+    doc = status(job_id, session)
+    words = text.strip() if isinstance(text, str) else ""
+    if not words:
+        raise JobError("Say the correction in words (--text).")
+    if doc["state"] not in AMENDING:
+        raise JobError(f"Job {job_id} is {doc['state']}, not going: a correction is added only "
+                       f"to a run that is queued or running.")
+    if doc["step"] == STEPS[-1]:
+        raise JobError(f"Job {job_id} is being sent to you to check: say what is wrong in the "
+                       f"check ({CHECK_ID}={CHANGE}).")
+
+    def write(d):
+        if d["state"] not in AMENDING:
+            raise JobError(f"Job {job_id} is {d['state']}, not going: a correction is added "
+                           f"only to a run that is queued or running.")
+        d["amendments"] = list(d.get("amendments") or []) + [
+            {"n": len(d.get("amendments") or []) + 1, "words": words, "at": time.time(),
+             "taken": None}]
+    doc = _change(job_id, "amended", write)
+    from jarvis import package_evidence
+    place = package_evidence.place_of(doc)
+    if package_evidence.gathered(place) is not None:
+        package_evidence.add_sender_correction(place, doc["amendments"][-1]["n"], words)
+    return doc
+
+
+def pending_amendments(doc: dict) -> list[dict]:
+    """The corrections no one has taken into the run yet."""
+    return [a for a in doc.get("amendments") or [] if not a.get("taken")]
+
+
+def amendments_taken(job_id: str, numbers: list[int], how: str) -> dict:
+    """These corrections taken into the run: `said` into the running swarm's
+    conversation, or as a `revision` stage after it."""
+    def write(d):
+        for a in d.get("amendments") or []:
+            if a["n"] in numbers and not a.get("taken"):
+                a["taken"] = how
+    return _change(job_id, f"corrections {how}", write)
+
+
+def absorbed(job_id: str, after: str) -> bool:
+    """After `after` finished, in the run's own process: corrections that
+    came while the run was past the swarm (or that the swarm's turns never
+    reached) become one revision stage each, the swarm step onward done
+    again from what was kept, and True; False when there are none (or the
+    step is before the swarm, whose conversation takes them)."""
+    if STEPS.index(after) < STEPS.index("swarm"):
+        return False
+    pending = pending_amendments(get(job_id))
+    if not pending:
+        return False
+
+    def write(d):
+        fresh, pid = pending_amendments(d), d.get("pid")
+        for a in fresh:
+            a["taken"] = "revision"
+        carry_on(d, revisions=tuple({"by": SENDER, "words": a["words"], "amend": True}
+                                    for a in fresh))
+        d["state"], d["pid"] = RUNNING, pid     # this process goes on itself
+    _change(job_id, "corrections taken as a revision", write)
+    return True
 
 
 # -- what a step calls -------------------------------------------------------------------
@@ -809,27 +929,36 @@ def run(job_id: str) -> int:
     step = doc.get("step") or STEPS[0]
     from jarvis import run_report
     _map_his_words(doc)
+    if doc["done"]:
+        run_report.carried(doc, list(doc["done"]))
     try:
-        for step in STEPS:
-            if step in doc["done"]:
-                continue
-            _change(job_id, step, lambda d, s=step: d.update(step=s))
-            producer = _producer(step)
-            if producer is None:
-                raise Blocked(step, f"The {step} step is not built in this JARVIS yet.",
-                              f"JARVIS took the request and reached the {step} step.",
-                              f"This JARVIS needs the {step} step; until then no package can "
-                              f"be made.")
-            try:
-                with run_report.step(doc, step):
-                    said = producer(get(job_id))
-            finally:
-                if step in REPORTED_AFTER:
-                    _quality_report(doc)
-            if said == WAITING:
-                return 0
-            doc = _change(job_id, f"{step} done",
-                          lambda d, s=step: d.update(done=d["done"] + [s]))
+        again = True
+        while again:
+            again = False
+            doc = get(job_id)
+            for step in STEPS:
+                if step in doc["done"]:
+                    continue
+                _change(job_id, step, lambda d, s=step: d.update(step=s))
+                producer = _producer(step)
+                if producer is None:
+                    raise Blocked(step, f"The {step} step is not built in this JARVIS yet.",
+                                  f"JARVIS took the request and reached the {step} step.",
+                                  f"This JARVIS needs the {step} step; until then no package "
+                                  f"can be made.")
+                try:
+                    with run_report.step(doc, step):
+                        said = producer(get(job_id))
+                finally:
+                    if step in REPORTED_AFTER:
+                        _quality_report(doc)
+                if said == WAITING:
+                    return 0
+                doc = _change(job_id, f"{step} done",
+                              lambda d, s=step: d.update(done=d["done"] + [s]))
+                if absorbed(job_id, step):
+                    again = True
+                    break
         if get(job_id)["state"] == RUNNING:
             raise Blocked(STEPS[-1], "The deliver step ended without delivering the package.",
                           "JARVIS ran every step.", "The deliver step must record the delivery.")

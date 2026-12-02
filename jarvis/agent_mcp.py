@@ -320,6 +320,16 @@ PACKAGE_SPECS: tuple[dict, ...] = (
          "job": _STR,
          "answers": {"type": "object", "description": "Each question's id and your answer."}},
          "required": ["job", "answers"]}},
+    {"name": "package_amend",
+     "description": "Add a correction to a package job that is still going (queued or "
+                    "running), for example when you find one of your answers was wrong: the "
+                    "swarm's participants act on it in their next turn, or, once the run is "
+                    "past the swarm, a fix pass of what it affects follows. The run goes on; "
+                    "nothing it did before is thrown away. A job that is not going is refused, "
+                    "naming its state.",
+     "inputSchema": {"type": "object", "properties": {
+         "job": _STR, "text": {**_STR, "description": "The correction, in words."}},
+         "required": ["job", "text"]}},
     {"name": "package_rerun",
      "description": "Ask for a package again after its run ended in Error or failed, with no "
                     "new answers: the next run goes on from the step that failed, reusing "
@@ -342,6 +352,9 @@ def _package(name: str, arguments: dict) -> tuple[bool, str, None]:
                                            general=bool(arguments.get("general")))
         elif name == "package_status":
             result = package_request.status(str(arguments.get("job") or ""), session=session)
+        elif name == "package_amend":
+            result = package_request.amend(str(arguments.get("job") or ""),
+                                           str(arguments.get("text") or ""), session=session)
         elif name == "package_rerun":
             result = package_request.rerun(str(arguments.get("job") or ""), session=session)
         else:
