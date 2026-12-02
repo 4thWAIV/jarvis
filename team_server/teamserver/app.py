@@ -310,7 +310,7 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
 
     def set_session_cookie(response: Response, token: str) -> None:
         response.set_cookie(cookie_name, token, max_age=int(
-            sessions.SESSION_LIFETIME.total_seconds()), path="/",
+            sessions.ABSOLUTE_LIFETIME.total_seconds()), path="/",
             secure=config.secure, httponly=True, samesite="lax")
 
     async def device(request: Request) -> sessions.Principal:

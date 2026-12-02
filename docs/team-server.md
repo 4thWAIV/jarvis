@@ -162,7 +162,7 @@ A recovery worker runs every 60 s under one fenced 120 s lease, so only one repl
 Staging has a test sign-in so a workflow can pair test backends with no GitHub login and no Approve click. Production can never have it.
 
 - `POST /api/v1/test/device-sessions` with `Authorization: Bearer <test key>` and the body `{"member": "test-a" | "test-b", "device_name": "..."}` returns an ordinary device session, which JARVIS stores in the Keychain exactly as after a pairing.
-- `test-a` and `test-b` are ordinary members (never administrators) with GitHub IDs -1 and -2, which no real account has. They are added on first use. Their sessions last 12 hours and end with **End sessions** or `revoke-all-sessions` like anyone's.
+- `test-a` and `test-b` are ordinary members (never administrators) with GitHub IDs -1 and -2, which no real account has. They are added on first use. Their sessions renew while used, like anyone's (12 hours idle, 30 days at most), and end with **End sessions** or `revoke-all-sessions` like anyone's.
 - The route exists only when `RAILWAY_ENVIRONMENT_NAME` is `staging` and `TEST_SESSION_KEY_SHA256` is set. A wrong or missing key gets the same 404 as a route that does not exist. The route is not in `openapi.json`, and every use is written to the audit history before the session is issued.
 - The key is 256 random bits. It is kept only in the Keychain of the Mac that runs the tests (service "JARVIS team server staging test key", account "staging"); Railway holds only its SHA-256 digest.
 
@@ -175,7 +175,7 @@ security find-generic-password -s "JARVIS team server staging test key" -a stagi
   | tr -d '\n' | shasum -a 256 | cut -d' ' -f1
 ```
 
-Set the printed digest as `TEST_SESSION_KEY_SHA256` in the staging environment only (Railway redeploys). The old key gets 404 from then on. Sessions it issued earlier keep their 12 hours; end them with **End sessions** for `test-a` and `test-b` if the old key may have leaked.
+Set the printed digest as `TEST_SESSION_KEY_SHA256` in the staging environment only (Railway redeploys). The old key gets 404 from then on. Sessions it issued earlier stay valid while used (up to 30 days); end them with **End sessions** for `test-a` and `test-b` if the old key may have leaked.
 
 **Removing the test sign-in.** Delete `TEST_SESSION_KEY_SHA256` from staging (Railway redeploys; the route is then gone and answers 404), end the test members' sessions, and delete the key from the Keychain:
 
@@ -239,7 +239,7 @@ Suspending someone ends all their sessions at once; re-enabling them does not re
 
 ## Sessions
 
-Sessions last 12 hours and are never refreshed; people sign in again after that. JARVIS keeps its session in the macOS Keychain. Signing out (or Disconnect in JARVIS) ends the session on the server. Revoking the app's access on GitHub does **not** end an existing team-server session; suspend the member or use **End sessions** to do that immediately.
+A session renews while it is used: every request moves its expiry to 12 hours from now (the node update every five seconds counts), and the stored expiry is written at most every five minutes. It ends after 12 hours unused, or 30 days after it was issued however much it is used; people sign in again after that. Every answer that carries `session_expires_at` shows the moved time. JARVIS keeps its session in the macOS Keychain. Signing out (or Disconnect in JARVIS) ends the session on the server. Revoking the app's access on GitHub does **not** end an existing team-server session; suspend the member or use **End sessions** to do that immediately.
 
 ## Rotating secrets
 

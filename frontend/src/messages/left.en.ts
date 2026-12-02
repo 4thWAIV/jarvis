@@ -520,7 +520,7 @@ export const leftEn = {
   "left.team.disconnect": "Disconnect",
   "left.team.disconnected.none": "Disconnected.",
   "left.team.disconnected.revoked": "Disconnected and signed out on the server.",
-  "left.team.disconnected.unreachable": "Disconnected. The team server couldn't be reached, so its copy of the session ends on its own within 12 hours.",
+  "left.team.disconnected.unreachable": "Disconnected. The team server couldn't be reached, so its copy of the session ends on its own after 12 hours unused.",
   "left.team.requestFailed": "The request failed ({status}).",
   "left.team.members": "Members",
   "left.team.membersUnreadable": "The members could not be read ({error}).",

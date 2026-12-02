@@ -146,11 +146,11 @@ def test_unapproved_person_cannot_obtain_device_session(client, github):
     assert exchange(client, started, verifier).status_code == 202
 
 
-def test_session_expires_after_12_hours_even_if_ttl_has_not_run(client, github, frozen):
+def test_session_idle_for_12_hours_ends_even_if_ttl_has_not_run(client, github, frozen):
     admin = browser_token(client, github, ADMIN)
     frozen.advance(hours=11, minutes=59)
     assert client.get("/api/v1/me", headers=bearer(admin)).status_code == 200
-    frozen.advance(minutes=2)
+    frozen.advance(hours=12, minutes=1)
     r = client.get("/api/v1/me", headers=bearer(admin))
     assert r.status_code == 401 and r.json()["error"]["code"] == "session_expired"
 

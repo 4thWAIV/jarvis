@@ -192,12 +192,14 @@ def test_needs_the_team(staging):
     assert r.status_code == 503 and r.json()["error"]["code"] == "team_missing"
 
 
-def test_session_expires_after_12_hours(staging, github, frozen):
+def test_session_idle_for_12_hours_ends(staging, github, frozen):
     browser_token(staging, github, ADMIN)
     token = mint(staging).json()["session_token"]
     frozen.advance(hours=11, minutes=59)
     assert staging.get("/api/v1/me", headers=bearer(token)).status_code == 200
-    frozen.advance(minutes=1)
+    frozen.advance(hours=11, minutes=59)  # used 11h59 ago: renewed, still valid
+    assert staging.get("/api/v1/me", headers=bearer(token)).status_code == 200
+    frozen.advance(hours=12, minutes=1)
     r = staging.get("/api/v1/me", headers=bearer(token))
     assert r.status_code == 401 and r.json()["error"]["code"] == "session_expired"
 
