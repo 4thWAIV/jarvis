@@ -207,12 +207,23 @@ def _piece_problems(piece: dict, at: str) -> list[str]:
 
 
 def _slide_ids(doc: dict) -> list[str]:
-    """Each slide whose id is another slide's."""
+    """Each slide whose id is another slide's, and each decision whose id is
+    a slide's or another decision's: the deck names every slide and every
+    decision once, in one set of ids."""
     out, seen = [], set()
     for n, slide in enumerate(doc["slides"]):
         if slide["id"] in seen:
             out.append(f"slide {n + 1} ({slide['id']}): its id is another slide's.")
         seen.add(slide["id"])
+    for n, slide in enumerate(doc["slides"]):
+        decision = slide.get("decision")
+        ident = decision.get("id") if isinstance(decision, dict) else None
+        if isinstance(ident, str) and ident in seen:
+            out.append(f"slide {n + 1} ({slide['id']}): its decision's id {ident!r} is also a "
+                       f"slide's or another decision's; the deck names each once. Give the "
+                       f"slide or the decision another id.")
+        if isinstance(ident, str):
+            seen.add(ident)
     return out
 
 

@@ -173,3 +173,14 @@ def test_the_outline_checks_and_its_owners_edits_are_applied_where_their_old_tex
          "reason": "r", "source": ""}])
     assert len(applied) == 1 and len(refused) == 1
     assert held.read()["slides"][0]["evidence"] == ["files/measured.md"]
+
+
+def test_a_decision_whose_id_is_its_slide_s_is_refused_before_the_deck():
+    """package-fc7d8e2abdc0 run 4: a decision slide `test-api-home` asking
+    decision `test-api-home` built a deck that refused the id as a
+    duplicate. The script check names it, so the author fixes it there."""
+    same = a_script()
+    same["slides"][1]["id"] = "merge-171"
+    assert script_.problems(same, ["merge-171"]) == [
+        "slide 2 (merge-171): its decision's id 'merge-171' is also a slide's or another "
+        "decision's; the deck names each once. Give the slide or the decision another id."]
