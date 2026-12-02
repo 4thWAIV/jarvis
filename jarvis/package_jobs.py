@@ -75,6 +75,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import copy
 import importlib
 import logging
 import os
@@ -218,14 +219,21 @@ def folder_of(doc: dict) -> Path:
     return folder
 
 
+def _is_job(data) -> bool:
+    return isinstance(data, dict) and bool(data.get("run")) and bool(data.get("package"))
+
+
+_HELD = tuple(records.Held(root, types=[TYPE], keep=_is_job) for root in (WORK_ROOT, PACKAGES_ROOT))
+"""Every run's job under both roots, held and kept current by the engine's
+notices (#210): the server's look at package jobs reads no record while none
+changed."""
+
+
 def _jobs(where: list) -> list[dict]:
-    """Every job (a run's record) matching `where`, under both roots."""
-    found = []
-    for root in (WORK_ROOT, PACKAGES_ROOT):
-        for rec in records.scan(root, types=[TYPE], where=where):
-            if rec.data.get("run") and rec.data.get("package"):
-                found.append(rec.data)
-    return found
+    """Every job (a run's record) matching `where`, under both roots, each a
+    copy of its own to edit."""
+    return [copy.deepcopy(rec.data) for held in _HELD for rec in held.records()
+            if records.matches(rec.data, where)]
 
 
 def get(job_id: str) -> dict:

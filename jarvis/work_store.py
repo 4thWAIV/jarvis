@@ -1746,9 +1746,14 @@ def _blockers(row, pieces: list[Piece], decisions: list[Decision],
     return found
 
 
+_HELD = _records.Held(ROOT, types=[TYPE], keep=_is_item)
+"""Every item's document, held and kept current by the engine's notices
+(#210): reading the items again reads no record while none changed."""
+
+
 def _docs() -> list[dict]:
-    """Every item's document, as it is now."""
-    return [r.data for r in _records.scan(ROOT, types=[TYPE]) if _is_item(r.data)]
+    """Every item's document, as it is now (shared: read, never edited)."""
+    return [r.data for r in _HELD.records()]
 
 
 def _doc(item_id: str) -> Optional[dict]:

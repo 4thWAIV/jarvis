@@ -259,6 +259,121 @@ def scan(under: str, *, parent: Optional[str] = None, types: Optional[list[str]]
             return
 
 
+class Held:
+    """The records under `under` (of `types`) held in memory and kept
+    current by the engine's change notices, so a reader that asks again
+    reads nothing while nothing changed (#210: the polling loops, the Work
+    page, the Inbox).
+
+    Loaded once by a streaming scan; after that each `records()` asks the
+    engine only for the changes after the log number it last applied
+    (`uds.changes`, with each item's data): none, and nothing else is read;
+    some, and only those items are replaced or dropped. Notices are applied
+    idempotently by version, so the load and the first look overlap safely,
+    and a write of this process is in the next look (the engine answers up
+    to its latest commit): read your writes. A different engine (a restart
+    that moved it, a test's), a notice that cannot be applied or a failed
+    look reloads the set whole at the next ask.
+
+    The records are shared, never copied: a caller reads them and writes
+    only through `atomic`."""
+
+    LOOK_LIMIT = 500
+
+    def __init__(self, under: str, *, types: Optional[list[str]] = None,
+                 caller: Caller = JARVIS, keep: Optional[Callable[[dict], bool]] = None) -> None:
+        self.under, self.types, self.caller, self.keep = under, types, caller, keep
+        self._lock = threading.RLock()
+        self._held: dict[str, Rec] = {}
+        self._cursor: Optional[int] = None
+        self._engine: Optional[str] = None
+        self.loads = 0                 # whole reads of the set (a test counts them)
+        self.looks = 0                 # asks of the engine for changes
+
+    def _wanted(self, data: dict) -> bool:
+        return self.keep is None or bool(self.keep(data))
+
+    def _load(self) -> None:
+        started = uds().changes(self.caller, 1 << 62, limit=1)["lsn"]
+        held: dict[str, Rec] = {}
+        for rec in scan(self.under, types=self.types, caller=self.caller):
+            if self._wanted(rec.data):
+                held[rec.path] = rec
+        self._held, self._cursor, self._engine = held, started, engine_key()
+        self.loads += 1
+
+    def _look(self) -> None:
+        self.looks += 1
+        while True:
+            body = uds().changes(self.caller, self._cursor, limit=self.LOOK_LIMIT, under=[self.under],
+                                 types=self.types, include=["data"])
+            if body["lsn"] < self._cursor:              # an engine that began again
+                self._load()
+                return
+            for n in body["notices"]:
+                self._apply(n)
+            self._cursor = body["next"]
+            if len(body["changes"]) < self.LOOK_LIMIT:
+                return
+
+    def _apply(self, n: dict) -> None:
+        path = n["path"]
+        now = n.get("new")
+        if n["kind"] == "deleted" or (n["kind"] == "moved" and now is None):
+            self._held.pop(path, None)
+            return
+        held = self._held.get(path)
+        version = int(n.get("version") or 0)
+        if held is not None and held.version >= version:
+            return                                      # a version already held
+        if now is None:                                 # a notice without data: read it
+            rec = get(path, caller=self.caller)
+            if rec is None:
+                self._held.pop(path, None)
+                return
+        else:
+            rec = Rec(path, version, _copy.deepcopy(now), n.get("at"))
+        if self._wanted(rec.data):
+            self._held[path] = rec
+        else:
+            self._held.pop(path, None)
+
+    def current(self) -> dict[str, Rec]:
+        """The records as they are now, by path (do not edit them)."""
+        with self._lock:
+            try:
+                if self._cursor is None or self._engine != engine_key():
+                    self._load()
+                self._look()
+            except Exception:
+                self._cursor = None                     # reloaded at the next ask
+                raise
+            return self._held
+
+    def records(self) -> list[Rec]:
+        return list(self.current().values())
+
+    def reset(self) -> None:
+        with self._lock:
+            self._cursor = None
+
+
+def matches(data: dict, where: Optional[list]) -> bool:
+    """A record's data against `where` as the engine reads it, for the
+    operators JARVIS's own held sets use: `=`, `!=` and `in`."""
+    for field, op, value in where or []:
+        have = data.get(field)
+        if op == "=" and have != value:
+            return False
+        if op == "!=" and have == value:
+            return False
+        if op == "in" and have not in value:
+            return False
+        if op not in ("=", "!=", "in"):
+            raise ValueError(f"held sets answer =, != and in, not {op}")
+    return True
+
+
 def all_of(under: str, **kw) -> list[Rec]:
     return list(scan(under, **kw))
 
