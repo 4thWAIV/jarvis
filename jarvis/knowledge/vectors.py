@@ -92,8 +92,9 @@ BUILD_KEY = b"build"
 # batch of INGEST_BATCH texts on its own one-thread call. Measured on a
 # 16-core Mac with the real model, a 130-section package: 18.2 s on the one
 # rested thread, 8.1 s with one thread and no rest, 4.6 s on two threads,
-# 2.6 s on four, 2.0 s on eight; four is where the gain flattens.
-URGENT_THREADS = 4
+# 2.6 s on four, 2.0 s on eight. Two (2026-12-01): on four the engine sat at
+# 450% CPU and record reads (the Inbox) took 6-14 s while evidence indexed.
+URGENT_THREADS = 2
 # Urgent jobs are queued and nothing urgent has been committed for this
 # long: the watchdog looks again for items that lack vectors, as the start
 # scan does (a stalled build was only ever helped by a restart).

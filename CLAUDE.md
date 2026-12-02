@@ -1916,7 +1916,7 @@ the newest write: a package's whole set at each stage before a newer
 package's), embedded `vectors.URGENT_THREADS` batches at once with no rest
 while any urgent job is queued and back to `lanes.BUILD_SHARE` the moment
 none is (measured on the real model: a 130-section package in 18.2 s
-before, 2.6 s with four threads), and waited for, every item's text and
+before, 4.6 s on the two threads it uses, 2.6 s on four, which held record reads up for seconds), and waited for, every item's text and
 every vector (the item's vectors stream `complete`), judged by progress
 (`package_evidence._wait_for`): it goes on while items are being read or
 completed or the engine commits urgent vectors (`urgent_commits` in

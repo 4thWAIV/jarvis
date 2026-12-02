@@ -513,3 +513,20 @@ def test_what_the_program_reads_back_is_waited_for_by_its_text_only(monkeypatch)
     waiting = pe.not_indexed(list(Uds.items), Uds(), text_only=("/mark/",))
     assert waiting.paths == ["/e/files/a.md", "/e/mark/marked.json"], \
         "raw evidence waits for its vectors; mark output only until its text is read"
+
+
+def test_a_result_holding_fenced_blocks_stays_one_outcome():
+    """A command result with its own ``` blocks is fenced longer than any
+    backtick run in it, so the transcript reader takes it as one outcome
+    and never runs one fence to the end of the file."""
+    from jarvis import evidence_structured as es
+    result = "before\n```python\nprint(1)\n```\nafter"
+    fence = package_gather._fence_for(result)
+    assert fence == "````" and package_gather._fence_for("plain") == "```"
+    text = "\n".join(["# The sending session s", "", "## The commands it ran and their results",
+                      "", "### 1. cat a", "", fence, result, fence, "",
+                      "### 2. cat b", "", "```", "two", "```", ""])
+    outcomes = [f.value for f in es.read_structured("jarvis/sender-session.md",
+                                                    "session_transcript", text)
+                if f.field == "outcome"]
+    assert outcomes == [result, "two"]
