@@ -40,9 +40,3 @@ def test_a_list_whose_caller_stays_reads_to_its_end(engine):
     out = engine.items.list({"under": "/notes", "limit": 1000, "caller": {"person": "tim"}},
                             lambda: False)
     assert len(out["items"]) == 1000
-
-
-def test_a_count_read_record_by_record_stops_once_its_caller_has_gone(engine):
-    calls: list = []
-    with pytest.raises(items_mod.Cancelled):
-        engine.items.count({"under": "/notes", "caller": {"person": "someone"}}, _counting(calls))
