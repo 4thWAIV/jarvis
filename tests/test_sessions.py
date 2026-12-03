@@ -140,15 +140,17 @@ def test_the_roles_have_his_tiers_efforts_and_tools():
     assert {"search_history", "read_history"} <= research
     files = set(roles.FILE_READ_TOOLS)
     tagged = set(roles.EVIDENCE_TOOLS)
-    assert (set(by["author"].tools) == research | files | set(roles.BATCH_SEARCH) | tagged
+    transcript = set(roles.TRANSCRIPT_TOOLS)
+    assert (set(by["author"].tools)
+            == research | files | set(roles.BATCH_SEARCH) | tagged | transcript
             and by["author"].release.writes)
     assert by["author"].release.builtins == ("Write", "Edit"), "it reads with its file tools"
-    assert (set(by["context_owner"].tools) == research | files | tagged
+    assert (set(by["context_owner"].tools) == research | files | tagged | transcript
             == set(by["structure_owner"].tools))
     assert by["context_owner"].kind == by["structure_owner"].kind == "owners"
     assert by["tims_reader"].kind == "tims_reader"
     assert by["editor"].tools == ("knowledge_search", *roles.FILE_READ_TOOLS,
-                                  *roles.EVIDENCE_TOOLS)
+                                  *roles.EVIDENCE_TOOLS, *roles.TRANSCRIPT_TOOLS)
     for name in ("author", "editor", "context_owner", "structure_owner"):
         assert by[name].release.reads_files, name
         assert not {"Read", "Grep", "Glob", "Bash"} & set(by[name].release.builtins), name
@@ -162,9 +164,10 @@ def test_the_roles_have_his_tiers_efforts_and_tools():
 def test_no_role_has_a_sending_command_or_a_tool_the_brain_lacks():
     from jarvis import agent_mcp
     sending = {c.name for c in agent_mcp.COMMANDS} | {s["name"] for s in agent_mcp.PACKAGE_SPECS}
-    from jarvis import evidence_tiers, role_search
+    from jarvis import evidence_tiers, role_search, sender_transcript
     known = ({s["name"] for s in jarvis_mcp.TOOL_SPECS} | set(role_lookups.NAMES)
-             | set(role_files.NAMES) | set(role_search.NAMES) | set(evidence_tiers.NAMES))
+             | set(role_files.NAMES) | set(role_search.NAMES) | set(evidence_tiers.NAMES)
+             | set(sender_transcript.NAMES))
     for role in roles.ROLES.values():
         assert not set(role.tools) & sending, role.name
         assert set(role.tools) <= known, (role.name, set(role.tools) - known)
@@ -190,7 +193,8 @@ def test_a_reading_role_s_server_offers_its_file_tools_over_its_folders(tmp_path
     args = entry["args"]
     assert [args[i + 1] for i, a in enumerate(args) if a == "--read"] == [str(run), str(evidence)]
     names = {s["name"] for s in role_mcp.tool_specs("editor")}
-    assert names == {"knowledge_search", *roles.FILE_READ_TOOLS, *roles.EVIDENCE_TOOLS}
+    assert names == {"knowledge_search", *roles.FILE_READ_TOOLS, *roles.EVIDENCE_TOOLS,
+                     *roles.TRANSCRIPT_TOOLS}
     assert "--evidence" not in args, "no evidence given, none named"
     judge = sessions.BrainChatSession(
         "tims_reader", "R", tmp_path / "j", evidence=evidence,
@@ -347,7 +351,8 @@ def test_a_github_lookup_runs_in_the_role_s_server_never_forwarded(monkeypatch):
 
 def test_a_role_s_tool_server_offers_only_its_tools(monkeypatch):
     names = {s["name"] for s in role_mcp.tool_specs("editor")}
-    assert names == {"knowledge_search", *roles.FILE_READ_TOOLS, *roles.EVIDENCE_TOOLS}
+    assert names == {"knowledge_search", *roles.FILE_READ_TOOLS, *roles.EVIDENCE_TOOLS,
+                     *roles.TRANSCRIPT_TOOLS}
     monkeypatch.setattr(role_mcp, "ROLE", "editor")
     forwarded = []
     monkeypatch.setattr(jarvis_mcp, "_forward",
@@ -355,7 +360,8 @@ def test_a_role_s_tool_server_offers_only_its_tools(monkeypatch):
                         (True, "ok", None))
     listed = role_mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert ([t["name"] for t in listed["result"]["tools"]]
-            == ["knowledge_search", *roles.FILE_READ_TOOLS, *roles.EVIDENCE_TOOLS])
+            == ["knowledge_search", *roles.FILE_READ_TOOLS, *roles.EVIDENCE_TOOLS,
+                *roles.TRANSCRIPT_TOOLS])
     ok, text, _ = role_mcp.call("work_status", {})
     assert not ok and "no tool" in text and not forwarded
     assert role_mcp.call("knowledge_search", {"query": "x"})[0]

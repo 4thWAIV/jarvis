@@ -167,7 +167,8 @@ def test_a_real_package_s_evidence_is_gathered_indexed_and_linked(tmp_path, gh, 
     stored = sorted(str(p.relative_to(place.folder)) for p in place.folder.rglob("*")
                     if p.is_file())
     assert stored == ["files/situation.md", "given/3.md", "handoff.json",
-                      "jarvis/sender-session.md", "jarvis/tim.md", "jarvis/work-item.md",
+                      "jarvis/sender-session-found.md", "jarvis/sender-session.md",
+                      "jarvis/tim.md", "jarvis/work-item.md",
                       "manifest.json", "retrieved/ci_run-99881.md",
                       f"retrieved/commit-{checkout[:10]}.md", "retrieved/pr-171.md"]
     rows = {r.id: r for r in pe.read_manifest(place)}

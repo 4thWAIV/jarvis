@@ -309,7 +309,9 @@ class BrainChatSession:
         path = self.folder / run_report.ROLE_CONFIG / f"{self.role.name}-mcp.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         folders = (self.folder, *self.reads) if self.role.release.reads_files else ()
-        tagged = any(t in roles.EVIDENCE_TOOLS for t in self.role.release.tools)
+        # The tagged evidence tools and the transcript tools read the evidence.
+        tagged = any(t in roles.EVIDENCE_TOOLS + roles.TRANSCRIPT_TOOLS
+                     for t in self.role.release.tools)
         body = {"mcpServers": {roles.SERVER_NAME: role_mcp.entry(
             self.role.name, self.search_log, folders, self.shown,
             self._form_file() if self._answers_by_tool() else None,

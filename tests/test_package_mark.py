@@ -143,7 +143,12 @@ def test_a_real_package_s_evidence_is_typed_read_extracted_marked_and_scored(
     assert ("failed_test", "tests/test_x.py::test_move") in ci
     pr_facts = by_file["retrieved/pr-171.md"]["facts"]
     assert ("file_changed", "x") in {(f["field"], f["value"]) for f in pr_facts}
-    session = {(f["field"], f["value"]) for f in by_file["jarvis/sender-session.md"]["facts"]}
+    # The sender's whole transcript is never marked; what the gather step's
+    # presearch found in it is, as any other file.
+    assert "jarvis/sender-session.md" not in by_file
+    assert types["jarvis/sender-session-found.md"] == es.TRANSCRIPT
+    found = "jarvis/sender-session-found.md"
+    session = {(f["field"], f["value"]) for f in by_file[found]["facts"]}
     assert ("command", "pytest tests/test_work_folders.py -q") in session
 
     # extract_prose: the prose parts of logs and transcripts, for that
@@ -152,7 +157,7 @@ def test_a_real_package_s_evidence_is_typed_read_extracted_marked_and_scored(
     # one), and its marks say so.
     extracted = [f for m in by_file.values() for f in m["facts"] if f["by"] == "extraction"]
     assert extracted and all(f["value"] != "invented" for f in extracted)
-    for fact in by_file["jarvis/sender-session.md"]["facts"]:
+    for fact in by_file[found]["facts"]:
         if fact["by"] == "extraction":
             assert fact["value"] == "12 tests"      # from its final message, its prose part
     asked = [set(_ids(g["text"], "field")) for g in roles.given["extraction"]]
@@ -185,7 +190,7 @@ def test_a_real_package_s_evidence_is_typed_read_extracted_marked_and_scored(
     assert {s for s, m in by_file.items() if m["parts"]} == \
         {s for s, m in by_file.items() if m["prose_file"]} >= {
             "files/situation.md", "jarvis/tim.md", "handoff.json", "retrieved/pr-171.md"}
-    assert not by_file["jarvis/sender-session.md"]["parts"]
+    assert not by_file[found]["parts"]
     assert not by_file["retrieved/ci_run-99881.md"]["parts"]
     description = " ".join(p["segment"] for p in by_file["retrieved/pr-171.md"]["parts"])
     assert description and "diff --git" not in description
@@ -288,8 +293,7 @@ def _units_now(doc: dict) -> dict:
     place = pe.place_of(doc)
     rows = pe.read_manifest(place)
     gathered = pe.gathered_rows(rows)
-    names = {r.stored for r in gathered if r.stored}
-    files = [f for f in package_mark.type_files(place, rows) if f.stored in names]
+    files = package_mark.to_mark(place, rows)
     texts = {f.stored: f.text for f in files}
     return {f.stored: package_mark.unit_of(doc, place, f, gathered, texts) for f in files}
 

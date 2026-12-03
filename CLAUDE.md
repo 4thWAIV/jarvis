@@ -1946,7 +1946,23 @@ decisions and every event), the PRs and CI runs recorded against it (its
 pieces' evidence), the sending session's commands with their results and
 each turn's final message from its own transcript
 (`session_transcript.py`) as
-`jarvis/sender-session.md`, and Tim's record as `jarvis/tim.md`
+`jarvis/sender-session.md`, written turn by turn (`## Turn N, <when it
+began>`, `sender_transcript.py`, from a Claude Code or a Codex transcript)
+and never marked whole (`package_mark.NOT_MARKED`: a long session's measured
+6.7 million characters, its prose 1.69 million, is past the 1,048,576 one
+model call takes; the owner's design, 2026-12-03): once it is indexed the
+gather step searches it (`package_gather.presearch`), by words and by
+meaning, each its own engine search held to it, for each of the handoff's
+questions and the words of its evidence (`tim_terms`), every search at once,
+places each section found in its turn and keeps each turn found with the
+turns just before and after it, the turns found by most searches first,
+within `sender_transcript.FOUND_MAX` (half the smallest model window), a
+turn over `TURN_MAX` cut at a line, in `jarvis/sender-session-found.md`:
+what was searched, every turn found with its time, lines and characters in
+the whole transcript and what found it (one not given for room named so),
+then each excerpt naming its turns and where they are; it is evidence like
+any other (indexed and waited for, marked, on the map, where the whole
+transcript says how to read it), and Tim's record as `jarvis/tim.md`
 (`package_gather.tim_record`, the one writer, gather's;
 written with or without a Work item), from everything he has said (Tim's
 decision, construction-drafts.md), in two parts kept apart. Part 1
@@ -4502,7 +4518,15 @@ the batch search (`search_at_once`) and Write and Edit; the editor the evidence 
 the file tools; the context owner and the structure and decision owner
 the research tools and the file tools; each of them and Tim's reader the
 tagged evidence tools (`roles.EVIDENCE_TOOLS`), Tim's reader nothing else
-(its share, only what Tim knows and had access to, `--share`); retrieval its read tools for Work items, packages,
+(its share, only what Tim knows and had access to, `--share`); the author,
+the editor and the context and structure owners the sending session's
+transcript tools (`roles.TRANSCRIPT_TOOLS`, `sender_transcript.py`:
+`find_in_sender_transcript`, its turns by words, by turn number or by the
+time it was going on, each with its time, lines, characters and the lines
+holding the words; `read_sender_transcript`, turns N to M a page at a time,
+`TURNS_PAGE` turns and `PAGE_CHARS` characters, a longer turn by offset),
+reading the stored transcript through folder_readers, refused to a role
+whose share does not hold it; retrieval its read tools for Work items, packages,
 messages, workflows and runs and its GitHub lookups (`role_lookups.py`:
 lists and searches of pull requests, CI runs, issues and commits, one pull
 request, CI run or issue by its number and a commit by its hash, each
@@ -4603,6 +4627,10 @@ No new npm or Python dependencies. When rendering arbitrary LLM and file content
   package's evidence (its place, manifest, Tim's knowledge states, urgent
   index and links), each typed entry's reader, a session's own transcript
   read by id, and a Work item's own research (see "A package's evidence")
+- `sender_transcript.py` — The sending session's transcript by turn: its
+  layout and turns, the gather step's presearch placed in turns and the
+  found file, and the two tools the author and the swarm read it with (see
+  "A package's evidence")
 - `package_mark.py` / `evidence_structured.py` / `briefing_labels.py` — The
   mark step, what a program reads in the evidence (each file's type, its
   structured facts, its prose), and the 28 labels a briefing is marked with

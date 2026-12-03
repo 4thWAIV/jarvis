@@ -333,6 +333,9 @@ def _tools_note(run: "Run", name: str) -> str:
                     "for the evidence in its tiers, each item tagged")
     if tools & set(roles.FILE_READ_TOOLS):
         said.append(f"read_package_file and search_package_files in {run.place.folder}")
+    if tools & set(roles.TRANSCRIPT_TOOLS):
+        said.append("find_in_sender_transcript and read_sender_transcript for the sending "
+                    "session's whole transcript, by words, turn or time")
     if "knowledge_search" in tools:
         said.append(f"knowledge_search under {run.place.path}")
     if tools & set(roles.BATCH_SEARCH):
@@ -790,10 +793,10 @@ def research_note(run: Run) -> str:
 # the script's form and marking, the research log and the Work item's
 # research (step_cache.code).
 SWARM_CODE = ("jarvis.package_swarm", "jarvis.package_script", "jarvis.script_visuals",
-              "jarvis.working_set", "jarvis.evidence_tiers")
+              "jarvis.working_set", "jarvis.evidence_tiers", "jarvis.sender_transcript")
 # Research's own: the author's turn and the material it is given.
 RESEARCH_CODE = ("jarvis.package_swarm", "jarvis.working_set", "jarvis.evidence_tiers",
-                 "jarvis.work_research")
+                 "jarvis.work_research", "jarvis.sender_transcript")
 
 
 def tool_of(doc: dict, names: tuple[str, ...] = NAMES, more: tuple = (),

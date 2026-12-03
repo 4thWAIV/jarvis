@@ -617,8 +617,9 @@ PIPELINE_CODE = ("jarvis.presentation", "jarvis.presentation_source",
                  "jarvis.presentation_data", "jarvis.deck_capacity",
                  "jarvis.picture_proof", "jarvis.decision_package",
                  "jarvis.layout_spec", "jarvis.make_package")
-# The code that shapes what the author and the reviewers write.
-DECK_CODE = ("jarvis.package_deck", "jarvis.script_visuals")
+# The code that shapes what the author and the reviewers write (the
+# transcript tools among their tools, sender_transcript.py).
+DECK_CODE = ("jarvis.package_deck", "jarvis.script_visuals", "jarvis.sender_transcript")
 
 
 def format_digest() -> str:

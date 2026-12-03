@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from jarvis import data_paths, records
+from jarvis.evidence_structured import SENDER_SESSION_FOUND  # noqa: F401 - one spelling
 from jarvis.knowledge import paths as item_paths
 
 FILES, RETRIEVED, GIVEN, JARVIS, SENDER_ANSWERS = (

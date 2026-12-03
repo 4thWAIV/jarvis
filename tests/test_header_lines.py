@@ -506,6 +506,12 @@ EXEMPT = {
         "it writes Part 2 of Tim's record, what he said elsewhere, and any search that could not "
         "be made, into the package's evidence file jarvis/tim.md, read by the package's steps as "
         "material; never a brain header, never said"),
+    "package_gather.presearch": (
+        "it writes the turns the engine's search found in the sending session's transcript, "
+        "with the turns around them and what found each, into the package's evidence file "
+        "jarvis/sender-session-found.md, read by the package's steps as material; its log line "
+        "is counts only; never a brain header, never said. Driven by "
+        "tests/test_sender_transcript.py"),
     "session_transcript.find": (
         "it returns the path of a session's own transcript, found by its id; nothing it reads is printed, said or put in a header"),
     "work_research.markdown": (

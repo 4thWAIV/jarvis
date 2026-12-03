@@ -57,6 +57,11 @@ SENDER = "sender_request"
 BACKGROUND = "background"
 # A score counts at this or more (the marking and classification floor).
 BEARS = 0.5
+# What the map says of the sending session's whole transcript, kept and
+# never marked (package_mark.NOT_MARKED).
+TRANSCRIPT_NOTE = ("the sending session's whole transcript, never marked whole: what JARVIS "
+                   "found in it is jarvis/sender-session-found.md; read the rest with "
+                   "find_in_sender_transcript and read_sender_transcript")
 # A page of items a tool gives, and the characters of a tagged window.
 ITEMS_PAGE = 100
 WINDOW_CHARS = 48 * 1024
@@ -309,6 +314,8 @@ class Evidence:
                 entry["tiers"] = counts([i for i in tiered if i.file == f.stored])
             else:
                 entry["tiers"] = None
+                if f.stored == pe.SENDER_SESSION:
+                    entry["not_marked"] = TRANSCRIPT_NOTE
             files.append(entry)
         questions = [{"question": q, "asks": self.asks.get(q) or q,
                       "tiers": counts([i for i in tiered if q in i.questions])}
