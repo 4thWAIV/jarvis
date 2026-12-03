@@ -29,7 +29,9 @@ import {
 // main.knowledge.index.serves: "{kinds}: {paths}", kinds and property paths, no words of its own.
 // left.fields.choice.{fahrenheit,celsius,chrome,firefox}, left.field.https: a unit's or a
 // product's own name, the same in both.
-const SAME_IN_BOTH = new Set<string>(["units.megabytes", "left.brains.engines.model", "right.subsystem.said.teamError", "left.updates.prName",
+// left.brains.engines.level.{2,3}: a level's number alone, the same in both.
+const SAME_IN_BOTH = new Set<string>(["units.megabytes", "left.brains.engines.level.2",
+                                      "left.brains.engines.level.3", "right.subsystem.said.teamError", "left.updates.prName",
                                       "main.conversation.overlapLead", "main.knowledge.index.serves",
                                       "left.fields.choice.fahrenheit", "left.fields.choice.celsius",
                                       "left.fields.choice.chrome", "left.fields.choice.firefox", "left.field.https",

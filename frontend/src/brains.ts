@@ -51,9 +51,11 @@ const REFUSALS: Record<string, (values: Record<string, string>) => string> = {
   "default-first": () => t("left.brains.refused.defaultFirst"),
   "not-added": (v) => t("left.brains.refused.notAdded", { name: v.name ?? v.engine ?? "" }),
   "unknown-kind": () => t("left.brains.engines.refused.unknownKind"),
-  "unknown-pick": () => t("left.brains.engines.refused.unknownPick"),
+  "unknown-provider": () => t("left.brains.engines.refused.unknownProvider"),
   "unknown-engine": () => t("left.brains.engines.refused.unknownEngine"),
-  "no-such-model": (v) => t("left.brains.engines.refused.noSuchModel", { model: v.model ?? "" }),
+  "unknown-level": () => t("left.brains.engines.refused.unknownLevel"),
+  "owners-only": () => t("left.brains.engines.refused.ownersOnly"),
+  "nothing-to-change": () => t("left.brains.engines.refused.nothingToChange"),
 };
 
 async function refusal(res: Response): Promise<Error> {
@@ -97,29 +99,43 @@ export function activeBrain(cards: BrainCard[] | null): string | null {
   return cards?.find((b) => b.active)?.name ?? null;
 }
 
-// ── which engine each kind of agent goes on (engine_choice.py) ───────────
+// ── which brain and level each kind of agent goes on (engine_choice.py) ──
 
 export type EngineKind = "package_author" | "run" | "build" | "agent_package" | "editor" | "owners"
   | "tims_reader" | "retrieval" | "marking" | "classification" | "extraction"
   | "summarization";
-/** Every kind, in engine_choice.KINDS's order. */
-export const ENGINE_KINDS: EngineKind[] = ["package_author", "run", "build", "agent_package",
-  "editor", "owners", "tims_reader", "retrieval", "marking", "classification",
-  "extraction", "summarization"];
+/** Every kind, in the order Settings lists them (the approved picture). */
+export const ENGINE_KINDS: EngineKind[] = ["package_author", "editor", "tims_reader", "owners",
+  "retrieval", "marking", "classification", "summarization", "extraction", "run", "build",
+  "agent_package"];
 export type Engine = "claude" | "codex";
+/** Where a kind's brain comes from: the asker's, a brain, the least
+ *  stressed, or (the owners only) the other brain from the author's. */
+export type EngineProvider = "requester" | "claude" | "codex" | "least_stress" | "other_than_author";
+export type EngineLevel = "default" | 1 | 2 | 3 | 4;
+export const ENGINE_LEVELS = [1, 2, 3, 4] as const;
 
 export interface EngineSetting {
-  pick: "fixed" | "requester" | "least_stress";
-  engine?: Engine;
-  model?: string | null;
+  provider: EngineProvider;
+  level: EngineLevel;
+}
+
+/** What a kind runs on now: a brain and a level (never a model), and why
+ *  (its row's brain, or `override` when the stress switch moved it). */
+export interface EngineNow {
+  engine: Engine;
+  level: number;
+  why: EngineProvider | "override";
 }
 
 export interface EngineSettings {
   kinds: Record<EngineKind, EngineSetting>;
   kinds_order: EngineKind[];
+  /** Each kind's Default level. */
+  default_levels: Record<EngineKind, number>;
+  now: Record<EngineKind, EngineNow>;
+  /** The stress switch: move off a brain behind its pace, keeping the level. */
   override_stressed: boolean;
-  /** A package's owners on the other brain from its author's (ignored with one brain). */
-  owners_other_brain: boolean;
   /** Each brain JARVIS has, with its plus/minus against its pace this week. */
   engines: { engine: Engine; provider: string; ahead: number | null; stressed: boolean }[];
   least_stressed: Engine | null;
@@ -134,11 +150,10 @@ export async function readEngines(): Promise<EngineSettings> {
   return (await res.json()) as EngineSettings;
 }
 
-/** One kind's setting, the override or the owners' brain; the settings as they now stand. */
-export async function changeEngines(change: { kind: EngineKind; pick: EngineSetting["pick"];
-                                              engine?: Engine; model?: string | null }
-                                     | { override_stressed: boolean }
-                                     | { owners_other_brain: boolean }): Promise<EngineSettings> {
+/** One kind's brain or level, or the stress switch; the settings as they now stand. */
+export async function changeEngines(change: { kind: EngineKind; provider?: EngineProvider;
+                                              level?: EngineLevel }
+                                     | { override_stressed: boolean }): Promise<EngineSettings> {
   const res = await fetch("/api/settings/engines", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) });
   if (!res.ok) throw await refusal(res);

@@ -15,18 +15,24 @@
  * start choice and Remove as parts; each Add button is one too
  * (SettingsRow.tsx).
  *
- * Below the cards, which engine each kind of agent JARVIS starts goes on
- * (engine_choice.py, /api/settings/engines; the brain's engine_settings and
- * set_engine_setting are the same): a brain and one of its models, the same
- * as the agent asking, or the least in token stress, and whether a brain in
- * token stress gives way. Token stress is each brain's plus or minus against
- * its pace this week, shown beside it.
+ * Below the cards, which brain and level each kind of agent JARVIS starts
+ * goes on (engine_choice.py, /api/settings/engines; the brain's
+ * engine_settings and set_engine_setting are the same; the approved
+ * picture, model-selection/settings-mockup.html): each brain's plus or
+ * minus against its pace this week, the one switch that moves an agent off
+ * a brain in token stress keeping its level, and a table of every kind with
+ * its brain (the same as the asker, Claude, Codex, the least token stress,
+ * and for the owners the other brain from the author's), its level
+ * (Default, which names its number, or 1 to 4) and what runs right now, by
+ * brain and level and why. No model is named: a level is the newest model
+ * of its family on that brain (model_tiers).
  */
 
 import { useState } from "react";
-import { addBrain, brainsChanged, brainsMayHaveChanged, changeEngines, ENGINE_KINDS, ENGINE_PROVIDER, listBrains,
-         readEngines, removeBrain, setDefault, setModel, startSignIn, type BrainCard, type BrainCheck,
-         type Engine, type EngineKind, type EngineSetting, type EngineSettings } from "./brains";
+import { addBrain, brainsChanged, brainsMayHaveChanged, changeEngines, ENGINE_KINDS, ENGINE_LEVELS,
+         ENGINE_PROVIDER, listBrains, readEngines, removeBrain, setDefault, setModel, startSignIn,
+         type BrainCard, type BrainCheck, type Engine, type EngineKind, type EngineLevel,
+         type EngineProvider, type EngineSetting, type EngineSettings } from "./brains";
 import { useLiveRead } from "./liveRead";
 import { useT, type Translate } from "./locale";
 import { PROVIDERS } from "./providers";
@@ -93,15 +99,10 @@ const KIND_ITEM: Record<EngineKind, SettingsItem> = {
   summarization: "engineSummarization",
 };
 
-/** A setting as one select's value, and back. */
-function settingValue(setting: EngineSetting): string {
-  return setting.pick === "fixed" ? `fixed:${setting.engine}:${setting.model ?? ""}` : setting.pick;
-}
-
-function settingOf(value: string): EngineSetting {
-  if (!value.startsWith("fixed:")) return { pick: value as EngineSetting["pick"] };
-  const [, engine, model] = value.split(":");
-  return { pick: "fixed", engine: engine as Engine, model: model || null };
+/** The order Settings lists the kinds in: the approved picture's, as
+ *  brains.ts gives it, whatever order the server keeps them in. */
+function listed(order: EngineKind[]): EngineKind[] {
+  return [...ENGINE_KINDS.filter((k) => order.includes(k)), ...order.filter((k) => !ENGINE_KINDS.includes(k))];
 }
 
 function EngineChoices({ cards }: { cards: BrainCard[] }) {
@@ -114,94 +115,154 @@ function EngineChoices({ cards }: { cards: BrainCard[] }) {
   // moves when they arrive (a section scrolled to stays in view).
   const settings = read ?? waiting(cards);
   const overrideUi = useSettingsItem("engineOverride", t("left.brains.engines.override"));
-  const ownersUi = useSettingsItem("engineOwnersOtherBrain", t("left.brains.engines.ownersOtherBrain"));
   const title = (engine: Engine) =>
     cards.find((c) => c.name === ENGINE_PROVIDER[engine])?.title ?? engine;
   const change = (work: Promise<EngineSettings>) =>
     work.then((next) => { setShown(next); setProblem(null); })
       .catch((e: Error) => setProblem(e.message));
+  const engines = (Object.keys(ENGINE_PROVIDER) as Engine[])
+    .filter((engine) => cards.some((c) => c.name === ENGINE_PROVIDER[engine]));
   return (
     <div className="brain-engines">
       <h4>{t("left.brains.engines.heading")}</h4>
       {problem && <p className="settings-hint read-failure">{problem}</p>}
-      {settings.kinds_order.map((kind) => (
-        <EngineKindRow key={kind} kind={kind} setting={settings.kinds[kind]} cards={cards}
-                       title={title} disabled={!read}
-                       onChange={(next) => change(changeEngines({ kind, ...next }))} />
-      ))}
-      <SettingsRow label={t("left.brains.engines.override")} labelRef={overrideUi.part("label")}
-                   htmlFor="engine-override">
-        <input id="engine-override" type="checkbox" data-ui-action="domain" ref={overrideUi.whole}
-               disabled={!read}
-               checked={settings.override_stressed}
-               onChange={(e) => change(changeEngines({ override_stressed: e.target.checked }))} />
-      </SettingsRow>
-      <SettingsRow label={t("left.brains.engines.ownersOtherBrain")} labelRef={ownersUi.part("label")}
-                   htmlFor="engine-owners-other-brain">
-        <input id="engine-owners-other-brain" type="checkbox" data-ui-action="domain"
-               ref={ownersUi.whole} disabled={!read}
-               checked={settings.owners_other_brain}
-               onChange={(e) => change(changeEngines({ owners_other_brain: e.target.checked }))} />
-      </SettingsRow>
+      <div className="engine-paces">
+        {settings.engines.map((e) => (
+          <p key={e.engine} className="engine-pace">
+            <b>{title(e.engine)}</b>{" "}
+            {e.ahead === null
+              ? t("left.brains.engines.notMeasured")
+              : <>{t("left.brains.engines.thisWeek")}{" "}
+                  <span className={e.stressed ? "engine-pace-behind" : "engine-pace-ahead"}>
+                    {(e.ahead > 0 ? "+" : "") + e.ahead.toFixed(1)}</span>
+                  {e.stressed && <> {t("left.brains.engines.inStress")}</>}</>}
+          </p>
+        ))}
+        <p className="settings-hint">{t("left.brains.engines.paceHint")}</p>
+      </div>
+      <div className="engine-switch-row">
+        <button id="engine-override" type="button" role="switch" className="engine-switch"
+                data-ui-action="domain" ref={overrideUi.whole} disabled={!read}
+                aria-checked={settings.override_stressed}
+                aria-labelledby="engine-override-label"
+                onClick={() => change(changeEngines({ override_stressed: !settings.override_stressed }))} />
+        <div>
+          <b id="engine-override-label" ref={overrideUi.part("label")}>
+            {t("left.brains.engines.override")}</b>
+          <p className="settings-hint">{t("left.brains.engines.overrideHint")}</p>
+        </div>
+      </div>
+      <table className="engine-table">
+        <thead>
+          <tr>
+            <th>{t("left.brains.engines.column.kind")}</th>
+            <th>{t("left.brains.engines.column.brain")}</th>
+            <th>{t("left.brains.engines.column.level")}</th>
+            <th>{t("left.brains.engines.column.now")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {listed(settings.kinds_order).map((kind) => (
+            <EngineKindRow key={kind} kind={kind} settings={settings} engines={engines}
+                           title={title} disabled={!read}
+                           onChange={(next) => change(changeEngines({ kind, ...next }))} />
+          ))}
+        </tbody>
+      </table>
+      <p className="settings-hint">{t("left.brains.engines.askerHint")}</p>
       {settings.engines.length < 2 && (
         <p className="settings-hint">{t("left.brains.engines.ownersOneBrain")}</p>
       )}
-      <p className="settings-hint">
-        {settings.engines.map((e) => e.ahead === null
-          ? t("left.brains.engines.notMeasured", { brain: title(e.engine) })
-          : t(e.stressed ? "left.brains.engines.stressed" : "left.brains.engines.pace",
-              { brain: title(e.engine), ahead: (e.ahead > 0 ? "+" : "") + e.ahead.toFixed(1) }))
-          .join(" ")}
-      </p>
     </div>
   );
 }
 
-/** The settings' shape before they are read: every kind, every brain the
- *  cards show, nothing measured. */
+/** The settings' shape before they are read: every kind on its Default,
+ *  every brain the cards show, nothing measured. */
 function waiting(cards: BrainCard[]): EngineSettings {
   const kinds_order = ENGINE_KINDS;
+  const engines = (Object.keys(ENGINE_PROVIDER) as Engine[])
+    .filter((engine) => cards.some((c) => c.name === ENGINE_PROVIDER[engine]));
+  const first: Engine = engines[0] ?? "claude";
   return {
-    kinds: Object.fromEntries(kinds_order.map((k) => [k, { pick: "requester" }])) as
+    kinds: Object.fromEntries(kinds_order.map((k) => [k, { provider: "requester", level: "default" }])) as
       Record<EngineKind, EngineSetting>,
-    kinds_order, override_stressed: false, owners_other_brain: false, least_stressed: null,
-    engines: (Object.keys(ENGINE_PROVIDER) as Engine[])
-      .filter((engine) => cards.some((c) => c.name === ENGINE_PROVIDER[engine]))
-      .map((engine) => ({ engine, provider: ENGINE_PROVIDER[engine], ahead: null, stressed: false })),
+    kinds_order,
+    default_levels: Object.fromEntries(kinds_order.map((k) => [k, 3])) as Record<EngineKind, number>,
+    now: Object.fromEntries(kinds_order.map((k) => [k, { engine: first, level: 3, why: "requester" }])) as
+      EngineSettings["now"],
+    override_stressed: false, least_stressed: null,
+    engines: engines.map((engine) => ({ engine, provider: ENGINE_PROVIDER[engine], ahead: null, stressed: false })),
   };
 }
 
-function EngineKindRow({ kind, setting, cards, title, disabled, onChange }: {
+/** Why a kind runs where it does now, in the reader's words. */
+function nowWhy(t: Translate, kind: EngineKind, settings: EngineSettings,
+                title: (engine: Engine) => string): string {
+  const now = settings.now[kind];
+  const provider = settings.kinds[kind].provider;
+  const author = settings.now.package_author?.engine;
+  const why = provider === "other_than_author"
+    ? t("left.brains.engines.why.other_than_author", { brain: author ? title(author) : "" })
+    : t(`left.brains.engines.why.${provider}`);
+  if (now.why !== "override") return why;
+  const from = settings.engines.find((e) => e.engine !== now.engine);
+  return `${why}; ${t("left.brains.engines.why.moved", { brain: from ? title(from.engine) : "" })}`;
+}
+
+function EngineKindRow({ kind, settings, engines, title, disabled, onChange }: {
   kind: EngineKind;
-  setting: EngineSetting;
-  cards: BrainCard[];
+  settings: EngineSettings;
+  engines: Engine[];
   title: (engine: Engine) => string;
   disabled: boolean;
-  onChange: (setting: EngineSetting) => void;
+  onChange: (change: { provider?: EngineProvider; level?: EngineLevel }) => void;
 }) {
   const t = useT();
   const label = t(`left.brains.engines.kind.${kind}`);
   const ui = useSettingsItem(KIND_ITEM[kind], label);
-  const engines = (Object.keys(ENGINE_PROVIDER) as Engine[])
-    .filter((engine) => cards.some((c) => c.name === ENGINE_PROVIDER[engine]));
+  const setting = settings.kinds[kind];
+  const now = settings.now[kind];
+  const providers: EngineProvider[] = [
+    ...(kind === "owners" ? ["other_than_author" as const] : []),
+    "requester", ...engines, "least_stress"];
+  // A brain the row names that is no longer added is still shown as set.
+  if (!providers.includes(setting.provider)) providers.push(setting.provider);
   return (
-    <SettingsRow label={label} labelRef={ui.part("label")} htmlFor={`engine-${kind}`}>
-      <select id={`engine-${kind}`} data-ui-action="domain" ref={ui.whole} disabled={disabled}
-              value={settingValue(setting)} onChange={(e) => onChange(settingOf(e.target.value))}>
-        <option value="requester">{t("left.brains.engines.requester")}</option>
-        <option value="least_stress">{t("left.brains.engines.leastStress")}</option>
-        {engines.map((engine) => {
-          const card = cards.find((c) => c.name === ENGINE_PROVIDER[engine]);
-          return [
-            <option key={`${engine}:`} value={`fixed:${engine}:`}>
-              {t("left.brains.engines.defaultModel", { brain: title(engine) })}</option>,
-            ...(card?.models ?? []).map((model) => (
-              <option key={`${engine}:${model}`} value={`fixed:${engine}:${model}`}>
-                {t("left.brains.engines.model", { brain: title(engine), model })}</option>)),
-          ];
-        })}
-      </select>
-    </SettingsRow>
+    <tr>
+      <td><label ref={ui.part("label")} htmlFor={`engine-${kind}`}>{label}</label></td>
+      <td>
+        <select id={`engine-${kind}`} data-ui-action="domain" ref={ui.whole} disabled={disabled}
+                value={setting.provider}
+                onChange={(e) => onChange({ provider: e.target.value as EngineProvider })}>
+          {providers.map((p) => (
+            <option key={p} value={p}>
+              {p === "claude" || p === "codex" ? title(p) : t(`left.brains.engines.provider.${p}`)}
+            </option>))}
+        </select>
+      </td>
+      <td>
+        <select data-ui-action="domain" ref={ui.part("level")} disabled={disabled}
+                aria-label={t("left.brains.engines.levelOf", { kind: label })}
+                value={String(setting.level)}
+                onChange={(e) => onChange({ level: e.target.value === "default" ? "default"
+                                                     : Number(e.target.value) as EngineLevel })}>
+          <option value="default">
+            {t("left.brains.engines.level.default", { level: String(settings.default_levels[kind]) })}
+          </option>
+          {ENGINE_LEVELS.map((level) => (
+            <option key={level} value={String(level)}>{t(`left.brains.engines.level.${level}`)}</option>))}
+        </select>
+      </td>
+      <td ref={ui.part("now")}>
+        <span className={`engine-now engine-now-${now.engine}`}>
+          {t("left.brains.engines.now", { brain: title(now.engine), level: String(now.level) })}
+        </span>
+        <span className={now.why === "override" ? "engine-why moved" : "engine-why"}>
+          {nowWhy(t, kind, settings, title)}
+        </span>
+      </td>
+    </tr>
   );
 }
 
