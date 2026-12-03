@@ -526,9 +526,6 @@ EXEMPT = {
         "it reads the mark step's own marks of one evidence file (ids, words, positions and "
         "scores) into the items a package role session reads through its tagged tools; never a "
         "brain header, never said"),
-    "evidence_tiers.tier_of": (
-        "it gives an evidence item one of three fixed tier words from its labels, questions and "
-        "state; it builds no text from anyone's words"),
     "evidence_tiers.tagged": (
         "it gives a labelled evidence file to a package role session on its own tool server, "
         "each marked item inside a tagged element with its tier, labels, scores and state; never "
