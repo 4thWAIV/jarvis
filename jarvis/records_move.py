@@ -272,29 +272,47 @@ class Gate:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] not in ("http", "websocket") or ready() or not _gated(scope):
+        st = held(scope)
+        if st is None:
             return await self.app(scope, receive, send)
-        st = status()
-        if st["state"] == FAILED and _retry_from_page(scope):
-            return await self.app(scope, receive, send)
-        if scope["type"] == "websocket":
-            await receive()                   # the connect
-            await send({"type": "websocket.close", "code": 1013,
-                        "reason": "records move failed" if st["state"] == FAILED
-                        else "records opening" if st["kind"] == OPEN_KIND else "records moving"})
-            return
-        error = ("records_move_failed" if st["state"] == FAILED
-                 else "records_opening" if st["kind"] == OPEN_KIND else "records_moving")
-        detail = ("JARVIS is opening its records; try again shortly."
-                  if st["state"] != FAILED and st["kind"] == OPEN_KIND
-                  else "JARVIS is moving its records into the new engine; try again shortly."
-                  if st["state"] != FAILED
-                  else f"JARVIS could not open its records: {st['reason']}" if st["cause"] == ENGINE
-                  else f"JARVIS could not start on its records: {st['reason']}" if st["cause"] == START
-                  else f"JARVIS's records could not be moved: {st['reason']}")
-        retry = str(max(5, int(st["left"] or 5)))
-        await JSONResponse({"error": error, "detail": detail, "move": st}, status_code=503,
-                           headers={"Retry-After": retry})(scope, receive, send)
+        await answer(st, scope, receive, send)
+
+
+def held(scope) -> Optional[dict]:
+    """The move's status when the gate answers this request itself (the
+    records not ready and its route needs them), else None. web_auth asks
+    it before it checks an agent's signature, so a signed request in that
+    window has the gate's answer, never a refusal of a key the records
+    have not yet given it (agent_record.CACHE)."""
+    if scope.get("type") not in ("http", "websocket") or ready() or not _gated(scope):
+        return None
+    st = status()
+    if st["state"] == FAILED and _retry_from_page(scope):
+        return None
+    return st
+
+
+async def answer(st: dict, scope, receive, send) -> None:
+    """The gate's answer while the records are not ready: 503 (a socket
+    closed 1013) with the reason, from the move's status `st`."""
+    if scope["type"] == "websocket":
+        await receive()                   # the connect
+        await send({"type": "websocket.close", "code": 1013,
+                    "reason": "records move failed" if st["state"] == FAILED
+                    else "records opening" if st["kind"] == OPEN_KIND else "records moving"})
+        return
+    error = ("records_move_failed" if st["state"] == FAILED
+             else "records_opening" if st["kind"] == OPEN_KIND else "records_moving")
+    detail = ("JARVIS is opening its records; try again shortly."
+              if st["state"] != FAILED and st["kind"] == OPEN_KIND
+              else "JARVIS is moving its records into the new engine; try again shortly."
+              if st["state"] != FAILED
+              else f"JARVIS could not open its records: {st['reason']}" if st["cause"] == ENGINE
+              else f"JARVIS could not start on its records: {st['reason']}" if st["cause"] == START
+              else f"JARVIS's records could not be moved: {st['reason']}")
+    retry = str(max(5, int(st["left"] or 5)))
+    await JSONResponse({"error": error, "detail": detail, "move": st}, status_code=503,
+                       headers={"Retry-After": retry})(scope, receive, send)
 
 
 def _gated(scope) -> bool:

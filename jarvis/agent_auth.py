@@ -34,6 +34,8 @@ REPLAYED = "That request was already received once."
 BAD = "That request's signature does not check."
 BODY = "That request's body is not the one it signed."
 MALFORMED = "That request's JARVIS-Signature header is malformed."
+KEYS_LOADING = ("JARVIS is still reading its agents' keys from its records; try again "
+                "shortly.")
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,9 @@ class Checked:
     key: Optional[agent_key_store.AgentKey] = None
     principal: str = ""
     refused: str = ""
+    # The keys could not be read (the records not open yet): nothing is
+    # proven or refused about the key, and the request is answered 503.
+    unavailable: bool = False
 
 
 def _fresh_nonce(fingerprint: str, nonce: str, now: float) -> bool:
@@ -72,7 +77,9 @@ def check(authorization: str, method: str, path: str, query: str, host: str, bod
     try:
         key = agent_key_store.get(fields["key"])
     except Exception:
-        key = None
+        # The keys are records: one that cannot be read now is unknown, not
+        # absent (never UNKNOWN, which holds the request and tells Tim).
+        return Checked(refused=KEYS_LOADING, unavailable=True)
     if key is None:
         return Checked(refused=UNKNOWN)
     text = agent_keys.request_text(method, path, query, host or "", fields["created"],

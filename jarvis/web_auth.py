@@ -688,6 +688,8 @@ async def _signed(scope: dict, receive):
     query = (scope.get("query_string") or b"").decode("latin-1")
     checked = await asyncio.to_thread(agent_auth.check, _header(scope, b"authorization"),
                                       method, path, query, _header(scope, b"host") or "", body)
+    if checked.unavailable:
+        return receive, (503, checked.refused)  # the keys not read yet: never "not held"
     scope[SIGNED_KEY] = checked.key.fingerprint if checked.key else None
     judged = agent_rights.WEBSOCKET if websocket else method
     changes = websocket or method in MUTATING_METHODS
@@ -748,11 +750,20 @@ class OriginGuard:
             return
         if kind in ("http", "websocket") and agent_keys.is_signed(
                 _header(scope, b"authorization")):
+            # While the records open or move, the records gate's answer
+            # (503, the reason) comes before the signature is checked: the
+            # keys are records, so until they are open no key is "not held".
+            from jarvis import records_move
+            moving = records_move.held(scope)
+            if moving is not None:
+                await records_move.answer(moving, scope, receive, send)
+                return
             receive, refused = await _signed(scope, receive)
             if refused is not None:
                 self._log_refusal(scope, f"{kind} (signature)")
                 if kind == "websocket":
-                    await send({"type": "websocket.close", "code": 1008})
+                    await send({"type": "websocket.close",
+                                "code": 1013 if refused[0] == 503 else 1008})
                 else:
                     await JSONResponse(status_code=refused[0],
                                        content={"error": refused[1]})(scope, receive, send)

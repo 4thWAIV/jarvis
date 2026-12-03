@@ -430,8 +430,8 @@ EXEMPT = {
         "it compares the move manifest's state and schema with the SQLite file's own; the report "
         "names tables and keys for the `python -m jarvis.knowledge verify` command's terminal, "
         "never a brain header or speech"),
-    "records_move.__call__": (
-        "the records move's gate reads its own status (state, step, the failure's reason, which is "
+    "records_move.answer": (
+        "the records move's gate answer reads its own status (state, step, the failure's reason, which is "
         "JARVIS's own exception text from the move kit) to answer a route 503 with JSON; no "
         "session's words are in it, and it is never a brain header or speech"),
     "records_move.said": (

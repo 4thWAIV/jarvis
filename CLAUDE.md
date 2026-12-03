@@ -101,8 +101,11 @@ presents as "the UI is up but nothing works" rather than as an error.
   starts everything that needs the records (`server._start_on_records`)
   once it is done; meanwhile `records_move.Gate` answers every `/api`,
   `/ws` and `/internal` route but `/api/health`, `/api/records/move` and
-  the language setting 503 (a socket closed 1013) with the reason, and the
-  page covers the workspace with `RecordsMove.tsx` (loading again once moved): the step
+  the language setting 503 (a socket closed 1013) with the reason (an
+  agent's signed request too: `web_auth.OriginGuard` asks
+  `records_move.held` before it checks the signature and answers with the
+  gate's `records_move.answer`, since its key is a record not read yet),
+  and the page covers the workspace with `RecordsMove.tsx` (loading again once moved): the step
   (`records_cutover.STEPS`), the time left by the plan
   (`records_cutover.plan`: rows times `STEP_SEC_PER_ROW`, measured) and
   that stopping is safe; a failed move or start leaves the server up
@@ -230,7 +233,10 @@ JARVIS-Signature key=, created=, nonce=, body=, sig=` over
 digest) are checked by `agent_auth.check` from the gate
 (`web_auth._signed`): within `FRESH_SEC` (60 s), a nonce not seen in 120 s,
 the whole body (at most 34 MB, a 25 MB package in base64) matching its digest before the route runs,
-the key onboarded and live, then `agent_rights.allows`. A signed read by a
+the key onboarded and live, then `agent_rights.allows`. Keys that cannot
+be read yet (`agent_key_store.get` raising) are 503 `agent_auth.KEYS_LOADING`
+(`Checked.unavailable`), never "not held" and never held for Tim; while the
+records open or move the records gate answers first (see "Records"). A signed read by a
 key JARVIS holds goes on (`agent_key status` reads `GET
 /api/agent-keys/mine`). The principal (`agent:<session id>`) is
 `web_auth.principal`, recorded by `reporters.recorded` and shown by its one
