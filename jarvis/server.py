@@ -4117,6 +4117,11 @@ class RunRequest(BaseModel):
     project_name: str = ""
     resume_from: str | None = None
     timeout_sec: float = 0
+    # What the caller named for this one run, kept as asked exactly as the
+    # brain's spawn_run keeps them (`_engine_for`); with neither, Settings,
+    # Brains' choice for agent runs (engine_choice, kind "run") decides.
+    engine: str = ""
+    model: str = ""
 
 
 @app.get("/api/runs/stats")
@@ -9817,8 +9822,7 @@ async def tool_run_package_agent(args: dict) -> str:
     try:
         run_id = await run_executor_instance.spawn(
             compose_run_prompt(brief + _handed_text(handed)), package.id, str(package.folder),
-            "voice", package_id=package.id, **_on_engine(choice.engine),
-            **({"model": choice.model} if choice.model else {}))
+            "voice", package_id=package.id, **_on_choice(choice))
     except Exception as e:
         log.error(f"run_package_agent failed for {package.id}: {e}", exc_info=True)
         return f"I couldn't start {package.id}, sir."
@@ -18280,9 +18284,14 @@ async def api_create_run(req: RunRequest):
         return JSONResponse(
             status_code=400,
             content={"error": "project_name must be an ordinary name"})
+    # The engine and model: the same choice the brain's spawn_run makes,
+    # by the same function.
+    choice, problem = _engine_for("run", {"engine": req.engine, "model": req.model})
+    if choice is None:
+        return JSONResponse(status_code=400, content={"error": problem})
     run_id = await run_executor_instance.spawn(
         req.prompt, name, req.project_path, "api",
-        resume_from=req.resume_from, timeout_sec=req.timeout_sec)
+        resume_from=req.resume_from, timeout_sec=req.timeout_sec, **_on_choice(choice))
     return {"run_id": run_id, "status": "spawned"}
 
 
@@ -18321,6 +18330,12 @@ def _on_engine(engine: Optional[str]) -> dict:
     return {"engine": engine} if engine and engine != "claude" else {}
 
 
+def _on_choice(choice: engine_choice.Choice) -> dict:
+    """An engine choice (`_engine_for`) as `spawn`'s keywords: its engine
+    as `_on_engine` gives it, and its model only when it names one."""
+    return {**_on_engine(choice.engine), **({"model": choice.model} if choice.model else {})}
+
+
 async def _retry_run(original: dict, origin: str) -> tuple[Optional[str], Optional[str]]:
     """Run a finished run's prompt again, resuming from it, for the page's
     retry route and the brain's `retry_run` alike: (the new run's id, None),
@@ -18346,10 +18361,12 @@ async def _retry_run(original: dict, origin: str) -> tuple[Optional[str], Option
         if problem:
             return None, problem
     # The same engine it ran on: a run is picked up where it left off,
-    # which only its own engine can do.
+    # which only its own engine can do; and the model it ran on (as it
+    # recorded it), never Settings' choice of now.
     new_id = await run_executor_instance.spawn(
         original["prompt"], original["project_name"], path, origin,
         resume_from=original["id"], folder_id=folder_id,
+        **({"model": original["requested_model"]} if original.get("requested_model") else {}),
         package_id=original.get("package_id"), **_bound(binding),
         **_on_engine(original.get("engine")))
     return new_id, None

@@ -4277,9 +4277,14 @@ folder run re-checked through the folder service.
 ## Which engine each kind of agent goes on
 His design (`engine_choice.py`): every kind of agent JARVIS starts has its
 own "preferred provider and model": the package author (make_package's
-fresh author, `package_author.author`), agent runs (`spawn_run`), builds
-(`start_build`) and agent packages (`run_package_agent`); a retry keeps its
-run's own engine. Each is a brain and one of its models (`fixed`; no model is
+fresh author, `package_author.author`), agent runs (`spawn_run`, and the
+runs route, `POST /api/runs`, whose optional `engine` and `model` are kept
+as the tools' are: both through the one `server._engine_for`, kind `run`,
+given to `spawn` by `_on_choice`), builds (`start_build`) and agent packages
+(`run_package_agent`); a retry keeps its run's own engine and model (its
+`requested_model`), never the choice of now. `run_executor._DEFAULT_MODEL`
+(sonnet) is only the last fallback, for a Claude run whose choice names no
+model. Each is a brain and one of its models (`fixed`; no model is
 the engine's own default), the same as the requester (`requester`: the agent
 calling make_package, or the brain for what he asks of it), or the least in
 token stress (`least_stress`); and one setting across them, "override if the

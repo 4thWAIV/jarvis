@@ -235,3 +235,81 @@ def test_create_run_with_valid_project_path_succeeds(client, monkeypatch):
     assert r.status_code == 200
     assert r.json()["run_id"] == "fake-run-id"
     assert spawned["args"][2] == "/tmp/some/project"
+
+
+# -- The engine and model: Settings, Brains' choice for agent runs ---------
+
+
+def _recording_spawn(server, store, monkeypatch) -> list[dict]:
+    """The executor's spawn replaced by one that records its keywords and
+    writes the model its engine resolves, as the executor does, starting
+    no process."""
+    spawned: list[dict] = []
+
+    async def fake_spawn(prompt, project_name, project_path, origin, **kw):
+        spawned.append(kw)
+        run_id = store.create_run(prompt, project_name, project_path, origin)
+        engine = server.run_executor_instance._engine_of({"engine": kw.get("engine") or "claude"})
+        store.update_run(run_id, requested_model=engine.resolve_model(kw.get("model")))
+        return run_id
+
+    monkeypatch.setattr(server.run_executor_instance, "spawn", fake_spawn)
+    return spawned
+
+
+def test_with_no_model_named_the_settings_choice_for_runs_decides(client, monkeypatch):
+    from jarvis import engine_choice, server
+    c, store = client
+    spawned = _recording_spawn(server, store, monkeypatch)
+    engine_choice.set_kind("run", "fixed", "claude", "opus")
+
+    r = c.post("/api/runs", json={"prompt": "do something",
+                                  "project_path": "/tmp/some/project"})
+
+    assert r.status_code == 200, r.text
+    assert spawned[-1].get("model") == "opus"
+    assert store.get_run(r.json()["run_id"])["requested_model"] == "opus"
+    # And the command the Claude engine runs says so.
+    engine = server.run_executor_instance._engine_of({"engine": "claude"})
+    command = engine._command("run-x", None, spawned[-1].get("model"))
+    assert command[command.index("--model") + 1] == "opus"
+
+
+def test_a_model_named_in_the_request_wins_over_the_setting(client, monkeypatch):
+    from jarvis import engine_choice, server
+    c, store = client
+    spawned = _recording_spawn(server, store, monkeypatch)
+    engine_choice.set_kind("run", "fixed", "claude", "opus")
+
+    r = c.post("/api/runs", json={"prompt": "do something", "model": "haiku",
+                                  "project_path": "/tmp/some/project"})
+
+    assert r.status_code == 200, r.text
+    assert spawned[-1].get("model") == "haiku"
+    assert store.get_run(r.json()["run_id"])["requested_model"] == "haiku"
+
+
+def test_an_engine_it_does_not_know_starts_no_run(client, monkeypatch):
+    from jarvis import server
+    c, store = client
+    spawned = _recording_spawn(server, store, monkeypatch)
+
+    r = c.post("/api/runs", json={"prompt": "do something", "engine": "gemini",
+                                  "project_path": "/tmp/some/project"})
+
+    assert r.status_code == 400 and spawned == []
+    assert c.get("/api/runs").json()["runs"] == []
+
+
+def test_a_retry_keeps_the_model_its_run_ran_on(client, monkeypatch):
+    from jarvis import engine_choice, server
+    c, store = client
+    spawned = _recording_spawn(server, store, monkeypatch)
+    engine_choice.set_kind("run", "fixed", "claude", "haiku")
+    run_id = store.create_run("build", "proj", "/tmp/proj", "voice")
+    store.update_run(run_id, status="succeeded", requested_model="opus")
+
+    r = c.post(f"/api/runs/{run_id}/retry")
+
+    assert r.status_code == 200, r.text
+    assert spawned[-1].get("model") == "opus", "never Settings' choice of now"

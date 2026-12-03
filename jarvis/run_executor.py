@@ -37,7 +37,11 @@ def _skip_permissions() -> bool:
     return settings_service.value("skip_permissions") is True
 
 # Same precedent as brain.py's BrainConfig.from_env: never rely on the CLI's
-# own default, always pass --model explicitly.
+# own default, always pass --model explicitly. Only the last fallback: every
+# way a run starts takes its engine and model from Settings, Brains
+# (engine_choice, through server._engine_for), and this is used only when
+# that choice names no model for a Claude run (a pick of the requester or
+# the least stressed brain, or a fixed Claude pick with no model).
 _DEFAULT_MODEL = "sonnet"
 
 # Events are appended to the run's file in batches, off the event loop, so a

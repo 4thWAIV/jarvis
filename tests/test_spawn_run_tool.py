@@ -145,6 +145,32 @@ async def test_with_nothing_named_his_setting_for_agent_runs_decides(ready):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pick", [("claude", "opus"), ("codex", "gpt-test")])
+async def test_the_runs_route_and_spawn_run_make_the_same_choice(ready, monkeypatch, tmp_path,
+                                                                  pick):
+    """One Settings choice for agent runs, however a run is started: the
+    page's POST /api/runs and the brain's spawn_run both go through
+    `_engine_for`."""
+    from fastapi.testclient import TestClient
+    from jarvis import brains_config, engine_choice
+    server, _store, ex = ready
+    brains_config.add("openai")
+    engine_choice.set_kind("run", "fixed", *pick)
+
+    await server.tool_spawn_run({"project": "chitauri", "prompt": "fix it"})
+    by_voice = ex.spawned[-1]
+    with TestClient(server.app, headers={"Origin": "http://localhost:5173"}) as client:
+        monkeypatch.setattr(server, "run_executor_instance", ex)
+        r = client.post("/api/runs", json={"prompt": "fix it",
+                                           "project_path": str(tmp_path / "chitauri")})
+    assert r.status_code == 200, r.text
+    by_route = ex.spawned[-1]
+
+    assert (by_voice["engine"], by_voice["model"]) == pick
+    assert (by_route["engine"], by_route["model"]) == pick
+
+
+@pytest.mark.asyncio
 async def test_an_engine_it_does_not_know_starts_nothing(ready):
     server, _store, ex = ready
     out = await server.tool_spawn_run({"project": "chitauri", "prompt": "fix it",
