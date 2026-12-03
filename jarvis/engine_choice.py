@@ -370,11 +370,21 @@ def choose(kind: str, *, engine: Optional[str] = None, model: Optional[str] = No
         provider = setting["provider"]
         choice = Choice(_brain(kind, provider, requester, author_engine), level, None, provider)
         moves = provider != "least_stress"
-    if moves and cfg["override_stressed"] and stressed(choice.engine):
-        calmer = least_stressed()
-        if calmer and calmer != choice.engine:
-            return Choice(calmer, choice.level, None, "override")
+    calmer = moved_by_stress(choice.engine, cfg) if moves else None
+    if calmer:
+        return Choice(calmer, choice.level, None, "override")
     return choice
+
+
+def moved_by_stress(engine: str, cfg: Optional[dict] = None) -> Optional[str]:
+    """The least stressed brain an agent on `engine` moves to when the
+    stress switch is on and `engine` is behind its pace, else None: the
+    one test a new agent and a retry (approved 2026-12-03) both go by."""
+    cfg = cfg if cfg is not None else load()
+    if not (cfg["override_stressed"] and stressed(engine)):
+        return None
+    calmer = least_stressed()
+    return calmer if calmer and calmer != engine else None
 
 
 def now(kind: str, requester: Optional[str] = None) -> dict:

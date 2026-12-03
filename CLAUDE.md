@@ -4355,7 +4355,9 @@ other brain starting fresh); `NoModel` is left only for no model at any of
 them. A run keeps the `level` it was chosen at (run_store). A retry starts
 from its own run's brain and level, on the exact model it ran on while its
 brain still offers it, else the first of the same order
-(`server._retry_model`; resuming only on the same brain).
+(`server._retry_model`; resuming only on the same brain); the stress
+switch moves a retry as it moves a new agent, to the calmer brain at the
+same level (`engine_choice.moved_by_stress`, the one test both use).
 `run_executor._DEFAULT_MODEL` (sonnet) and a Codex run's fallback to the
 Codex brain card's model (`codex_engine.resolve_model`) are only the last
 guard, for a caller that names no model. engines.json is moved once to this

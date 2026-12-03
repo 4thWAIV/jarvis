@@ -18402,13 +18402,19 @@ async def _retry_run(original: dict, origin: str) -> tuple[Optional[str], Option
 def _retry_model(original: dict) -> tuple[str, Optional[str], int, Optional[str]]:
     """A retry's brain, model and level (approved 2026-12-03): its own
     run's brain and level, on the exact model it ran on while its brain
-    still offers it; when that model is gone, the first of the approved
+    still offers it, unless the stress switch moves it to the calmer brain
+    at the same level; when that model is gone, the first of the approved
     order from that brain and level. (engine, model, level, None) or with
     why not. On a worker thread: a brain's list may start its app server."""
     engine = original.get("engine") or "claude"
     model = original.get("requested_model") or None
     level = original.get("level") or (model_tiers.tier_of(engine, model) if model else None) \
         or engine_choice.DEFAULT_LEVEL["run"]
+    # The stress switch moves a retry too, keeping its level (approved
+    # 2026-12-03): on the calmer brain it takes that level's newest model.
+    calmer = engine_choice.moved_by_stress(engine)
+    if calmer:
+        engine, model = calmer, None
     took = model_tiers.replacement(engine, int(level), (), other=engine_choice.other_engine(engine),
                                    model=model)
     if took is None:

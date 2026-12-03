@@ -380,3 +380,22 @@ def test_a_retry_on_the_other_brain_starts_fresh(client, monkeypatch):
     assert r.status_code == 200, r.text
     assert spawned[-1].get("engine") in (None, "claude") and spawned[-1]["resume_from"] is None
     assert (spawned[-1]["model"], spawned[-1]["level"]) == ("sonnet", 3)
+
+
+def test_the_stress_switch_moves_a_retry_keeping_its_level(client, monkeypatch):
+    from jarvis import brains_config, engine_choice, server
+    c, store = client
+    spawned = _recording_spawn(server, store, monkeypatch)
+    brains_config.add("openai")
+    _lists(monkeypatch, ["gpt-6.1-terra", "gpt-6.2-sol"])
+    monkeypatch.setattr(engine_choice, "moved_by_stress",
+                        lambda engine, cfg=None: "claude" if engine == "codex" else None)
+    run_id = store.create_run("build", "proj", "/tmp/proj", "voice", engine="codex", level=3)
+    store.update_run(run_id, status="failed", requested_model="gpt-6.1-terra")
+
+    r = c.post(f"/api/runs/{run_id}/retry")
+
+    assert r.status_code == 200, r.text
+    # Codex behind its pace: the retry goes to Claude at its own level, fresh.
+    assert spawned[-1].get("engine") in (None, "claude") and spawned[-1]["resume_from"] is None
+    assert (spawned[-1]["model"], spawned[-1]["level"]) == ("sonnet", 3)

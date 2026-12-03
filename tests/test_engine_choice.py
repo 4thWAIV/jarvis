@@ -252,3 +252,13 @@ def test_an_unreadable_file_is_the_defaults():
     engine_choice._path().parent.mkdir(parents=True, exist_ok=True)
     engine_choice._path().write_text("{not json")
     assert engine_choice.load()["kinds"] == engine_choice.DEFAULTS
+
+
+def test_moved_by_stress_moves_only_with_the_switch_on_and_the_brain_behind(monkeypatch):
+    from jarvis import engine_choice
+    monkeypatch.setattr(engine_choice, "stress", lambda e: {"claude": 12.0, "codex": -45.0}[e])
+    monkeypatch.setattr(engine_choice, "available", lambda: ["claude", "codex"])
+    on, off = {"override_stressed": True}, {"override_stressed": False}
+    assert engine_choice.moved_by_stress("codex", on) == "claude"
+    assert engine_choice.moved_by_stress("claude", on) is None
+    assert engine_choice.moved_by_stress("codex", off) is None
