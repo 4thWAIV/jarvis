@@ -288,6 +288,43 @@ def test_marked_once_and_every_run_reuses_it(tmp_path, gh, checkout, transcript,
     assert sum(len(v) for v in roles.given.values()) == calls
 
 
+def test_gathered_again_by_new_code_marks_again_only_what_changed(
+        tmp_path, gh, checkout, transcript, monkeypatch, roles):  # noqa: F811
+    """A package gathered by older code is gathered again when asked for
+    again (package_gather.gather_code); the files it writes with the same
+    bytes keep their marks, so nothing unchanged is marked again."""
+    doc = _gathered(tmp_path, checkout, monkeypatch)
+    package_mark.mark(pj.get(doc["id"]))
+    calls = sum(len(v) for v in roles.given.values())
+    place = pe.place_of(doc)
+    records.update(place.record, lambda d: {**(d or {}), "gather_code": {"older": "code"}},
+                   by=records.JARVIS, change="older evidence", summary="older")
+    asked = len(gh)
+    second = pj.new_run(doc["id"], "asked for again")
+    package_gather.gather(second)
+    assert len(gh) > asked, "gathered again"
+    package_mark.mark(second)
+    assert sum(len(v) for v in roles.given.values()) == calls, "nothing changed, nothing marked"
+
+
+def test_the_whole_transcript_is_never_marked_even_in_older_evidence(
+        tmp_path, gh, checkout, transcript, monkeypatch, roles):  # noqa: F811
+    """Evidence an older gather left (the whole transcript, no presearch of
+    it): the mark step still never sends the transcript."""
+    doc = _gathered(tmp_path, checkout, monkeypatch)
+    place = pe.place_of(doc)
+    (place.folder / pe.SENDER_SESSION_FOUND).unlink()
+    pe.write_manifest(place, [r for r in pe.read_manifest(place)
+                              if r.stored != pe.SENDER_SESSION_FOUND])
+    whole = (place.folder / pe.SENDER_SESSION).read_text(encoding="utf-8")
+    package_mark.mark(pj.get(doc["id"]))
+    assert pe.SENDER_SESSION not in {f["file"] for f in package_mark.marked(place)["files"]}
+    sent = [g["text"] for v in roles.given.values() for g in v]
+    assert not any("pytest tests/test_work_folders.py -q" in t for t in sent), \
+        "no words of the transcript reached a role"
+    assert "pytest tests/test_work_folders.py -q" in whole
+
+
 def _units_now(doc: dict) -> dict:
     """Each gathered file's mark unit as the mark step names it now."""
     place = pe.place_of(doc)

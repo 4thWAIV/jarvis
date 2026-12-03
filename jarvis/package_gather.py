@@ -5,7 +5,13 @@ resolution on 2026-11-18 and 2026-11-19 (workflow.yaml gather).
 Run as the first step of a package's run (package_jobs.PRODUCERS), in
 JARVIS's own process, once per package: a later run of the same package
 reuses the evidence already gathered (package_evidence.gathered) and only
-waits for it to be indexed. A new package reads everything again: every
+waits for it to be indexed, while the gather step's own code is the code
+that gathered it (`gather_code`, kept on the package's record; a key covers
+its tool). Gathered by other code, it is gathered again in place: a file
+written again with the same bytes is left as it was and keeps its vectors,
+a file the gather no longer writes is removed with its marks, and what was
+written after it was gathered (the sender's answers, his Reject words)
+stays. A new package reads everything again: every
 program read (the files, the content, each reference, the Work item, the
 PRs and CI runs recorded against it, the sending session's transcript and
 Tim's record) is live, so it is always read, and the gather unit's key
@@ -776,21 +782,28 @@ def _retrieved(g: "Gathering", doc: dict, labels: list[tuple[int, dict]]) -> Non
                         replace=True)
 
 
+def gather_code() -> dict:
+    """The gather step's own code (step_cache.own_code over `GATHER_CODE`),
+    as its key names it and as the package's record keeps it."""
+    return step_cache.own_code(*GATHER_CODE)
+
+
 def unit_of(doc: dict, rows: list[Row]) -> step_cache.Unit:
     """The gather step's unit: the hash of everything it read (`_read_now`
     over every row) and its code. Gather is always read again for a new
     package (its inputs are live); its key says what was read."""
-    return step_cache.Unit(STEP, "", {"read": _read_now(rows),
-                                      "code": step_cache.code(*GATHER_CODE)})
+    return step_cache.Unit(STEP, "", {"read": _read_now(rows), "code": gather_code()})
 
 
 def gather(doc: dict) -> None:
     """The gather step of one run (package_jobs.PRODUCERS["gather"])."""
+    from jarvis import package_mark
     place = pe.place_of(doc)
     held = pe.gathered(place)
-    if held is not None:
-        # Gathered for this package: every run of it reuses it (the design:
-        # the evidence is gathered once per package).
+    code = gather_code()
+    if held is not None and held.get("gather_code") == code:
+        # Gathered for this package by this code: every run of it reuses it
+        # (the design: the evidence is gathered once per package).
         step_cache.note(doc, step_cache.Unit(STEP, "", {"held": held.get("gather_key")}),
                         step_cache.REUSED, 0.0)
         # Its vectors were waited for when it was gathered; what was written
@@ -801,7 +814,15 @@ def gather(doc: dict) -> None:
         pe.wait_indexed(place, STEP, vectors=False)
         pe.wait_lost_vectors(place, STEP, held.get("gathered") or [])
         return
-    if place.folder.exists():               # a run that stopped part way: gathered again
+    # Gathered by other code (a key covers its tool, step_cache.own_code):
+    # gathered again in place, so a file written again with the same bytes
+    # is left as it was and keeps its vectors (package_evidence.write_file),
+    # and what was written into the evidence after it was gathered stays.
+    after = [r for r in pe.read_manifest(place) if pe.written_after(r)] \
+        if held is not None else []
+    if held is not None:
+        log.info("gather: %s was gathered by other code; gathered again", place.path)
+    elif place.folder.exists():             # a run that stopped part way: gathered again
         shutil.rmtree(place.folder)
     began = time.time()
     g = Gathering(doc)
@@ -822,15 +843,22 @@ def gather(doc: dict) -> None:
         _retrieved(g, doc, labels)
     for row in g.rows:
         row.knowledge_state = pe.knowledge_state(row)
-    pe.write_manifest(place, g.rows)
+    # What an earlier gather wrote that this one does not, gone; the
+    # presearch's file stays while there is a transcript to search, since
+    # it is written again below, once the rest is indexed.
+    searched = (pe.SENDER_SESSION_FOUND,) if any(r.stored == pe.SENDER_SESSION
+                                                 for r in g.rows) else ()
+    pe.drop_unlisted(place, [r.stored for r in g.rows + after] + list(searched),
+                     kept_beside=(package_mark.MARK,))
+    pe.write_manifest(place, g.rows + after)
     items = pe.wait_indexed(place, STEP)
     # The sender's transcript searched once it is indexed: what was found
     # is evidence of its own, indexed and waited for as the rest was.
     if presearch(g) is not None:
-        pe.write_manifest(place, g.rows)
+        pe.write_manifest(place, g.rows + after)
         items = pe.wait_indexed(place, STEP)
     unit = unit_of(doc, g.rows)
-    pe.link(place, items, g.rows, unit.key)
+    pe.link(place, items, g.rows, unit.key, code)
     # Read now, whatever was kept: noted as computed, never kept (a live
     # read is never reused across packages).
     step_cache.note(doc, unit, step_cache.COMPUTED, time.time() - began)

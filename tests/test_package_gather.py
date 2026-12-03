@@ -234,6 +234,63 @@ def test_evidence_is_gathered_once_and_every_run_reuses_it(tmp_path, gh, checkou
     assert pe.place_of(second) == pe.place_of(doc)
 
 
+def _as_older_code_gathered_it(place: pe.Place) -> None:
+    """The package's evidence as an older gather left it: the record names
+    no gather code (as before the code was kept), one file it wrote that
+    the gather now does not (with its marks), one file in an older form and
+    no presearch of the sender's transcript."""
+    records.update(place.record, lambda d: {k: v for k, v in (d or {}).items()
+                                            if k != "gather_code"},
+                   by=records.JARVIS, change="older evidence", summary="older")
+    rows = [r for r in pe.read_manifest(place) if r.stored != pe.SENDER_SESSION_FOUND]
+    (place.folder / pe.SENDER_SESSION_FOUND).unlink()
+    sha, size = place.write("retrieved/older-form.md", b"What the older gather kept.\n")
+    rows.append(pe.Row("older", "url", "https://example.com/older", "retrieved/older-form.md",
+                       sha, size))
+    place.write("mark/retrieved/older-form.md.json", b"{}")
+    work_item = next(r for r in rows if r.stored == "jarvis/work-item.md")
+    work_item.sha256, work_item.size = place.write("jarvis/work-item.md",
+                                                   b"# The Work item, the older form\n")
+    pe.write_manifest(place, rows)
+
+
+def test_evidence_gathered_by_older_code_is_gathered_again_in_place(tmp_path, gh, checkout,
+                                                                    transcript, monkeypatch):
+    work = _work(tmp_path)
+    doc = _job(tmp_path, work, [{"type": "pr", "repo": "4thWAIV/jarvis", "number": 171}])
+    monkeypatch.setattr(package_gather, "RETRIEVAL", lambda d: FakeRetrieval({}))
+    package_gather.gather(pj.get(doc["id"]))
+    place = pe.place_of(doc)
+    assert records.get(place.record).data["gather_code"] == package_gather.gather_code()
+    pe.add_sender_answers(place, 1, [{"id": "q1", "question": "Which data?"}], {"q1": "A copy."})
+    _as_older_code_gathered_it(place)
+    unchanged = {p: (place.folder / p).stat().st_mtime_ns
+                 for p in ("retrieved/pr-171.md", "handoff.json", "sender-answers/1.md")}
+    asked = len(gh)
+
+    second = pj.new_run(doc["id"], "asked for again")
+    package_gather.gather(second)
+    assert len(gh) > asked, "gathered again: its code is not the code that gathered it"
+    record = records.get(place.record).data
+    assert record["gather_code"] == package_gather.gather_code()
+    # What changed is written again; what did not keeps its bytes and time.
+    assert "The move" in (place.folder / "jarvis/work-item.md").read_text()
+    assert (place.folder / pe.SENDER_SESSION_FOUND).is_file()
+    for path, mtime in unchanged.items():
+        assert (place.folder / path).stat().st_mtime_ns == mtime, f"{path} written again"
+    # What the gather no longer writes is gone, with its marks.
+    assert not (place.folder / "retrieved/older-form.md").exists()
+    assert not (place.folder / "mark/retrieved/older-form.md.json").exists()
+    stored = {r.stored for r in pe.read_manifest(place)}
+    assert "retrieved/older-form.md" not in stored and pe.SENDER_SESSION_FOUND in stored
+    # What was written after it was gathered stays.
+    assert "sender-answers/1.md" in stored
+    # Gathered by this code now: the next run reuses it.
+    asked = len(gh)
+    package_gather.gather(pj.new_run(doc["id"], "asked for again"))
+    assert len(gh) == asked
+
+
 def test_a_package_with_no_work_item_keeps_its_evidence_under_packages(tmp_path, transcript,
                                                                        monkeypatch):
     doc = _job(tmp_path, "", [{"type": "content", "text": "What the sender knows."}])

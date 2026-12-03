@@ -165,11 +165,39 @@ def read_manifest(place: Place) -> list[Row]:
     return [Row(**r) for r in rows if isinstance(r, dict)]
 
 
+def written_after(row: Row) -> bool:
+    """Whether a row was written into the evidence after the gather step
+    (the sender's answers, his Reject words on earlier runs): kept when the
+    evidence is gathered again, never an input of gather, mark or research."""
+    return row.type == SENDER_ANSWER or row.stored == TIM_REJECTED
+
+
 def gathered_rows(rows: list[Row]) -> list[Row]:
     """The rows the gather step made: every row but those written after it
-    (the sender's answers, his Reject words on earlier runs). The mark and
-    research steps read these alone (their inputs, step_cache.py)."""
-    return [r for r in rows if r.type != SENDER_ANSWER and r.stored != TIM_REJECTED]
+    (`written_after`). The mark and research steps read these alone (their
+    inputs, step_cache.py)."""
+    return [r for r in rows if not written_after(r)]
+
+
+def drop_unlisted(place: Place, stored: list[Optional[str]],
+                  kept_beside: tuple[str, ...] = ()) -> list[str]:
+    """Every file of the evidence not in `stored` removed: what an earlier
+    gather wrote that the gather now does not (package_gather, gathering
+    again in place). The manifest stays, and so does whatever is under a
+    folder of `kept_beside` (the mark step's output), but for the marks of
+    a file removed (`<folder>/<stored>.json`). The stored paths removed."""
+    named = {s for s in stored if s} | {MANIFEST}
+    removed = []
+    for path in sorted(place.folder.rglob("*")):
+        rel = path.relative_to(place.folder).as_posix()
+        if not path.is_file() or rel in named \
+                or any(rel.startswith(f"{k}/") for k in kept_beside):
+            continue
+        path.unlink()
+        for k in kept_beside:
+            (place.folder / k / f"{rel}.json").unlink(missing_ok=True)
+        removed.append(rel)
+    return removed
 
 
 def write_manifest(place: Place, rows: list[Row]) -> None:
@@ -496,16 +524,18 @@ def _wait_for(step: str, items: list[str], uds, text_only: tuple, vectors: bool,
 
 # ── the package's links ──────────────────────────────────────────────────
 
-def link(place: Place, items: list[str], rows: list[Row], key: str = "") -> str:
+def link(place: Place, items: list[str], rows: list[Row], key: str = "",
+         code: Optional[dict] = None) -> str:
     """The package's own record, naming each stored file and each record it
     gathered: the engine makes a reference link from it to each (the first
-    step of co-use). Its path."""
+    step of co-use), with the gather unit's key and the code that gathered
+    it (`gather_code`, which a later run compares with its own). Its path."""
     gathered = list(dict.fromkeys(items))
     read = list(dict.fromkeys(r.record for r in rows if r.record and item_paths.is_path(r.record)))
     records.write(place.record, {"package": place.package, "work": place.work,
                                  "evidence": place.path, "gathered": gathered, "records": read,
                                  "rows": len(rows), "gathered_at": time.time(),
-                                 "gather_key": key},
+                                 "gather_key": key, "gather_code": code},
                   by=records.JARVIS, change="evidence gathered",
                   summary=f"{len(gathered)} file(s), {len(read)} record(s)")
     return place.record

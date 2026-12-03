@@ -285,8 +285,9 @@ def test_the_reused_gather_step_asks_for_lost_vectors(tmp_path, monkeypatch):
     from jarvis import package_gather, step_cache
     calls = []
     monkeypatch.setattr(pe, "place_of", lambda doc: "place")
-    monkeypatch.setattr(pe, "gathered", lambda place: {"gathered": ["/e/files/a.md"],
-                                                       "gather_key": "k"})
+    monkeypatch.setattr(pe, "gathered", lambda place: {
+        "gathered": ["/e/files/a.md"], "gather_key": "k",
+        "gather_code": package_gather.gather_code()})
     monkeypatch.setattr(step_cache, "note", lambda *a, **k: None)
     monkeypatch.setattr(pe, "wait_indexed", lambda place, step, **kw: calls.append(("words", kw)))
     monkeypatch.setattr(pe, "wait_lost_vectors",

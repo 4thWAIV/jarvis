@@ -1921,7 +1921,15 @@ setting, since it protects the engine and the brain the runs share.
 The gather step (`package_gather.gather`, `PRODUCERS["gather"]`; design:
 workflow.yaml gather) resolves the handoff's evidence, gathered once per
 package at the package level and reused by every run of it (a new package reads it all again, its inputs being live; see the step cache above)
-(`package_evidence.gathered`): `/work/<id>/packages/<package id>/evidence/`
+(`package_evidence.gathered`) while the gather step's own code is the code
+that gathered it (`package_gather.gather_code`, `step_cache.own_code`, kept
+on the package's record as `gather_code`): gathered by other code, a later
+run gathers it again in place, a file written again with the same bytes
+left as it was with its vectors (`write_file`), a file the gather no longer
+writes removed with its marks (`package_evidence.drop_unlisted`), and what
+was written after it was gathered (`written_after`: the sender's answers,
+his Reject words) kept; the mark step's per-file keys then redo only what
+changed: `/work/<id>/packages/<package id>/evidence/`
 in the engine, its bytes at `data/work/<id>/packages/<package id>/evidence/`
 (or `/packages/<package id>/evidence/` and `data/package/<package
 id>/evidence/` with no Work item; `package_evidence.Place`, the content root
