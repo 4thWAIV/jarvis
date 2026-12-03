@@ -605,6 +605,25 @@ class Indexer:
         return len(paths)
 
 
+# Package evidence is read while the pace holds, as its meaning is already
+# embedded (vectors.URGENT_THREADS): a package's run waits for its words
+# (package_evidence._wait_for), so it is never left to the background lane
+# (construction-drafts.md "The author's material in tiers", point 7, Tim
+# 2026-12-02). Measured on job-c4cd11547bd7's mark step: the run's own read
+# of mark/files/marking-labels.md.json lost its write to the watcher's rescan
+# of the new mark/ folder 0.02 s later ("raced"), and the file then waited
+# 530 s on the held reader. Read evidence first, with no rest, on at most
+# the same two threads as the urgent vectors.
+EVIDENCE_READERS = 2
+
+
+def is_evidence(root: "Root", rel: str) -> bool:
+    """A file of a package's evidence folder (the mark step's output too:
+    its words are waited for)."""
+    path = item_path(root, rel)
+    return path is not None and item_paths.is_package_evidence(path)
+
+
 class ContentService:
     """The watcher, the backup scans and the reading lane over every root."""
 
@@ -623,6 +642,9 @@ class ContentService:
         self.watcher: Optional[fs_watch.Watcher] = None
         self.events: queue.Queue = queue.Queue()
         self.todo: dict[tuple[str, str], Root] = {}
+        # The keys of `todo` that are package evidence, read first and while
+        # the pace holds (`is_evidence`).
+        self._evidence: set[tuple[str, str]] = set()
         self._todo_cond = threading.Condition()
         self.paused = False
         self.stopping = threading.Event()
@@ -641,11 +663,16 @@ class ContentService:
         with self._todo_cond:
             for rel in rels:
                 self.todo[(root.prefix, rel)] = root
+                if is_evidence(root, rel):
+                    self._evidence.add((root.prefix, rel))
             self._todo_cond.notify_all()
 
     def start(self) -> None:
         self._threads = [threading.Thread(target=self._main, name="content-main", daemon=True),
                          threading.Thread(target=self._reader, name="content-read", daemon=True)]
+        self._threads += [threading.Thread(target=self._reader, args=(True,),
+                                           name=f"content-evidence-{n}", daemon=True)
+                          for n in range(1, EVIDENCE_READERS)]
         for t in self._threads:
             t.start()
 
@@ -659,25 +686,49 @@ class ContentService:
             self.watcher.stop()
             self.watcher = None
 
-    def _reader(self) -> None:
+    def _next(self, evidence_only: bool) -> Optional[tuple[tuple[str, str], "Root", bool]]:
+        """The next file to read (under the lock): package evidence first,
+        whatever the pace; anything else only while it is free and not on
+        an evidence-only reader. None: nothing to read now."""
+        for key in list(self._evidence):
+            self._evidence.discard(key)
+            if key in self.todo:
+                return key, self.todo.pop(key), True
+        if evidence_only or self.paused or not self.todo:
+            return None
+        key = next(iter(self.todo))
+        return key, self.todo.pop(key), False
+
+    def _reader(self, evidence_only: bool = False) -> None:
+        """One reading thread: the first reads everything, held while the
+        pace holds and resting to the build's share; the others
+        (`evidence_only`) read package evidence alone. Evidence is read at
+        normal priority with no rest (`EVIDENCE_READERS`)."""
         from jarvis.knowledge import lanes
-        lanes.background()
+        if not evidence_only:
+            lanes.background()
         while not self.stopping.is_set():
             with self._todo_cond:
-                while not self.stopping.is_set() and (self.paused or not self.todo):
+                found = self._next(evidence_only)
+                while not self.stopping.is_set() and found is None:
                     self._todo_cond.wait(1.0)
+                    found = self._next(evidence_only)
                 if self.stopping.is_set():
                     return
-                key = next(iter(self.todo))
-                root = self.todo.pop(key)
+            key, root, evidence = found
             began = time.thread_time()
             try:
-                self.indexer.extract(root, key[1])
+                if evidence:
+                    with lanes.foreground():
+                        self.indexer.extract(root, key[1])
+                else:
+                    self.indexer.extract(root, key[1])
             except Exception as e:  # noqa: BLE001 - one file never stops the rest
                 log.warning("reading %s/%s failed: %s", root.prefix, key[1], e)
                 self.counters.error(f"{root.prefix}/{key[1]}: {type(e).__name__}")
-            # The build's share of one core (lanes.BUILD_SHARE), as embedding keeps.
-            self.stopping.wait(lanes.rest_for(time.thread_time() - began))
+            if not evidence:
+                # The build's share of one core (lanes.BUILD_SHARE), as embedding keeps.
+                self.stopping.wait(lanes.rest_for(time.thread_time() - began))
 
     def _main(self) -> None:
         try:
