@@ -132,27 +132,32 @@ def test_the_roles_have_his_tiers_efforts_and_tools():
     research = set(roles.RESEARCH_TOOLS)
     assert {"search_history", "read_history"} <= research
     files = set(roles.FILE_READ_TOOLS)
-    assert (set(by["author"].tools) == research | files | set(roles.BATCH_SEARCH)
+    tagged = set(roles.EVIDENCE_TOOLS)
+    assert (set(by["author"].tools) == research | files | set(roles.BATCH_SEARCH) | tagged
             and by["author"].release.writes)
     assert by["author"].release.builtins == ("Write", "Edit"), "it reads with its file tools"
-    assert (set(by["context_owner"].tools) == research | files
+    assert (set(by["context_owner"].tools) == research | files | tagged
             == set(by["structure_owner"].tools))
     assert by["context_owner"].kind == by["structure_owner"].kind == "owners"
     assert by["tims_reader"].kind == "tims_reader"
-    assert by["editor"].tools == ("knowledge_search", *roles.FILE_READ_TOOLS)
+    assert by["editor"].tools == ("knowledge_search", *roles.FILE_READ_TOOLS,
+                                  *roles.EVIDENCE_TOOLS)
     for name in ("author", "editor", "context_owner", "structure_owner"):
         assert by[name].release.reads_files, name
         assert not {"Read", "Grep", "Glob", "Bash"} & set(by[name].release.builtins), name
-    for name in ("tims_reader", "marking", "classification", "extraction", "summarization"):
+    # Tim's reader reads its share through the tagged evidence tools alone
+    # (Tim 2026-12-02): no file tool, no research, no write.
+    assert by["tims_reader"].release == roles.Release(tools=roles.EVIDENCE_TOOLS)
+    for name in ("marking", "classification", "extraction", "summarization"):
         assert by[name].release == roles.LOCKDOWN, name
 
 
 def test_no_role_has_a_sending_command_or_a_tool_the_brain_lacks():
     from jarvis import agent_mcp
     sending = {c.name for c in agent_mcp.COMMANDS} | {s["name"] for s in agent_mcp.PACKAGE_SPECS}
-    from jarvis import role_search
+    from jarvis import evidence_tiers, role_search
     known = ({s["name"] for s in jarvis_mcp.TOOL_SPECS} | set(role_lookups.NAMES)
-             | set(role_files.NAMES) | set(role_search.NAMES))
+             | set(role_files.NAMES) | set(role_search.NAMES) | set(evidence_tiers.NAMES))
     for role in roles.ROLES.values():
         assert not set(role.tools) & sending, role.name
         assert set(role.tools) <= known, (role.name, set(role.tools) - known)
@@ -178,18 +183,24 @@ def test_a_reading_role_s_server_offers_its_file_tools_over_its_folders(tmp_path
     args = entry["args"]
     assert [args[i + 1] for i, a in enumerate(args) if a == "--read"] == [str(run), str(evidence)]
     names = {s["name"] for s in role_mcp.tool_specs("editor")}
-    assert names == {"knowledge_search", *roles.FILE_READ_TOOLS}
+    assert names == {"knowledge_search", *roles.FILE_READ_TOOLS, *roles.EVIDENCE_TOOLS}
+    assert "--evidence" not in args, "no evidence given, none named"
     judge = sessions.BrainChatSession(
-        "tims_reader", "R", tmp_path / "j",
+        "tims_reader", "R", tmp_path / "j", evidence=evidence,
+        share=sessions.SHARES["tims_reader"],
         pick=model_tiers.Pick("claude", "opus", 2, "fixed", ["opus"]))
-    # On Claude it has a server for its answer tool alone (test_claude_answer_tool.py);
-    # on Codex, which enforces the form itself, a role with no tools has no server.
+    # Tim's reader reads its share of the evidence through the tagged tools,
+    # never a folder; its answer tool beside them on Claude.
     body = json.loads(judge._mcp_config().read_text())["mcpServers"][roles.SERVER_NAME]
-    assert "--answer-form" in body["args"]
-    codex = sessions.BrainChatSession(
-        "tims_reader", "R", tmp_path / "j2",
+    assert "--answer-form" in body["args"] and "--read" not in body["args"]
+    assert body["args"][body["args"].index("--evidence") + 1] == str(evidence)
+    assert [body["args"][i + 1] for i, a in enumerate(body["args"]) if a == "--share"] == [
+        sessions.KNOWS, sessions.HAD_ACCESS]
+    assert {s["name"] for s in role_mcp.tool_specs("tims_reader")} == set(roles.EVIDENCE_TOOLS)
+    locked = sessions.BrainChatSession(
+        "marking", "R", tmp_path / "j2",
         pick=model_tiers.Pick("codex", "gpt", 2, "fixed", ["gpt"]))
-    assert codex._mcp_config() is None, "a role with no tools has no server"
+    assert locked._mcp_config() is None, "a role with no tools has no server"
 
 
 def _files(tmp_path):
@@ -329,7 +340,7 @@ def test_a_github_lookup_runs_in_the_role_s_server_never_forwarded(monkeypatch):
 
 def test_a_role_s_tool_server_offers_only_its_tools(monkeypatch):
     names = {s["name"] for s in role_mcp.tool_specs("editor")}
-    assert names == {"knowledge_search", *roles.FILE_READ_TOOLS}
+    assert names == {"knowledge_search", *roles.FILE_READ_TOOLS, *roles.EVIDENCE_TOOLS}
     monkeypatch.setattr(role_mcp, "ROLE", "editor")
     forwarded = []
     monkeypatch.setattr(jarvis_mcp, "_forward",
@@ -337,7 +348,7 @@ def test_a_role_s_tool_server_offers_only_its_tools(monkeypatch):
                         (True, "ok", None))
     listed = role_mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert ([t["name"] for t in listed["result"]["tools"]]
-            == ["knowledge_search", *roles.FILE_READ_TOOLS])
+            == ["knowledge_search", *roles.FILE_READ_TOOLS, *roles.EVIDENCE_TOOLS])
     ok, text, _ = role_mcp.call("work_status", {})
     assert not ok and "no tool" in text and not forwarded
     assert role_mcp.call("knowledge_search", {"query": "x"})[0]
@@ -463,8 +474,7 @@ def test_codex_releases_a_role_from_the_lockdown_to_exactly_its_release(tmp_path
     for name in roles.ROLES:
         released, _ = _codex_role(tmp_path, name)
         assert "shell_tool" not in codex_provider.role_release(released, run)[0], name
-    for name in ("tims_reader", "marking",
-                 "classification", "extraction", "summarization"):
+    for name in ("marking", "classification", "extraction", "summarization"):
         locked, _ = _codex_role(tmp_path, name)
         keep, config, overrides = codex_provider.role_release(locked, run)
         assert keep == codex_provider.ROLE_KEEP_FEATURES and not overrides, name
@@ -581,7 +591,7 @@ async def test_a_sweep_with_no_model_left_is_no_model(monkeypatch, tmp_path):
         await chat.once("hello", 5)
     resumed = sessions.BrainChatSession("editor", "R", tmp_path, resume="s-1",
                                    pick=model_tiers.Pick("claude", "fable", 1, "fixed", ["fable"]))
-    monkeypatch.setattr(role_mcp, "entry", lambda role, log=None, folders=(), shown=None, answer_form=None: {"command": "x"})
+    monkeypatch.setattr(role_mcp, "entry", lambda role, log=None, folders=(), shown=None, answer_form=None, **_: {"command": "x"})
     fake.refused = set()
     await resumed.open()
     assert fake.configs[-1].resume == "s-1" and fake.configs[-1].role.session_id is None

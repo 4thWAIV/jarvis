@@ -93,6 +93,7 @@ class Plan:
     """What each participant does; every turn each is sent, by role."""
 
     def __init__(self, run_folder: Path):
+        self.evidence: dict = {}
         self.folder = run_folder
         self.sent: dict[str, list[str]] = {}
         self.forms: dict[str, list[dict]] = {}
@@ -152,9 +153,11 @@ class Plan:
 def _chat_factory(plan: Plan):
     class Chat:
         def __init__(self, role, prompt, folder, *, pick, reads=(), resume=None,
-                     search_log=None, on_log=None, role_spec=None, shown=None):
+                     search_log=None, on_log=None, role_spec=None, shown=None,
+                     evidence=None, share=None):
             self.name, self.role, self.prompt = role, role_spec or roles.role(role), prompt
             plan.shown[role] = shown
+            plan.evidence[role] = (evidence, share)
             plan.efforts.append((role, self.role.effort))
             self.pick, self.model, self.session = pick, pick.model, resume
             self.reads, self.search_log = reads, search_log
@@ -270,17 +273,22 @@ def test_research_is_the_program_s_searches_then_the_author_s_one_turn(marked, p
     assert (question, None, None) in plan.searched
     assert (question, None, ["turn"]) in plan.searched
     first = plan.sent["author"][0]
-    # Its approved material: the sender's two answers, the questions, and
-    # the evidence: the prioritized working set even though it is small
-    # enough to fit whole, the contents of the evidence, each file with
-    # Tim's knowledge state, and the searches' short hits.
-    assert "PR 171 moves the Work items." in first and question in first
-    assert "<contents>" in first and '<file path="files/situation.md"' in first
-    assert "<document" not in first and "<prioritized" in first
+    # The sender's request first, whole and as the sender's; then its
+    # approved material: the evidence's High in source order even though it
+    # is small enough to fit whole, the map of every file with Tim's
+    # knowledge state and what each tier holds, and the searches' short hits.
+    assert first.startswith('<sender_request whose="the sender\'s">')
+    request = first.split("</sender_request>")[0]
+    assert "PR 171 moves the Work items." in request and question in request
+    assert first.count("PR 171 moves the Work items.") == 1, "the request is given once"
+    assert ps.IN_THE_REQUEST in first
+    assert "<map>" in first and '<file path="files/situation.md"' in first
+    assert "<document" not in first and "<high>" in first
     assert "[s2 q1 .5 evidence .8] The Work items moved into folders on the copy." in first
     assert 'state="probably_does_not_know"' in first and 'state="knows"' in first
-    assert "a working set" in first and "search_at_once" in first
-    # What the searches found, short in the working set, and whole beside the run.
+    assert "High in source order" in first and "search_at_once" in first
+    assert "evidence_items" in first, "Medium and Low are read with the tagged tools"
+    # What the searches found, short in the material, and whole beside the run.
     assert f"Found for {question}." in first and "<hit " in first
     assert f"Found for {question}." in (folder / ps.SEARCHES_MD).read_text()
     # Where it starts from, and the one evidence path every search names.
@@ -448,11 +456,10 @@ def test_each_participant_is_given_exactly_its_share(marked, plan):
     assert all(k.text == "" for k in knowledge if k.state == pe.PROBABLY_NOT)
 
 
-def test_a_share_too_large_whole_is_given_as_its_working_set(marked, plan, monkeypatch):
-    """construction-drafts.md "The author works from a prioritized working
-    set and calls back for more": an owner's share stays its share, but past
-    its window it comes as the working set of that share, read further with
-    its tools; Tim's reader's two kept apart."""
+def test_a_share_past_its_room_is_its_map_and_what_high_fits(marked, plan, monkeypatch):
+    """An owner's share stays its share: past its room it comes as the map
+    of that share and the High that fits, read further with the tagged
+    tools; Tim's reader's two kept apart, its tools held to its share."""
     real = ps._Firsts._room
     monkeypatch.setattr(ps._Firsts, "_room", lambda self, name: (
         real(self, name) if name == "author" else 300 if name == "tims_reader" else 1_500))
@@ -460,13 +467,18 @@ def test_a_share_too_large_whole_is_given_as_its_working_set(marked, plan, monke
     first = {name: sent[0] for name, sent in plan.sent.items()}
     secret = "FAILED tests/test_x.py::test_move"
     for name in ("context_owner", "structure_owner", "editor"):
-        assert "<left_out>" in first[name] and "This is a working set" in first[name], name
+        assert first[name].startswith("<sender_request"), name
+        assert "<left_out>" in first[name] and "<map>" in first[name], name
         assert secret not in first[name], "no file whole"
-        assert "read_package_file" in first[name], name
+        assert "read_package_file" in first[name] and "evidence_items" in first[name], name
         assert "Does Tim care: yes." in first[name], "the prep still given"
-    assert "<left_out>" in first["tims_reader"] and "you have no tools" in first["tims_reader"]
+        assert plan.evidence[name] == (pe.place_of(marked).folder, None), name
+    assert first["tims_reader"].startswith("<sender_request")
+    assert "<left_out>" in first["tims_reader"] and "evidence_items" in first["tims_reader"]
     assert secret not in first["tims_reader"] and "probably_does_not_know" not in \
         first["tims_reader"], "still only what he knows and had access to"
+    assert plan.evidence["tims_reader"] == (pe.place_of(marked).folder,
+                                            sessions.SHARES["tims_reader"])
 
 
 LEFT = [{"what": "The decision slide does not say what each choice does.",

@@ -514,16 +514,33 @@ EXEMPT = {
         "it writes the summaries of what was looked up for a Work item into its research file, "
         "data/work/<id>/research/summaries.md, indexed as material, as markdown writes queries.md; "
         "never a brain header, never said"),
-    "working_set._sentences": (
-        "it reads the mark step's own marks of one evidence file (each sentence's or fact's id, "
-        "words, position and scores) into the material a package role session is given, inside "
-        "its tagged items; never a brain header, never said"),
+    "working_set.line": (
+        "it gives one marked sentence or fact of the package's evidence (its id, the program's "
+        "short mark and its words) inside the tagged material a package role session is given; "
+        "never a brain header, never said"),
+    "working_set.map_text": (
+        "it builds the map of a package's evidence (each stored file's name, type, size, state, "
+        "summary line and tier counts) inside tagged elements of a package role session's "
+        "material; never a brain header, never said"),
+    "evidence_tiers._items_of": (
+        "it reads the mark step's own marks of one evidence file (ids, words, positions and "
+        "scores) into the items a package role session reads through its tagged tools; never a "
+        "brain header, never said"),
+    "evidence_tiers.tier_of": (
+        "it gives an evidence item one of three fixed tier words from its labels, questions and "
+        "state; it builds no text from anyone's words"),
+    "evidence_tiers.tagged": (
+        "it gives a labelled evidence file to a package role session on its own tool server, "
+        "each marked item inside a tagged element with its tier, labels, scores and state; never "
+        "a brain header, never said"),
+    "evidence_tiers.call": (
+        "the tagged evidence tools on a package role's own tool server: the items it gives are "
+        "JSON for that role session alone; never a brain header, never said"),
     "working_set.build": (
-        "it builds what a package role session is given of the evidence: the working set "
-        "of its files (the sentences bearing on the questions, with the program's short marks), "
-        "the contents and the "
-        "search hits, all inside tagged items of that session's material; never a brain header, "
-        "never said"),
+        "it builds what a package role session is given of the evidence: the legend, the map, "
+        "its share's High items in source order with the program's short marks, and the search "
+        "hits, all inside tagged items of that session's material; never a brain header, never "
+        "said"),
     "role_search.run": (
         "the author's batch search on its own tool server: what the engine found is given back "
         "to that role session as its tool's answer, short, and kept in the run's search log; "

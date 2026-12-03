@@ -1969,9 +1969,14 @@ another Work item, his answers in a package), none of Part 1's Work items,
 each with the terms it was found for. The file's knowledge state is knows.
 Each row's knowledge state is set by program from where it came
 (`package_evidence.knowledge_state`: knows, had access, probably does not
-know). The evidence is then read into the engine at once by the content
+know; an earlier package is had access at most, never knows, opened,
+answered or signed off, `_package_state`, Tim 2026-12-02: prior packages
+are never assumed read). The evidence is then read into the engine at once by the content
 child's own reader (`package_evidence.index_now`, `knowledge_content.
-Indexer`), its vectors ahead of the background build and going on while the
+Indexer`; a read that lost its write to another writer of the same path,
+the watcher noting a new folder, is read again, `read_now`, at most
+`READ_ATTEMPTS`), its words read while the pace holds as well
+(`knowledge_content.EVIDENCE_READERS`, below), its vectors ahead of the background build and going on while the
 pace holds it (`vectors.build_rank`'s `URGENT`, `knowledge.paths.
 is_urgent_evidence`: everything under the evidence folder but the mark
 step's output `mark/`, whose words-only items are background work;
@@ -2169,39 +2174,63 @@ engine with the run's own patience (`work_research.engine_search`,
 Settings' `run_timeout_sec`, never the brain's short search deadline;
 `SEARCH`). Then the author's first turn in its own long-lived ChatSession
 (tier 1, at medium effort for that turn alone, `RESEARCH_EFFORT`, through
-`build`'s `effort`), in the run's folder: its approved prompt
-(`package_swarm.system_of`) and its material (`_Firsts`,
-`working_set.build`; construction-drafts.md "The author works from a
-prioritized working set and calls back for more", Tim 2026-11-21): the
-sender's two answers, the handoff's questions with the sender's options
-labelled, a legend of the marks (`working_set.legend`: the handoff's
-questions as q1, q2 ...), a table of contents of the evidence (each stored
-file, its type, size, Tim's knowledge state and its first heading or
-sentence, `working_set.contents`, no model call), the program's searches
-as short hits (`short_hits`; whole in `research-searches.md`,
-`work_research.markdown`), and the prioritized working set, always, whether or not the evidence whole
-would fit the room (Tim 2026-11-21; the later "whole files when they fit"
-undid it, measured on package-1e99ffdfe127 at author turns of 344,000 to
-1,907,379 tokens, and is gone): for each question the sentences and facts
-bearing on it at 0.5 or more (only the handoff's own questions count,
-never classification's `background`), highest first, then by their label
-scores, under the file each is in, each with its mark short before its
-words once (`prioritized`; `[s4 q1 .9 evidence .8]`: its id, each of the
-handoff's questions it bears on and each label at `working_set.BEARS` (0.5)
-or more; no position repeated), sized to the room the model's window leaves
-(`working_set.room` over `pages.Budget`: never over half the window, the
-answer's most and the margin inside it, less the system prompt, the brain's
-starting context and the turn's words), the lowest priority cut first, the
-set saying how much was left out and how to read it (`<left_out>`). A file
-is read whole only on request, through its tools. Measured on
-package-870e45145b2d's evidence (253 KB whole, 330 KB with marks in place,
-110,586 tokens): the working set is 179 KB (59,610 tokens) holding all
-1,204 sentences that bear on its question. Then the program's words saying where it
+`build`'s `effort`), in the run's folder: the sender's request first,
+whole and labelled as the sender's (`package_swarm.sender_request`: its
+two answers, purpose, questions with its options and recommendation, one
+block at the top of every participant's first message, never tiered), its
+approved prompt (`package_swarm.system_of`) and its material (`_Firsts`,
+`working_set.build`; construction-drafts.md "The author's material in
+tiers, ordered by source", Tim 2026-12-02, a stop gap until the document
+language replaces the evidence format; it replaced the working set's
+question filter of 2026-11-21, which dropped every sentence bearing on no
+single question): the evidence in tiers (`evidence_tiers.py`), every
+marked sentence and fact in one, none cut (`tier_of`): High, Tim's own
+record on the work (Part 1 of `jarvis/tim.md`), a keep label (background
+included) or a fix label on something he does not know, anything bearing
+on a handoff question unless it has a remove label; Medium, unlabelled
+prose, the program's facts from logs, CI and test results, a sentence
+bearing on a question that also has a remove label; Low, a remove label
+on a sentence bearing on no question, anything he knows. The first
+message holds a legend (`working_set.legend`: the marks, the handoff's
+questions as q1, q2 ..., what each tier holds), the map (`map_text`, from
+`Evidence.map`: each stored file with its type, size, state, whose and
+first heading or sentence, and the items and tokens each tier holds in
+it, then the same per question and for no question), its share's High in
+source order (each file's items together in the file's order, the files
+in the evidence's order, under the file's heading with its state, an
+item's state only where it differs; each with its mark short before its
+words, `[s4 q1 .9 evidence .8]`: its id, each of the handoff's questions
+it bears on and each label at `evidence_tiers.BEARS` (0.5) or more, only
+the handoff's own questions, never classification's `background`), the
+program's searches as short hits (`short_hits`; whole in
+`research-searches.md`, `work_research.markdown`), and a note on what
+Medium and Low hold and how to read them (`<left_out>`), sized to the
+room the model's window leaves (`working_set.room` over `pages.Budget`:
+never over half the window, the answer's most and the margin inside it,
+less the system prompt, the brain's starting context, the sender's
+request and the turn's words); High past the room is counted in the map
+(`high_not_given`) and said. Never a file whole. The sender's answers and
+questions in the author's approved material point to the request above
+(`IN_THE_REQUEST`); the proposed wording of the tiers for the approved
+prompts waits on Tim. Measured 2026-12-02 (Claude room 100,000):
+package-d8fb6f073dbe High 379 items, 10,012 tokens, Medium 174 / 3,598,
+Low 415 / 11,569, the first turn 20,454 tokens in all; package-870e45145b2d
+High 1,714 / 59,277, Medium 600 / 14,033, Low 304 / 9,724, 83,618 in all;
+package-1e99ffdfe127 High 597 / 32,404, Medium 387 / 12,789, Low 553 /
+26,546, 44,310 in all: High fits whole in every one. Then the program's words saying where it
 starts from (`research_note`: the Work item's research folder, the marked
 evidence, the evidence path, its tools) and that `research.md` and
 `prep.md` are written together in that turn. When it needs more it calls
-back during that turn through its own tool server: `read_package_file`
-and `search_package_files`, `knowledge_search` under the evidence, the
+back during that turn through its own tool server: the tagged evidence
+tools (`roles.EVIDENCE_TOOLS`, `evidence_tiers.SPECS` over `--evidence`
+and its `--share`: `evidence_overview` the map, `evidence_items` by tier,
+file, question or label in source order, `evidence_search`,
+`evidence_around`; every item with its tier, labels, scores and state;
+every swarm participant has them, Tim's reader within knows and had access
+only), `read_package_file`
+and `search_package_files` (a file the mark step labelled comes back
+tagged, each item in place, `Evidence.tagged`, a search hit as the items
+on its line, never plain text), `knowledge_search` under the evidence, the
 research tools and `search_at_once` (`role_search.py`, `roles.BATCH_SEARCH`:
 at most 12 searches at once, `work_research.at_once` over
 `engine_search` with the run's patience, each hit short). What it was
@@ -2327,9 +2356,8 @@ labels, Tim's material by `package_mark.tim_known`). Each participant's
 first message is made at its first turn (`_Firsts`): its share of the
 evidence (`sessions.SHARES`: Tim's reader what he knows and had access
 to, kept apart; everyone else everything, marked), given as the author's
-is (`material_set`): every file of the share whole with its marks in place
-while it fits the participant's window with what goes with it, else the
-working set of that share (Tim's reader's knows and had access each its
+is (`material_set`): the sender's request whole, then the share's High in
+source order and its map (Tim's reader's knows and had access each its
 own), the
 prep for the context and structure owners and the editor (`gets_prep`;
 again in a later turn when it changed, `_work_text`), the editor its share
@@ -3498,7 +3526,13 @@ ctypes on CoreServices, a GCD queue) from the last event handled (the
 engine's `content` watermark) writes path entries at once; dropped events
 scan their subtree; a stat-only backup scan runs at start, after wake and
 every six hours; reading waits while the pace holds and happens only when
-a file's bytes changed. It is started again `CONTENT_RESTART_SEC` after it
+a file's bytes changed, but for package evidence (`paths.is_package_evidence`,
+the mark step's output too, whose words a run waits for): read first,
+whatever the pace, at normal priority with no rest, on at most
+`EVIDENCE_READERS` (2, the urgent vectors' limit) threads
+(`ContentService._next`; measured on job-c4cd11547bd7's mark step: the
+run's own read raced the watcher's note of the new `mark/` folder and the
+file then waited 530 s on the held reader). It is started again `CONTENT_RESTART_SEC` after it
 ends; its starts within `CONTENT_CRASH_WINDOW_SEC` and its last exit are on
 its health, which Diagnostics' knowledge row judges (see "Subsystem
 diagnostics"). The brain's memory, journal, project notes,
@@ -4428,8 +4462,9 @@ by the content child, so no search returns it. The author has the research tools
 research right's with `search_history` and `read_history`), the file tools,
 the batch search (`search_at_once`) and Write and Edit; the editor the evidence search (`knowledge_search`) and
 the file tools; the context owner and the structure and decision owner
-the research tools and the file tools; Tim's reader nothing (its material,
-only what Tim knows and had access to, is in its prompt); retrieval its read tools for Work items, packages,
+the research tools and the file tools; each of them and Tim's reader the
+tagged evidence tools (`roles.EVIDENCE_TOOLS`), Tim's reader nothing else
+(its share, only what Tim knows and had access to, `--share`); retrieval its read tools for Work items, packages,
 messages, workflows and runs and its GitHub lookups (`role_lookups.py`:
 lists and searches of pull requests, CI runs, issues and commits, one pull
 request, CI run or issue by its number and a commit by its hash, each
@@ -4539,9 +4574,10 @@ No new npm or Python dependencies. When rendering arbitrary LLM and file content
   window with room for the answer, files grouped by type, folder and
   meaning, and the pages asked in parallel, one session a worker (marking,
   classification and the script's marking; see "A package's evidence")
-- `working_set.py` / `role_search.py` — What a swarm participant is
-  given of the evidence (always the prioritized working set, never the
-  files whole), and the author's batch search
+- `evidence_tiers.py` / `working_set.py` / `role_search.py` — The
+  evidence in tiers, in source order, and the tagged tools every swarm
+  participant reads it through; what a participant is given of it (High
+  and the map, never the files whole); and the author's batch search
   (see "A package's evidence")
 - `package_swarm.py` / `research_log.py` — The research and swarm steps:
   the author's research turn, the cooperative swarm's outline, fill and

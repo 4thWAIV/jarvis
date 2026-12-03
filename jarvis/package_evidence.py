@@ -201,16 +201,17 @@ SENDER_SESSION = "jarvis/sender-session.md"
 
 
 def _package_state(inbox_id: str) -> str:
-    """A package presented to him: answered or signed off, he knows it;
-    opened, he had access to it as a whole for now (package granularity);
-    never opened, he probably does not know it."""
+    """A package presented to him counts as had access at most, never
+    knows: a package is never assumed to have been read (Tim 2026-12-02,
+    construction-drafts.md "The author's material in tiers"). Opened,
+    answered or signed off, he had access to it; never opened, he probably
+    does not know it."""
     from jarvis import package_inbox
     row = package_inbox.get(inbox_id)
     if row is None:
         return PROBABLY_NOT
-    if row.answered_at or row.signed_off_at:
-        return KNOWS
-    return HAD_ACCESS if row.opened_at else PROBABLY_NOT
+    return HAD_ACCESS if (row.opened_at or row.answered_at or row.signed_off_at) \
+        else PROBABLY_NOT
 
 
 def _message_state(message_id: str) -> str:
@@ -266,6 +267,25 @@ def _root_and_rel(folder: Path):
     raise LookupError(f"no content root holds {folder}")
 
 
+# How often a file is read again when its read lost its write to another
+# writer of the same item (the content child's watcher noting the new file,
+# knowledge_content.Indexer.extract's "raced").
+READ_ATTEMPTS = 5
+
+
+def read_now(indexer, root, rel: str) -> str:
+    """One file read into the engine now, read again while its read raced
+    another writer of its path entry (the watcher's note of a new folder
+    lands within milliseconds of the run's own), so the run's own read
+    never leaves a file to the background reader."""
+    outcome = indexer.extract(root, rel)
+    for _ in range(READ_ATTEMPTS - 1):
+        if outcome != "raced":
+            break
+        outcome = indexer.extract(root, rel)
+    return outcome
+
+
 def index_folder(folder: Path, uds=None) -> list[str]:
     """Every file under a folder of JARVIS's read into the engine now by the
     content child's own reader (knowledge_content.Indexer), ahead of the
@@ -276,7 +296,7 @@ def index_folder(folder: Path, uds=None) -> list[str]:
     root, rel = _root_and_rel(folder)
     indexer = knowledge_content.Indexer(uds or records.uds())
     for found in indexer.scan(root, under=rel, reason="indexed at once"):
-        indexer.extract(root, found)
+        read_now(indexer, root, found)
     return sorted(d["_path"] for d in indexer.known(root, rel).values())
 
 
@@ -313,7 +333,7 @@ def index_files(paths, uds=None) -> list[str]:
             continue
         held = indexer.uds.get(knowledge_content.WRITER, item, {Stream.DATA})
         indexer.note(root, rel, stat, (held.data or {}) if held is not None else None)
-        indexer.extract(root, rel)
+        read_now(indexer, root, rel)
         out.append(item)
     return out
 

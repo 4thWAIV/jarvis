@@ -48,6 +48,15 @@ RETRIEVAL_TOOLS: tuple[str, ...] = (
 # shell, never exclusive to one brain).
 FILE_READ_TOOLS: tuple[str, ...] = ("list_package_files", "read_package_file", "search_package_files")
 
+# Every swarm participant reads the package's evidence through one tagged
+# interface (construction-drafts.md "The author's material in tiers,
+# ordered by source", Tim 2026-12-02; evidence_tiers.py): the map, the items
+# by tier, file, question or label in source order, a search and what is
+# around an item, each item with its tier, labels, scores and state, on its
+# own tool server, read only, within its share of what Tim knows.
+EVIDENCE_TOOLS: tuple[str, ...] = ("evidence_overview", "evidence_items", "evidence_search",
+                                   "evidence_around")
+
 # And GitHub, read only, for pull requests, CI runs, commits, issues and
 # branches: each a fixed `gh` lookup on its own tool server, never a shell
 # (Tim, 2026-11-20; role_lookups.py).
@@ -106,17 +115,20 @@ ROLES: dict[str, Role] = {r.name: r for r in (
     # 2026-11-21): the author, the editor and three owners. The owners take
     # the judges' tier and effort, Tim's reader the Theory of Mind reader's.
     Role("author", 1, "high", "package_author", LONG_LIVED,
-         Release(builtins=WRITE_TOOLS, tools=RESEARCH_TOOLS + FILE_READ_TOOLS + BATCH_SEARCH,
+         Release(builtins=WRITE_TOOLS,
+                 tools=RESEARCH_TOOLS + FILE_READ_TOOLS + BATCH_SEARCH + EVIDENCE_TOOLS,
                  writes=True)),
     Role("editor", 1, "medium", "editor", LONG_LIVED,
-         Release(tools=EVIDENCE_SEARCH + FILE_READ_TOOLS)),
-    # Given only what Tim knows and had access to, in the prompt, and no
-    # tools (the cares judge's and the reader's, Tim 2026-11-20).
-    Role("tims_reader", 1, "high", "tims_reader", LONG_LIVED),
+         Release(tools=EVIDENCE_SEARCH + FILE_READ_TOOLS + EVIDENCE_TOOLS)),
+    # Given only what Tim knows and had access to (the cares judge's and the
+    # reader's, Tim 2026-11-20), and reading only that share through the
+    # tagged evidence tools (Tim 2026-12-02): no other tool.
+    Role("tims_reader", 1, "high", "tims_reader", LONG_LIVED,
+         Release(tools=EVIDENCE_TOOLS)),
     Role("context_owner", 2, "medium", "owners", LONG_LIVED,
-         Release(tools=RESEARCH_TOOLS + FILE_READ_TOOLS)),
+         Release(tools=RESEARCH_TOOLS + FILE_READ_TOOLS + EVIDENCE_TOOLS)),
     Role("structure_owner", 2, "medium", "owners", LONG_LIVED,
-         Release(tools=RESEARCH_TOOLS + FILE_READ_TOOLS)),
+         Release(tools=RESEARCH_TOOLS + FILE_READ_TOOLS + EVIDENCE_TOOLS)),
     # The reading steps (participants.md sections 1 to 4).
     Role("retrieval", 3, "low", "retrieval", ONE_SHOT,
          Release(tools=RETRIEVAL_TOOLS + RETRIEVAL_LOOKUPS)),

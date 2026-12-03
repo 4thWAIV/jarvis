@@ -234,8 +234,14 @@ class BrainChatSession:
                  on_log: Optional[Callable[[str], None]] = None,
                  role_spec: Optional[roles.Role] = None,
                  search_log: Optional[Path] = None,
-                 shown: Optional[tuple[str, ...]] = None):
+                 shown: Optional[tuple[str, ...]] = None,
+                 evidence: Optional[Path] = None,
+                 share: Optional[tuple[str, ...]] = None):
         self.role = role_spec or roles.role(role)
+        # The package's evidence its tagged tools read (evidence_tiers.py),
+        # and its share of what Tim knows there (None: all of it).
+        self.evidence = Path(evidence) if evidence is not None else None
+        self.share = None if share is None else tuple(share)
         # The names its file tools see in its run folder (role_files.py;
         # None, everything there).
         self.shown = None if shown is None else tuple(shown)
@@ -296,12 +302,11 @@ class BrainChatSession:
         path = self.folder / run_report.ROLE_CONFIG / f"{self.role.name}-mcp.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         folders = (self.folder, *self.reads) if self.role.release.reads_files else ()
-        body = {"mcpServers": {roles.SERVER_NAME: role_mcp.entry(self.role.name,
-                                                                  self.search_log, folders,
-                                                                  self.shown,
-                                                                  self._form_file()
-                                                                  if self._answers_by_tool()
-                                                                  else None)}}
+        tagged = any(t in roles.EVIDENCE_TOOLS for t in self.role.release.tools)
+        body = {"mcpServers": {roles.SERVER_NAME: role_mcp.entry(
+            self.role.name, self.search_log, folders, self.shown,
+            self._form_file() if self._answers_by_tool() else None,
+            evidence=self.evidence if tagged else None, share=self.share)}}
         private_files.replace(path, json.dumps(body, indent=2).encode("utf-8"))
         return path
 

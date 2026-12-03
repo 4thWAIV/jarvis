@@ -28,6 +28,13 @@ quality.json, swarm.json, run.job, job.log, research-log.jsonl,
 research-used.json): measured on package-9a8f7c72f87b run-1, the author
 and the owners read timing.json whole, window by window, on every turn.
 Anything else in the run folder is neither listed nor found nor read.
+
+A labelled file of the package's evidence (one the mark step marked) is
+never given as plain text (construction-drafts.md "The author's material in
+tiers, ordered by source", Tim 2026-12-02): read_package_file gives it
+tagged, each marked sentence and fact in place with its tier, labels,
+scores and state (evidence_tiers.Evidence.tagged), and a search hit in it is
+the items on that line, tagged.
 """
 from __future__ import annotations
 
@@ -90,9 +97,18 @@ class Files:
     """The file tools over these folders, the first the run folder; in the
     run folder only the names in `shown` (None: everything in it)."""
 
-    def __init__(self, folders: list[Path], shown: Optional[tuple[str, ...]] = None):
+    def __init__(self, folders: list[Path], shown: Optional[tuple[str, ...]] = None,
+                 evidence=None):
         self.folders = [Path(os.path.abspath(f)) for f in folders]
         self.shown = None if shown is None else frozenset(shown)
+        # The tagged evidence (evidence_tiers.Tools): a labelled file is
+        # read through it, never plain.
+        self.evidence = evidence
+
+    def _tagged(self, absolute: Path, offset: int) -> Optional[dict]:
+        if self.evidence is None or self.evidence.folder is None:
+            return None
+        return self.evidence.tagged(absolute, offset)
 
     def _visible_in(self, root: Path):
         """What may be seen under one of the folders (a path relative to
@@ -134,6 +150,9 @@ class Files:
 
     def read(self, path: str, offset: int = 0, line: int = 1) -> dict:
         root, relative = self._place(path)
+        tagged = self._tagged(root / relative, offset)
+        if tagged is not None:
+            return tagged
         window = folder_readers.read_text(root, relative, offset, first_line=line)
         if window.kind == "binary":
             return {"file": str(root / relative), "binary": True, "size": window.size}
@@ -174,10 +193,22 @@ class Files:
                 after = page.last_key
         return {"folder": str(root / relative), "text": text, "lines": hits, "partial": partial}
 
-    @staticmethod
-    def _search_file(root: Path, relative: Path, wanted: str, hits: list[str]) -> bool:
-        """The file's lines holding the words added to `hits`; True once
-        PAGE_ENTRIES are found."""
+    def _tagged_hit(self, path: Path, line: int, words: str) -> dict:
+        """A hit on a line of a labelled file: the items on it, tagged; a
+        line the mark step marked nothing on (a heading, a code line) is
+        said to be unmarked."""
+        items = self.evidence.tagged_line(path, line)
+        hit = {"file": str(path), "line": line, "items": items}
+        if not items:
+            hit["unmarked"] = words
+        return hit
+
+    def _search_file(self, root: Path, relative: Path, wanted: str, hits: list) -> bool:
+        """The file's lines holding the words added to `hits` (in a labelled
+        file, the items on the line, tagged); True once PAGE_ENTRIES are
+        found."""
+        labelled = (self.evidence is not None and self.evidence.folder is not None
+                    and self.evidence.tagged_line(root / relative, 1) is not None)
         offset, line = 0, 1
         while offset is not None:
             try:
@@ -188,7 +219,8 @@ class Files:
                 return False
             for i, words in enumerate(window.lines):
                 if wanted in words.casefold():
-                    hits.append(f"{root / relative}:{line + i}: {words}")
+                    hits.append(self._tagged_hit(root / relative, line + i, words)
+                                if labelled else f"{root / relative}:{line + i}: {words}")
                     if len(hits) >= PAGE_ENTRIES:
                         return True
             offset, line = window.next_offset, line + window.newlines

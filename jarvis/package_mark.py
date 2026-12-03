@@ -468,12 +468,20 @@ def batch_kept(entry: step_cache.Entry, shas: dict[str, Optional[str]]) -> bool:
 def marked(place: pe.Place) -> Optional[dict]:
     """The package's marked evidence: `mark/marked.json`, each file's marks
     in it under `marks`; None before it is marked."""
+    return marked_in(place.folder)
+
+
+def marked_in(folder: Path, read: Optional[Callable[[str], str]] = None) -> Optional[dict]:
+    """The marked evidence in an evidence folder (`marked`), each file read
+    with `read` (a path relative to the folder; the role's tool server reads
+    through folder_readers, evidence_tiers.Evidence.load)."""
+    read = read or (lambda rel: (folder / rel).read_text(encoding="utf-8"))
     try:
-        index = json.loads((place.folder / INDEX).read_text(encoding="utf-8"))
+        index = json.loads(read(INDEX))
+        for entry in index.get("files") or []:
+            entry["marks"] = json.loads(read(entry["marks"]))
     except (OSError, ValueError):
         return None
-    for entry in index.get("files") or []:
-        entry["marks"] = json.loads((place.folder / entry["marks"]).read_text(encoding="utf-8"))
     return index
 
 
