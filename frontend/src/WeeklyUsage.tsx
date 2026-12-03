@@ -27,6 +27,7 @@ import type { TargetRef } from "./uiContract";
 import { useUiTarget } from "./uiRegistry";
 import { targetProblem } from "./uiValidate";
 import { bind, bindingProps, runBinding } from "./uiNavigation";
+import { behind } from "./usage";
 
 /** What makes a box open its own brain's usage history: a click, or Enter
  *  or Space. Nothing while the box's brain is not known yet. */
@@ -162,7 +163,7 @@ export function WeeklyUsage({ provider, role }: { provider?: string;
   }
 
   const ahead = week.ahead!;
-  const good = ahead >= 0;
+  const good = !behind(ahead);
   const left = Math.max(0, 100 - week.used!);
   return (
     <section className={box} data-provider={provider} ref={ui.whole}

@@ -33,7 +33,9 @@ over a brain or model named for that one agent, which is a preference, not
 a lock (Tim 2026-12-03). It never moves a run's own model held to it (a
 retry, a resumed session, a pin: `kept`). Token stress is the brain
 board's plus/minus figure, `usage_store.week`'s `ahead` (expected use minus
-actual, percentage points, seven-day window): stressed is ahead below 0,
+actual, percentage points, seven-day window): stressed is ahead at or
+below usage_store.STRESSED_AT (-2), and between two the more stressed is
+the lower,
 least stressed is the highest ahead. A brain not measured is never called
 stressed, nor chosen as least.
 
@@ -301,8 +303,7 @@ def stress(engine: str) -> Optional[float]:
 
 
 def stressed(engine: str) -> bool:
-    ahead = stress(engine)
-    return ahead is not None and ahead < 0
+    return usage_store.is_stressed(stress(engine))
 
 
 def least_stressed(engines: Optional[list[str]] = None) -> Optional[str]:
@@ -405,7 +406,7 @@ def view(requester: Optional[str] = None) -> dict:
     for engine in available():
         ahead = stress(engine)
         engines.append({"engine": engine, "provider": ENGINES[engine], "ahead": ahead,
-                        "stressed": ahead is not None and ahead < 0})
+                        "stressed": usage_store.is_stressed(ahead)})
     return {**cfg, "kinds_order": list(KINDS), "default_levels": dict(DEFAULT_LEVEL),
             "levels": list(LEVELS), "providers": list(PROVIDERS),
             "now": {k: now(k, requester) for k in KINDS},

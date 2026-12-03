@@ -61,6 +61,15 @@ export interface Loaded { value: UsageHistory | null; error: string | null }
 
 export const REFRESH_MS = 60_000;
 
+/** Behind its pace: at or below this many percentage points ahead (Tim,
+ *  2026-12-03: -2 is where red starts; a fraction under the line is not
+ *  behind). usage_store.STRESSED_AT says the same; a test holds them equal. */
+export const STRESSED_AT = -2;
+
+export function behind(ahead: number): boolean {
+  return ahead <= STRESSED_AT;
+}
+
 const usageSlot = detailSlot<string>("usage");
 /** The brain whose usage history is open in the centre, or null. Read-only:
  *  controls run the commands. */

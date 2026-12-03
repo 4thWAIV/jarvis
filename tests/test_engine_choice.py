@@ -262,3 +262,22 @@ def test_moved_by_stress_moves_only_with_the_switch_on_and_the_brain_behind(monk
     assert engine_choice.moved_by_stress("codex", on) == "claude"
     assert engine_choice.moved_by_stress("claude", on) is None
     assert engine_choice.moved_by_stress("codex", off) is None
+
+
+def test_a_brain_a_fraction_under_the_line_is_not_stressed(monkeypatch):
+    from jarvis import engine_choice
+    monkeypatch.setattr(engine_choice, "stress", lambda e: {"claude": -0.5, "codex": -3.0}[e])
+    monkeypatch.setattr(engine_choice, "available", lambda: ["claude", "codex"])
+    on = {"override_stressed": True}
+    assert not engine_choice.stressed("claude") and engine_choice.stressed("codex")
+    assert engine_choice.moved_by_stress("codex", on) == "claude"
+    assert engine_choice.moved_by_stress("claude", on) is None
+
+
+def test_two_stressed_brains_go_to_the_less_stressed(monkeypatch):
+    from jarvis import engine_choice
+    monkeypatch.setattr(engine_choice, "stress", lambda e: {"claude": -4.0, "codex": -45.0}[e])
+    monkeypatch.setattr(engine_choice, "available", lambda: ["claude", "codex"])
+    on = {"override_stressed": True}
+    assert engine_choice.moved_by_stress("codex", on) == "claude"
+    assert engine_choice.moved_by_stress("claude", on) is None

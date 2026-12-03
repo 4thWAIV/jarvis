@@ -4340,8 +4340,12 @@ a brain or model named for that one agent (the tools' `engine`, or a model:
 family said by name, "Sol", Codex at its level), but never moves a run held
 to its own model (`kept`: a retry, a resumed session, the marking pin).
 Token stress is the brain board's plus/minus, `usage_store.week`'s `ahead`
-(expected use minus actual, points, seven-day window): stressed below 0,
-least stressed the highest; a brain not measured is neither. Nothing fails
+(expected use minus actual, points, seven-day window): stressed at or
+below -2 (`usage_store.STRESSED_AT`, Tim 2026-12-03: where the board turns
+red; a fraction under the line is not behind; the page's `usage.ts`
+`STRESSED_AT` the same, `week`'s `stressed`), least stressed the highest,
+so between two stressed brains the less stressed; a brain not measured is
+neither. Nothing fails
 for want of a model (`model_tiers.order`, `replacement`): a model the brain
 refuses or does not list is replaced by the next stronger level on the same
 brain, then the same level on the other brain, then the next weaker level

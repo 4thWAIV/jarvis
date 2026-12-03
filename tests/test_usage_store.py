@@ -220,3 +220,14 @@ def test_unknown_windows_are_kept_not_dropped(store):
     snap = store.snapshot(now=1000.0)
     assert _window(snap, "seven_day_opus")["utilization"] == 40.0
     assert [w["key"] for w in snap["windows"]][:2] == ["five_hour", "seven_day"]
+
+
+def test_behind_is_two_points_under_the_line_on_both_sides():
+    import pathlib, re
+    from jarvis import usage_store
+    assert usage_store.STRESSED_AT == -2.0
+    assert not usage_store.is_stressed(-0.001) and not usage_store.is_stressed(-1.9)
+    assert usage_store.is_stressed(-2.0) and usage_store.is_stressed(-45)
+    assert not usage_store.is_stressed(None)
+    ts = (pathlib.Path(__file__).parents[1] / "frontend" / "src" / "usage.ts").read_text()
+    assert float(re.search(r"export const STRESSED_AT = (-?[\d.]+);", ts).group(1)) == usage_store.STRESSED_AT
