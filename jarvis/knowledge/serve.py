@@ -61,6 +61,14 @@ class Answer(NamedTuple):
     payload: Any
 
 
+class Streamed(NamedTuple):
+    """An answer sent as it is made: `chunks` yields one JSON object at a
+    time (a line each on the wire). The caller that stops reading, or goes,
+    closes it, and what it was reading stops (`Items.stream`)."""
+    status: int
+    chunks: Any
+
+
 class BadRequest(ValueError):
     """A request the route cannot take; answered 400 with its words."""
 
@@ -102,17 +110,32 @@ def dispatch(engine: Engine, method: str, target: str, body: Any = None,
         params = {k: unquote(v) for k, v in found.groupdict().items()}
         query = {k: v[-1] for k, v in parse_qs(parts.query).items()}
         began = time.monotonic()
+        streaming = False
         try:
-            return fn(engine, Request(params, query, body, gone or _never_gone))
+            answer = fn(engine, Request(params, query, body, gone or _never_gone))
+            if isinstance(answer, Streamed):
+                streaming = True
+                return Streamed(answer.status, _timed(engine, f"{method} {template}", began, answer.chunks))
+            return answer
         except Cancelled:
             return Answer(CANCELLED, {"error": "cancelled"})
         except BadRequest as e:
             return Answer(400, {"error": "bad_request", "detail": str(e)})
         finally:
-            engine.route_times.record(f"{method} {template}", time.monotonic() - began)
+            if not streaming:
+                engine.route_times.record(f"{method} {template}", time.monotonic() - began)
     if known_path:
         return Answer(405, {"error": "method_not_allowed"})
     return Answer(404, {"error": "not_found"})
+
+
+def _timed(engine: Engine, name: str, began: float, chunks):
+    """A streamed answer's time is its whole life, kept when it ends
+    however it ends (read to the end, closed by its caller, or failed)."""
+    try:
+        yield from chunks
+    finally:
+        engine.route_times.record(name, time.monotonic() - began)
 
 
 @route("GET", "/v1/health")
@@ -398,6 +421,14 @@ def _items_list(engine: Engine, request: Request) -> Answer:
     return Answer(200, engine.items.list(request.body or {}, request.gone))
 
 
+@route("POST", "/v1/items/stream")
+@_guard
+def _items_stream(engine: Engine, request: Request) -> Answer:
+    """The list as a cursor: batches as they are read, one JSON line each,
+    ending with `{"done": true}`; stops when the caller closes."""
+    return Streamed(200, engine.items.stream(request.body or {}, request.gone))
+
+
 @route("POST", "/v1/items/count")
 @_guard
 def _items_count(engine: Engine, request: Request) -> Answer:
@@ -407,7 +438,7 @@ def _items_count(engine: Engine, request: Request) -> Answer:
 @route("POST", "/v1/items/changes")
 @_guard
 def _items_changes(engine: Engine, request: Request) -> Answer:
-    return Answer(200, engine.items.changes(request.body or {}))
+    return Answer(200, engine.items.changes(request.body or {}, request.gone))
 
 
 @route("POST", "/v1/items/forget")
@@ -524,7 +555,38 @@ class _HTTPHandler(BaseHTTPRequestHandler):
         if answer.status == CANCELLED:
             self.close_connection = True
             return
+        if isinstance(answer, Streamed):
+            self._stream(answer)
+            return
         self._send(answer.status, answer.payload)
+
+    def _stream(self, answer: Streamed) -> None:
+        """Send the chunks as they come, a JSON line each, in HTTP chunked
+        encoding; a caller that has gone ends the read (its connection, not
+        a timer), and the generator is closed so what it reads stops."""
+        from jarvis.knowledge.items import Cancelled
+        chunks = answer.chunks
+        try:
+            self.send_response(answer.status)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            for chunk in chunks:
+                line = json.dumps(chunk, separators=(",", ":")).encode("utf-8") + b"\n"
+                self.wfile.write(b"%x\r\n" % len(line) + line + b"\r\n")
+                self.wfile.flush()
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, Cancelled):
+            self.close_connection = True
+        except Exception:
+            log.exception("knowledge stream %s failed", self.path)
+            self.close_connection = True
+        finally:
+            close = getattr(chunks, "close", None)
+            if close is not None:
+                close()
 
     def _caller_gone(self) -> bool:
         """Whether the caller has closed its connection (nothing more can

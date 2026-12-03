@@ -1896,6 +1896,17 @@ Error the same way (`package_jobs.start`). The Work item's Error stays until no 
 in Error that no later run followed (`package_jobs.errored_work`,
 `_clear_work_errors`).
 
+A request is answered once (#211): the same handoff (its words, evidence and
+file hashes) from the same session for the same Work item (or none) and
+workflow, while that package's latest run is not delivered, is answered with
+that package and its current run (`again: true`), nothing new made
+(`package_jobs.asked_before`, `ACCEPTING` held over the check and the
+write). Package runs take their turn: at most `package_jobs.RUNS_AT_ONCE`
+(1) run's process runs at a time, the rest stay `queued` with no process
+(not Error) and start oldest first as a place frees (`start_next`, from the
+server's look and every start); the limit is a constant of the design, not a
+setting, since it protects the engine and the brain the runs share.
+
 ## A package's evidence
 The gather step (`package_gather.gather`, `PRODUCERS["gather"]`; design:
 workflow.yaml gather) resolves the handoff's evidence, gathered once per
@@ -3624,6 +3635,54 @@ centre's Folders view ("12 documents · 3 waiting", `folders.ts`
 `folder_document_counts`. The engine off or down is `available` false,
 never an error. Only the count: a folder or data browser is later work.
 Its process, crash and budget tests carry the `knowledge_engine` marker.
+
+### Reads: the path index, the planner, cursors and notices
+(#210; the owner's design is requirements-uds, `one-path`, `gate-everything`,
+`rights-inherit`.) One store, one index for every field, no collection per
+type. Every read of items (list, count, search's conditions, a graph walk's
+nodes) is selected by one planner, `knowledge/planner.py`, over the path
+index, `knowledge/pathindex.py`; the three selection paths each read had
+(and `_select`, which decoded every candidate) are gone.
+The path index holds every item's ordinal in path order (a subtree is two
+bisects of the resident key column), its children, its type and its depth
+as resident sets, kept by the store's own apply listener, and each reader's
+rights as subtrees (`Reader`, cached against `Rights.version`): a read's
+candidates are cut to what the reader may see before any record is fetched,
+and counts, hits, links and notices are gated alike; a field hidden from a
+reader never answers a condition for them. The planner has five ways to
+answer a read (`point`, `path`, `field`, `both`, `range`), prices each in
+seconds from step costs measured on this machine by reading the engine's own
+data (`Costs`, `planner.calibrate`, kept with the measurement in
+`planner-costs.json`; `python -m jarvis.knowledge calibrate` by hand, the
+engine's maintenance measures again after a week or when the store doubles,
+`Planner.due`), caches the choice by the query's shape and plans again when
+the data has moved by a quarter or a read decoded four times the records
+estimated. `explain: true` on a list, a stream or a count answers with the
+plan, estimated and actual records candidate, read and decoded-not-returned,
+and seconds; the route times (`plan <method>` beside each route, five
+minutes) keep the same. A plan decodes only the records it returns unless a
+condition has no exact index answer, and then says so (`checked_on_record`).
+A read is a stream (`POST /v1/items/stream`, chunked NDJSON;
+`EngineUDS.cursor`, and `scan` over it): batches as they are read, one plan
+and one view of the store, ending when the caller stops iterating or its
+connection closes (the engine looks every `GONE_EVERY` records) or at
+`time_limit` seconds (`partial`, with `resume`); a search keeps no deadline.
+`records.scan` reads through the cursor.
+Every write emits notices (`Items.changes`, the feed's records): path, type,
+kind (`created`, `changed`, `deleted`, `moved`, with where from or to), the
+new version, the fields that changed and the writer, each with its log
+number, so a subscriber that keeps `next` misses none after a restart.
+A subscription is by path (`under`), `types`, `kinds` or a live query
+(`where`: `entered`, `left`, `still`), `include: ["data"]` carries the old
+and new versions, `wait` holds the call open for a change, and notices pass
+the same gate as reads (a path outside the reader's rights, a hidden field,
+a link with an end it cannot read never appears). The server's loops and
+the Inbox read held copies kept by those notices (`records.Held`): loaded
+once, then one `changes` call per look and no record read while nothing
+changed. Held: Work items (`work_store._HELD`), package jobs and the package
+inbox, workflows, folders, runs and the Inbox's messages
+(`message_records.stated_rows`). A held record is shared: read it, and write
+only through `records.atomic`.
 
 ### Ignore files
 What is indexed is decided by one reader of our own, `ignore_rules.py`, of

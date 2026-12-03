@@ -678,8 +678,9 @@ def work_threads(limit: int = PAGE) -> list[WorkThread]:
     message first, each with its count of new ones and its first new one."""
     new = str(MessageState.NEW)
     groups: dict[str, list[dict]] = {}
-    for row in _found(lambda r: r["about"] is not None and _is_message(r),
-                      [["about", "exists", True], *_STATED]):
+    for row in message_records.stated_rows():
+        if row["about"] is None:
+            continue
         groups.setdefault(row["about"], []).append(row)
     out = []
     for about, rows in groups.items():
@@ -695,8 +696,8 @@ def work_threads(limit: int = PAGE) -> list[WorkThread]:
 def new_about(work_id: str) -> int:
     """How many messages about one Work item are new."""
     new = str(MessageState.NEW)
-    return len(_found(lambda r: r["about"] == str(work_id) and r["state"] == new,
-                      [["about", "=", str(work_id)], ["state", "=", new]]))
+    return sum(1 for r in message_records.stated_rows()
+               if r["about"] == str(work_id) and r["state"] == new)
 
 
 def work_thread(work_id: str, before: int | None = None,
@@ -743,7 +744,7 @@ def read_general() -> int:
 
 def _count_general(states: tuple[MessageState, ...]) -> int:
     wanted = sorted({str(MessageState(st)) for st in states})
-    return len(_found(lambda r: _general(r) and r["state"] in wanted, [["state", "in", wanted]]))
+    return sum(1 for r in message_records.stated_rows() if _general(r) and r["state"] in wanted)
 
 
 def item_for_message(message_id: int) -> ConversationItem | None:
@@ -759,8 +760,8 @@ def new_by_agent() -> dict[str, int]:
     (`agent:<session id>`)."""
     new = str(MessageState.NEW)
     out: dict[str, int] = {}
-    for row in _found(lambda r: r["state"] == new and str(r["sender"] or "").startswith(SENDER_AGENT),
-                      [["state", "=", new]]):
+    for row in (r for r in message_records.stated_rows()
+                if r["state"] == new and str(r["sender"] or "").startswith(SENDER_AGENT)):
         key = str(row["sender"])[len(SENDER_AGENT):]
         out[key] = out.get(key, 0) + 1
     return out

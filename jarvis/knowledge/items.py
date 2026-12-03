@@ -65,12 +65,16 @@ CHANGES_LIMIT_MAX = 1000
 CHANGES_SCAN_MAX = 20000
 LINKS_LIMIT_MAX = 1000
 HISTORY_LIMIT_MAX = 10000
-INDEX_PATH_MAX = 50000       # past this many candidates, a path scan is cheaper
+STREAM_BATCH_MAX = 1000
 WORDS_MAX = 2000             # a change kind or a summary
 STREAMS = ("entry", "data", "content", "sections", "vectors", "rights")
 DEFAULT_STREAMS = ("entry", "data")
 OPS = ("put", "merge", "delete", "check", "link", "unlink")
 ITEM_OPS = ("put", "merge", "delete", "check")
+CREATED, CHANGED, DELETED, MOVED = "created", "changed", "deleted", "moved"
+NOTICE_KINDS = (CREATED, CHANGED, DELETED, MOVED)
+WAIT_MAX_SEC = 60.0
+INCLUDES = ("data",)
 LINK_KIND_MAX = 200
 SEARCH_LIMIT_MAX = 200
 QUERY_TEXT_MAX = 2000
@@ -80,17 +84,7 @@ PROPOSALS = "/proposals/links"
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 
 
-class Cancelled(Exception):
-    """A search its caller no longer needs (its request went away): it
-    stops at the next check and answers nothing. A search is never stopped
-    by a timer."""
-
-
-def never_gone() -> bool:
-    return False
-
-
-GONE_EVERY = 256      # a read looks whether its caller has gone once per this many records looked at
+from jarvis.knowledge.planner import Cancelled, Plan, Query, never_gone    # noqa: E402,F401
 
 
 class ConditionFailed(DocumentError):
@@ -135,6 +129,17 @@ def _words(value, what: str) -> Optional[str]:
     if not isinstance(value, str) or len(value) > WORDS_MAX:
         raise DocumentError(f"{what} is text of at most {WORDS_MAX} characters")
     return value
+
+
+def _changed_fields(before: Optional[dict], after: dict) -> list[str]:
+    """The fields of an item's own data a write changed (every one of a new
+    item), and `_content` when its content changed."""
+    old = before or {}
+    out = sorted(k for k in set(old) | set(after)
+                 if not k.startswith("_") and old.get(k) != after.get(k))
+    if (old.get("_content") or {}).get("sha256") != (after.get("_content") or {}).get("sha256"):
+        out.append("_content")
+    return out
 
 
 def _writer(body: dict) -> dict:
@@ -393,6 +398,12 @@ def _decode_cursor(cursor) -> Any:
         raise DocumentError("not a cursor this engine gave")
 
 
+def _data_view(doc: dict, access: Access) -> dict:
+    """An item's own fields as a reader may see them (hidden ones out)."""
+    data = {k: v for k, v in doc.items() if not k.startswith("_")}
+    return without_hidden(data, access) if access.hidden else data
+
+
 def diff_values(before: Any, after: Any, at: str = "") -> list[dict]:
     """Field by field: objects by name, lists by position."""
     if isinstance(before, dict) and isinstance(after, dict):
@@ -423,18 +434,45 @@ def diff_values(before: Any, after: Any, at: str = "") -> list[dict]:
 
 
 class Items:
-    def __init__(self, docs: DocumentStore, graph: Graph, rights: Rights) -> None:
+    def __init__(self, docs: DocumentStore, graph: Graph, rights: Rights, paths_index=None, planner=None) -> None:
         self.docs = docs
+        self.paths = paths_index        # the path index with its rights (pathindex.py)
+        self.planner = planner          # the one way a read selects documents (planner.py)
         self.graph = graph
         self.rights = rights
         self.store = docs.store
         self.vectors = None          # the vector index, set by the engine once it is open
         self.lexical = None          # the keyword index, likewise
+        self.on_plan: Optional[Callable[[Plan], None]] = None    # told what each read cost (the route times)
+        self._feed_cond = threading.Condition()
+        self.feed_lsn = 0            # the newest change-feed record applied
+        self.closed = False
+        store = docs.store
+        store.listeners.append(self._on_feed)
         self._clock_lock = threading.Lock()
         self.last_at = 0.0
         newest = self._newest_feed()
         if newest is not None:
             self.last_at = float(newest.get("at") or 0.0)
+
+    def _on_feed(self, lsn: int, ops: list[Op]) -> None:
+        """A write's change record is applied: wake the readers waiting for
+        a change."""
+        if any(op.family == FEED for op in ops):
+            with self._feed_cond:
+                self.feed_lsn = max(self.feed_lsn, lsn)
+                self._feed_cond.notify_all()
+
+    def close(self) -> None:
+        """No more waiting: a reader waiting for a change is let go."""
+        with self._feed_cond:
+            self.closed = True
+            self._feed_cond.notify_all()
+
+    def _wait_for_change(self, after: int, seconds: float) -> None:
+        with self._feed_cond:
+            if self.feed_lsn <= after and not self.closed:
+                self._feed_cond.wait(seconds)
 
     # -- the clock ------------------------------------------------------------
     def _now(self) -> float:
@@ -540,6 +578,8 @@ class Items:
                     raise Denied(f"{path} is not {writer['person']}'s to write")
                 _words(w.get("change"), "a write's change")
                 _words(w.get("summary"), "a write's summary")
+                if w.get("moved_from") is not None:
+                    paths.check(w["moved_from"])
         return self._commit(writes, writer, change, summary, durable == "full")
 
     def _commit(self, writes: list[dict], writer: dict, change, summary, full: bool,
@@ -586,7 +626,8 @@ class Items:
                 deletes.append(path)
                 if doc.get("_content") is not None:
                     content_ops.append(Op(CONTENT, path.encode(), None))
-                changed.append({"path": path, "op": "delete", "version": number + 1, "type": doc["_type"]})
+                changed.append({"path": path, "op": "delete", "version": number + 1, "type": doc["_type"],
+                                "kind": DELETED, "previous": number})
                 made[path] = None
                 continue
             if op == "put":
@@ -656,7 +697,19 @@ class Items:
                 raise DocumentError(f"{path}: an item's document is at most {DOC_MAX_BYTES >> 20} MB")
             puts.append(new)
             made[path] = new
-            changed.append({"path": path, "op": op, "version": number + 1, "type": kind})
+            entry = {"path": path, "op": op, "version": number + 1, "type": kind,
+                     "kind": CREATED if doc is None else CHANGED,
+                     "fields": _changed_fields(doc, new)}
+            if doc is not None:
+                entry["previous"] = number
+            if w.get("moved_from") is not None:
+                entry["kind"], entry["from"] = MOVED, paths.check(w["moved_from"])
+            changed.append(entry)
+        for e in changed:
+            if e.get("from") is not None:
+                for gone_entry in changed:       # the path it left, in the same write, is moved too
+                    if gone_entry["path"] == e["from"] and gone_entry["op"] == "delete":
+                        gone_entry["kind"], gone_entry["to"] = MOVED, e["path"]
         link_ops, links = self._link_ops(writes, writer, at, made, proposal)
         rights_ops = []
         for w in writes:
@@ -902,6 +955,9 @@ class Items:
 
     # -- reading many -------------------------------------------------------------
     def _preds(self, body: dict) -> tuple[list[Predicate], str, Optional[str], Optional[list[str]]]:
+        """The conditions on the item's own fields, the place (`under`,
+        `parent`) and the types a read asks for; the planner takes each its
+        own way (the place and types from the path index)."""
         where = body.get("where") or []
         if isinstance(where, dict):
             where = [[k, "=", v] for k, v in where.items()]
@@ -911,80 +967,69 @@ class Items:
         under = body.get("under") or "/"
         prefix = paths.under_prefix(under)
         parent = body.get("parent")
-        if parent is not None:
-            if parent != "/":
-                paths.check(parent)
-            preds.append(Predicate("_parent", "=", parent))
+        if parent is not None and parent != "/":
+            paths.check(parent)
         types = body.get("types")
         if types is not None:
             if not isinstance(types, list) or not all(isinstance(t, str) and t for t in types):
                 raise DocumentError("types is a list of type suffixes")
             types = [t.lower() for t in types]
-            preds.append(Predicate("_type", "in", types))
         return preds, prefix, parent, types
 
-    def _select(self, preds: list[Predicate], prefix: str, parent: Optional[str],
-                types: Optional[list[str]], lsn: int, start_after: Optional[str] = None,
-                person: str = OWNER, gone: Callable[[], bool] = never_gone) -> Iterator[dict]:
-        """Every live item under `prefix` matching the conditions that the
-        reader may see; in path order when read by path, else in the
-        index's order. A condition on a field hidden from the reader
-        matches nothing. Once `gone` says the caller has gone it stops with
-        `Cancelled` (looked at every GONE_EVERY records)."""
-        looked = 0
+    def _query(self, person: str, preds, prefix, parent, types, after: Optional[str] = None) -> Query:
+        return Query(self.paths.reader(person), prefix, parent, types, preds, after)
 
-        def still_wanted() -> None:
-            nonlocal looked
-            if looked % GONE_EVERY == 0 and gone():
-                raise Cancelled()
-            looked += 1
-        user_fields = [p.path for p in preds if not p.path.startswith("_")]
+    def _render(self, docs: list[dict], person: str, streams, lsn: int) -> list[dict]:
+        """Items as this reader may see them, with the streams asked for."""
+        items = []
+        for doc in docs:
+            access = self.access(person, doc["_key"])
+            content = None
+            if doc.get("_content") is not None and access.content and \
+                    ("content" in streams or "sections" in streams):
+                c = self.store.get(CONTENT, doc["_key"].encode(), lsn)
+                content = None if c is None or c.value is None else json.loads(c.value)
+            view = self._shown(doc, content, streams, access)
+            if "vectors" in streams:
+                view["vectors"] = self._vector_state(doc["_ord"], doc, access)
+            items.append(view)
+        return items
 
-        def keep(doc: dict) -> bool:
-            if not doc["_key"].startswith(prefix):
-                return False
-            if parent is not None and doc.get("_parent") != parent:
-                return False
-            if types is not None and doc.get("_type") not in types:
-                return False
-            if person != OWNER:
-                access = self.access(person, doc["_key"])
-                if not access.data:
-                    return False
-                if access.hidden and not all(access.sees_field(f) for f in user_fields):
-                    return False
-            return all(p.matches(doc, False) for p in preds)
+    def _ordered(self, docs: list[dict], order, cursor, limit: int, person: str) -> tuple[list[dict], Optional[str]]:
+        """`docs` ordered by a field, the page after `cursor`, and the next
+        cursor. Ordering needs the matched set's field values, so the set is
+        read; the planner has already cut it to what matches."""
+        if (not isinstance(order, list) or len(order) != 2 or not isinstance(order[0], str)
+                or order[1] not in ("asc", "desc")):
+            raise DocumentError("order is [field, asc or desc]")
+        field, direction = order
+        if person != OWNER:
+            docs = [d if self.access(person, d["_key"]).sees_field(field)
+                    else {k: v for k, v in d.items() if k != field.split(".")[0].split("[")[0]}
+                    for d in docs]
 
-        estimate = self.docs.estimate(preds, [kinds.ITEM]) if preds else None
-        if estimate is not None and estimate <= INDEX_PATH_MAX:
-            found = self.docs.candidates(preds, [kinds.ITEM])
-            if found is not None:
-                docs = []
-                for o in found:
-                    still_wanted()
-                    doc = self.docs.by_ordinal(o, lsn)
-                    if doc is not None and doc.get("_kind") == kinds.ITEM and keep(doc):
-                        doc.setdefault("_ord", o)
-                        docs.append(doc)
-                docs.sort(key=lambda d: d["_key"].encode())
-                for doc in docs:
-                    if start_after is None or doc["_key"].encode() > start_after.encode():
-                        yield doc
-                return
-        start = prefix.encode() if start_after is None else max(prefix.encode(), start_after.encode() + b"\x00")
-        for v in self.store.scan(DOCS, start, prefix_end(prefix.encode()), lsn):
-            still_wanted()
-            o, doc = decode_doc(v.value)
-            if doc.get("_kind") != kinds.ITEM:
-                continue
-            doc["_lsn"], doc["_ord"] = v.lsn, o
-            if keep(doc):
-                yield doc
+        def key(d: dict):
+            return (_sort_key(d, field), d["_key"])
+        docs.sort(key=key, reverse=direction == "desc")
+        if cursor:
+            after = _decode_cursor(cursor)
+            if not isinstance(after, list) or len(after) != 2:
+                raise DocumentError("not a cursor this engine gave")
+            mark = (_sort_key({field: after[0]} if after[0] is not None else {}, field), after[1])
+            docs = [d for d in docs if (key(d) > mark if direction == "asc" else key(d) < mark)]
+        more = len(docs) > limit
+        out = docs[:limit]
+        if more and out:
+            values = [v for p, v in kinds.flatten(out[-1]) if p == field]
+            return out, _encode_cursor([values[0] if values else None, out[-1]["_key"]])
+        return out, None
 
     def list(self, body: dict, gone: Callable[[], bool] = never_gone) -> dict:
         """A page of items under a folder (or with a parent), matching the
         conditions, in path order or by a field, with a cursor for the next
-        page; only the items the reader may see."""
+        page; only the items the reader may see. The planner chooses how it
+        is read (`explain: true` answers with its plan) and the records are
+        decoded only as the page takes them."""
         person = self._reader(body)
         preds, prefix, parent, types = self._preds(body)
         limit = body.get("limit", 100)
@@ -993,60 +1038,115 @@ class Items:
         streams = _streams(body.get("streams"))
         order = body.get("order")
         cursor = body.get("cursor")
-        out: list[dict] = []
         with self.store.reading() as lsn:
             if order is None:
                 after = _decode_cursor(cursor) if cursor else None
                 if after is not None and not isinstance(after, str):
                     raise DocumentError("not a cursor this engine gave")
-                for doc in self._select(preds, prefix, parent, types, lsn, after, person, gone):
-                    out.append(doc)
-                    if len(out) > limit:
-                        break
+                q = self._query(person, preds, prefix, parent, types, after)
+                plan = self.planner.plan(q)
+                reading = self.planner.stream(q, lsn, gone, plan)
+                out: list[dict] = []
+                try:
+                    for doc in reading:
+                        out.append(doc)
+                        if len(out) > limit:
+                            break
+                finally:
+                    reading.close()
                 more = len(out) > limit
                 out = out[:limit]
                 next_cursor = _encode_cursor(out[-1]["_key"]) if more and out else None
             else:
-                if (not isinstance(order, list) or len(order) != 2 or not isinstance(order[0], str)
-                        or order[1] not in ("asc", "desc")):
-                    raise DocumentError("order is [field, asc or desc]")
-                field, direction = order
-                docs = list(self._select(preds, prefix, parent, types, lsn, person=person,
-                                         gone=gone))
-                if person != OWNER:
-                    docs = [d if self.access(person, d["_key"]).sees_field(field)
-                            else {k: v for k, v in d.items() if k != field.split(".")[0].split("[")[0]}
-                            for d in docs]
+                q = self._query(person, preds, prefix, parent, types)
+                plan = self.planner.plan(q)
+                docs = list(self.planner.stream(q, lsn, gone, plan))
+                out, next_cursor = self._ordered(docs, order, cursor, limit, person)
+            result = {"items": self._render(out, person, streams, lsn), "cursor": next_cursor, "lsn": lsn}
+        if body.get("explain"):
+            result["plan"] = plan.explain()
+        self._plan_seen(plan)
+        return result
 
-                def key(d: dict):
-                    return (_sort_key(d, field), d["_key"])
-                docs.sort(key=key, reverse=direction == "desc")
-                if cursor:
-                    after = _decode_cursor(cursor)
-                    if not isinstance(after, list) or len(after) != 2:
-                        raise DocumentError("not a cursor this engine gave")
-                    mark = (_sort_key({field: after[0]} if after[0] is not None else {}, field), after[1])
-                    docs = [d for d in docs if (key(d) > mark if direction == "asc" else key(d) < mark)]
-                more = len(docs) > limit
-                out = docs[:limit]
-                if more and out:
-                    values = [v for p, v in kinds.flatten(out[-1]) if p == field]
-                    next_cursor = _encode_cursor([values[0] if values else None, out[-1]["_key"]])
-                else:
-                    next_cursor = None
-            items = []
-            for doc in out:
-                access = self.access(person, doc["_key"])
-                content = None
-                if doc.get("_content") is not None and access.content and \
-                        ("content" in streams or "sections" in streams):
-                    c = self.store.get(CONTENT, doc["_key"].encode(), lsn)
-                    content = None if c is None or c.value is None else json.loads(c.value)
-                view = self._shown(doc, content, streams, access)
-                if "vectors" in streams:
-                    view["vectors"] = self._vector_state(doc["_ord"], doc, access)
-                items.append(view)
-        return {"items": items, "cursor": next_cursor, "lsn": lsn}
+    def stream(self, body: dict, gone: Callable[[], bool] = never_gone) -> Iterator[dict]:
+        """The same read as `list`, as a cursor: batches of items
+        (`batch`, at most STREAM_BATCH_MAX) one after another from one plan
+        and one view of the store, each carrying the cursor to resume from,
+        each record decoded only as its batch is taken. It stops when its
+        caller has gone (`gone`; the generator is closed, a closed
+        connection raises Cancelled) and, when the caller sets
+        `time_limit_sec`, ends `partial` with the cursor to go on from. The
+        last answer is `{"done": true, ...}` with the plan under `explain`."""
+        person = self._reader(body)
+        preds, prefix, parent, types = self._preds(body)
+        batch = body.get("batch", 100)
+        if isinstance(batch, bool) or not isinstance(batch, int) or not 0 < batch <= STREAM_BATCH_MAX:
+            raise DocumentError(f"batch is 1 to {STREAM_BATCH_MAX}")
+        limit_s = body.get("time_limit_sec")
+        if limit_s is not None and (isinstance(limit_s, bool) or not isinstance(limit_s, (int, float)) or limit_s <= 0):
+            raise DocumentError("time_limit_sec is a number of seconds above 0")
+        total = body.get("limit")
+        if total is not None and (isinstance(total, bool) or not isinstance(total, int) or total <= 0):
+            raise DocumentError("limit is a number of items above 0")
+        streams = _streams(body.get("streams"))
+        order = body.get("order")
+        cursor = body.get("cursor")
+        after = _decode_cursor(cursor) if cursor and order is None else None
+        if after is not None and not isinstance(after, str):
+            raise DocumentError("not a cursor this engine gave")
+        return self._batches(person, preds, prefix, parent, types, batch, limit_s, total, streams, order,
+                             cursor, after, gone, bool(body.get("explain")))
+
+    def _batches(self, person, preds, prefix, parent, types, batch, limit_s, total, streams, order, cursor,
+                 after, gone, explain) -> Iterator[dict]:
+        started = time.monotonic()
+        with self.store.reading() as lsn:
+            if order is None:
+                q = self._query(person, preds, prefix, parent, types, after)
+                plan = self.planner.plan(q)
+                reading = self.planner.stream(q, lsn, gone, plan)
+                held: list[dict] = []
+                sent = 0
+                partial = False
+                try:
+                    for doc in reading:
+                        held.append(doc)
+                        sent += 1
+                        full = len(held) >= batch or (total is not None and sent >= total)
+                        timed = limit_s is not None and time.monotonic() - started >= limit_s
+                        if full or timed:
+                            yield {"items": self._render(held, person, streams, lsn),
+                                   "cursor": _encode_cursor(held[-1]["_key"]), "lsn": lsn}
+                            held = []
+                            if total is not None and sent >= total:
+                                break
+                            if timed:
+                                partial = True
+                                break
+                    if held:
+                        yield {"items": self._render(held, person, streams, lsn),
+                               "cursor": _encode_cursor(held[-1]["_key"]), "lsn": lsn}
+                finally:
+                    reading.close()
+                tail = {"done": True, "partial": partial, "lsn": lsn}
+            else:
+                q = self._query(person, preds, prefix, parent, types)
+                plan = self.planner.plan(q)
+                docs = list(self.planner.stream(q, lsn, gone, plan))
+                page, nxt = self._ordered(docs, order, cursor, total or len(docs) or 1, person)
+                for i in range(0, len(page), batch):
+                    yield {"items": self._render(page[i:i + batch], person, streams, lsn), "cursor": None,
+                           "lsn": lsn}
+                tail = {"done": True, "partial": False, "lsn": lsn, "cursor": nxt}
+        if explain:
+            tail["plan"] = plan.explain()
+        self._plan_seen(plan)
+        yield tail
+
+    def _plan_seen(self, plan: Plan) -> None:
+        """What the read cost, for the route times (kept five minutes)."""
+        if self.on_plan is not None:
+            self.on_plan(plan)
 
     def count(self, body: dict, gone: Callable[[], bool] = never_gone) -> dict:
         """How many items match, each counted once; with `group_by`, how
@@ -1056,126 +1156,48 @@ class Items:
         read, `embedded` have their vectors for their current content and
         `waiting` do not yet.
 
-        For the owner (every right, nothing hidden) the answer comes from
-        the general index's postings and the resident key column, never
-        decoding an item but the few a condition the index cannot answer
-        exactly must be checked against (`_count_by_index`). Any other
-        reader's count reads each matching item, so its rights and hidden
-        fields apply to every one (`_count_each`)."""
+        Every reader's count comes from the path index and the general
+        index alone (the planner's `ordinals`), each item's rights from its
+        resident path: a record is decoded only to check a condition the
+        index cannot answer exactly (and `explain: true` says so)."""
         person = self._reader(body)
         preds, prefix, parent, types = self._preds(body)
         group_by = body.get("group_by")
         if group_by is not None and (not isinstance(group_by, str) or not group_by):
             raise DocumentError("group_by is a field")
         with self.store.reading() as lsn:
-            if person == OWNER:
-                user = preds[:len(preds) - (parent is not None) - (types is not None)]
-                out = self._count_by_index(user, prefix, parent, types, group_by, lsn)
-                if out is not None:
-                    out["lsn"] = lsn
-                    return out
-            return self._count_each(preds, prefix, parent, types, group_by, person, lsn, gone)
-
-    def _count_each(self, preds, prefix, parent, types, group_by, person, lsn,
-                    gone: Callable[[], bool] = never_gone) -> dict:
-        """The count read item by item, with the reader's rights on each."""
-        total = embedded = waiting = 0
-        groups: dict[str, list] = {}
-        for doc in self._select(preds, prefix, parent, types, lsn, person=person, gone=gone):
-            total += 1
-            access = self.access(person, doc["_key"])
-            if embedded_summary(doc) is not None and \
-                    ((doc.get("_content") is not None and access.content) or words_summary(doc) is not None):
-                if self.vectors is not None and self.vectors.item_embedded(doc["_ord"]):
-                    embedded += 1
-                else:
-                    waiting += 1
-            if group_by is not None and access.sees_field(group_by):
-                _add_groups(groups, doc, group_by)
-        out = {"items": total, "embedded": embedded, "waiting": waiting, "lsn": lsn}
-        if group_by is not None:
-            out["groups"] = _ordered_groups(groups.values())
+            q = self._query(person, preds, prefix, parent, types)
+            matched, plan = self.planner.ordinals(q, gone=gone)
+            out = self._counted(set(matched), q.reader, person, group_by, lsn)
+        out["lsn"] = lsn
+        if body.get("explain"):
+            out["plan"] = plan.explain()
+        self._plan_seen(plan)
         return out
 
-    def _count_by_index(self, preds: list[Predicate], prefix: str, parent: Optional[str],
-                        types: Optional[list[str]], group_by: Optional[str], lsn: int) -> Optional[dict]:
-        """The owner's count from the index alone: each condition's posting
-        set (a `!=` or `exists: false` as what its opposite leaves), the
-        item's place and type checked exactly from its path in the resident
-        key column, `embedded` from the vector index's own state. Only items
-        meeting a condition the index answers inexactly (a value cut to the
-        index's bound, a date) are read to check it. None when the index
-        cannot narrow at all."""
+    def _counted(self, matched: set[int], reader, person: str, group_by: Optional[str], lsn: int) -> dict:
+        """The counts of the items the planner matched: from the postings
+        of what has content or words and the vector index's own state."""
         docs = self.docs
         item_kind = [kinds.ITEM]
-        sets: list[set[int]] = []
-        minus: list[set[int]] = []
-        check: list[Predicate] = []
-        for p in preds:
-            if p.op == "!=" or (p.op == "exists" and p.value is False):
-                opposite = Predicate(p.path, "=", p.value) if p.op == "!=" else Predicate(p.path, "exists", True)
-                found = docs.answer(opposite, item_kind)
-                if found is not None and found[1]:
-                    minus.append(found[0])
-                else:
-                    check.append(p)
-                continue
-            found = docs.answer(p, item_kind)
-            if found is None:
-                check.append(p)
-                continue
-            sets.append(found[0])
-            if not found[1]:
-                check.append(p)
-        # Where the items are: the index's own path fields narrow (they are
-        # folded, so every path is checked exactly below).
-        place = [Predicate("_kind", "=", kinds.ITEM)]
-        if prefix != "/":
-            place.append(Predicate("_ancestors[]", "=", prefix[:-1]))
-        if parent is not None:
-            place.append(Predicate("_parent", "=", parent))
-        if types is not None:
-            place.append(Predicate("_type", "in", types))
-        for p in place:
-            found = docs.answer(p, item_kind)
-            if found is not None:
-                sets.append(found[0])
-        if not sets:
-            return None
-        sets.sort(key=len)
-        found = set(sets[0])
-        for other in sets[1:]:
-            if not found:
-                break
-            found &= other
-        for other in minus:
-            found -= other
-        if prefix == "/" and parent is None and types is None:
-            matched = found          # every item, by the exact `_kind` posting: nothing to check
-        else:
-            matched = self._placed(found, prefix, parent, types)
-        held: dict[int, dict] = {}
-        if check:
-            kept = set()
-            for o in matched:
-                doc = docs.by_ordinal(o, lsn)
-                if doc is not None and all(p.matches(doc, False) for p in check):
-                    kept.add(o)
-                    held[o] = doc
-            matched = kept
         out: dict = {"items": len(matched)}
-        with_content: set[int] = set()
-        for field in ("_content.sha256", "_words.sha256"):
-            found = docs.answer(Predicate(field, "exists"), item_kind)
-            if found is not None:
-                with_content |= matched & found[0]
+        content_set: set[int] = set()
+        found = docs.answer(Predicate("_content.sha256", "exists"), item_kind)
+        if found is not None:
+            content_set = matched & found[0]
+            if not reader.everything:
+                content_set = {o for o in content_set if reader.sees_content(self.paths.path_of(o))}
+        with_content = set(content_set)
+        found = docs.answer(Predicate("_words.sha256", "exists"), item_kind)
+        if found is not None:
+            with_content |= matched & found[0]
         # Records written before records had vectors hold no `_words` yet:
         # read one by one (none once each has been written again).
         records = docs.answer(Predicate("_type", "in", sorted(lexical_record_types)), item_kind)
         wordless = docs.answer(Predicate("_words.none", "exists"), item_kind)
         for o in (matched & records[0]) - with_content - (wordless[0] if wordless else set()) \
                 if records is not None else ():
-            doc = held.get(o) or docs.by_ordinal(o, lsn)
+            doc = docs.by_ordinal(o, lsn)
             if doc is not None and words_summary(doc) is not None:
                 with_content.add(o)
         off = docs.answer(Predicate("no_vectors", "=", True), item_kind)    # kept from the vectors by an ignore file
@@ -1186,35 +1208,11 @@ class Items:
             embedded = sum(1 for o in with_content if self.vectors.item_embedded(o))
         out["embedded"], out["waiting"] = embedded, len(with_content) - embedded
         if group_by is not None:
-            out["groups"] = self._groups_by_index(group_by, matched, held, lsn)
-        return out
-
-    def _placed(self, found: set[int], prefix: str, parent: Optional[str],
-                types: Optional[list[str]]) -> set[int]:
-        """Of `found`, the items under `prefix`, with `parent` and of
-        `types`, checked exactly on the paths in the resident key column
-        (bytes, as `paths.parent` and `paths.type_of` read them)."""
-        wanted_prefix = prefix.encode()
-        parent_b = None if parent is None else (b"" if parent == "/" else parent.encode())
-        type_set = None if types is None else set(types)
-        key_of = self.docs.columns.key
-        out: set[int] = set()
-        for o in found:
-            key = key_of(o)
-            if key is None or not key.startswith(wanted_prefix):
-                continue
-            if parent_b is not None or type_set is not None:
-                cut = key.rfind(b"/")
-                if parent_b is not None and key[:cut] != parent_b:
-                    continue
-                if type_set is not None:
-                    stem, dot, suffix = key[cut + 1:].rpartition(b".")
-                    word = suffix.decode()
-                    kind = word.lower() if dot and stem and word and len(word) <= paths.TYPE_MAX \
-                        else paths.FOLDER
-                    if kind not in type_set:
-                        continue
-            out.add(o)
+            grouped = matched
+            if reader.hiding:
+                grouped = {o for o in matched
+                           if self.access(person, self.paths.path_of(o)).sees_field(group_by)}
+            out["groups"] = self._groups_by_index(group_by, grouped, {}, lsn)
         return out
 
     def _groups_by_index(self, field: str, matched: set[int], held: dict[int, dict], lsn: int) -> list[dict]:
@@ -1272,11 +1270,25 @@ class Items:
             groups.setdefault(_group_key(value), [value, 0])[1] += len(ords)
         return _ordered_groups(groups.values())
 
-    def changes(self, body: dict) -> dict:
-        """Every item transaction after the log number `since`, oldest
-        first, at most `limit`; `next` is where the following read starts.
-        A reader sees only the items it may read, and links whose two ends
-        it may read."""
+    def changes(self, body: dict, gone: Callable[[], bool] = never_gone) -> dict:
+        """Every change after the log number `since`, oldest first, at most
+        `limit`; `next` is where the following read starts, so a reader that
+        keeps it misses nothing, however long it was away (the feed is
+        kept). `wait` (seconds, at most WAIT_MAX_SEC) holds the call open
+        until there is a change for it, or its caller has gone.
+
+        A change record is one write: its items each say the path, type,
+        `kind` (created, changed, deleted or moved, with `from` or `to`), the
+        new `version` and `previous` one, the `fields` that changed, and the
+        record says who wrote it (`by`, `agent`, `model`), when and why.
+        `notices` is the same one item to a notice. A subscription is the
+        conditions the read names: `under` (a path, or a list), `types`,
+        `kinds`, and a live query, `where` (the item now meets the conditions
+        or did before: `match` says `entered`, `left` or `still`); `include:
+        ["data"]` carries the item's data as it is now (`new`) and was
+        (`old`). The reader sees only what it may read: items it has the
+        data right to, fields not hidden from it, links whose two ends it
+        may read, a condition on a hidden field matching nothing."""
         person = self._reader(body)
         since = body.get("since", 0)
         if isinstance(since, bool) or not isinstance(since, int) or since < 0:
@@ -1284,39 +1296,140 @@ class Items:
         limit = body.get("limit", 100)
         if isinstance(limit, bool) or not isinstance(limit, int) or not 0 < limit <= CHANGES_LIMIT_MAX:
             raise DocumentError(f"limit is 1 to {CHANGES_LIMIT_MAX}")
+        wait = body.get("wait", 0)
+        if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 0 <= wait <= WAIT_MAX_SEC:
+            raise DocumentError(f"wait is 0 to {WAIT_MAX_SEC:g} seconds")
         under = body.get("under")
-        prefix = paths.under_prefix(under) if under else None
-        out: list[dict] = []
-        nxt = since
-        scanned = 0
+        unders = [under] if isinstance(under, str) else (under or [])
+        if not isinstance(unders, list) or not all(isinstance(u, str) for u in unders):
+            raise DocumentError("under is a path or a list of paths")
+        prefixes = [paths.under_prefix(u) for u in unders] or None
+        types = body.get("types")
+        if types is not None and (not isinstance(types, list) or not all(isinstance(t, str) for t in types)):
+            raise DocumentError("types is a list of type suffixes")
+        types = None if types is None else {t.lower() for t in types}
+        wanted_kinds = body.get("kinds")
+        if wanted_kinds is not None:
+            if not isinstance(wanted_kinds, list) or not set(wanted_kinds) <= set(NOTICE_KINDS):
+                raise DocumentError(f"kinds are among {', '.join(NOTICE_KINDS)}")
+            wanted_kinds = set(wanted_kinds)
+        where = body.get("where")
+        preds = [Predicate.parse(w) for w in where] if where else []
+        include = body.get("include") or []
+        if not isinstance(include, list) or not set(include) <= set(INCLUDES):
+            raise DocumentError(f"include is among {', '.join(INCLUDES)}")
+        reader = self.paths.reader(person)
+        deadline = time.monotonic() + float(wait)
+
+        def in_place(path: str) -> bool:
+            return prefixes is None or any(path.startswith(p) for p in prefixes)
 
         def readable(path: str) -> bool:
-            return (prefix is None or path.startswith(prefix)) and \
-                (person == OWNER or self.access(person, path).data)
+            return reader.sees(path)
 
-        with self.store.reading() as lsn:
-            for v in self.store.scan(FEED, feed_key(since + 1), None, lsn):
-                scanned += 1
-                record = json.loads(v.value)
-                nxt = FEED_KEY.unpack(v.key)[0]
-                if prefix is not None or person != OWNER:
-                    items = [i for i in record.get("items") or [] if readable(i["path"])]
-                    links = [k for k in record.get("links") or []
-                             if (prefix is None or k["from"].startswith(prefix) or k["to"].startswith(prefix))
-                             and (person == OWNER or (self.access(person, k["from"]).data
-                                                      and self.access(person, k["to"]).data))]
-                    if not items and not links:
-                        if scanned >= CHANGES_SCAN_MAX:
-                            break
-                        continue
-                    record = {k: v for k, v in record.items() if k != "rights" or person == OWNER}
-                    record = {**record, "items": items, **({"links": links} if links else {})}
-                    if not links:
-                        record.pop("links", None)
-                out.append(record)
-                if len(out) >= limit or scanned >= CHANGES_SCAN_MAX:
+        def meets(doc: Optional[dict]) -> bool:
+            return doc is not None and all(p.matches(doc, False) for p in preds)
+
+        def of(item: dict, lsn: int, access: Access) -> Optional[dict]:
+            """The item as a notice for this reader, or None when the
+            subscription does not take it."""
+            path = item["path"]
+            if not readable(path) or not in_place(path):
+                return None
+            if types is not None and item["type"] not in types:
+                return None
+            if wanted_kinds is not None and item["kind"] not in wanted_kinds:
+                return None
+            out = dict(item)
+            if access.hidden:
+                out["fields"] = [f for f in item.get("fields") or [] if f == "_content" or access.sees_field(f)]
+            if preds:
+                if access.hidden and not all(access.sees_field(p.path) for p in preds if not p.path.startswith("_")):
+                    return None
+                after = None if item["kind"] == DELETED or (item["kind"] == MOVED and item["op"] == "delete") \
+                    else self.docs.get(path, lsn)
+                before = self._version_doc(path, item.get("previous"))
+                now, was = meets(after), meets(before)
+                if not now and not was:
+                    return None
+                out["match"] = "entered" if now and not was else "left" if was and not now else "still"
+            if "data" in include:
+                after = self.docs.get(path, lsn) if item["kind"] != DELETED else None
+                before = self._version_doc(path, item.get("previous"))
+                out["new"] = None if after is None else _data_view(after, access)
+                out["old"] = None if before is None else _data_view(before, access)
+            return out
+
+        while True:
+            out: list[dict] = []
+            notices: list[dict] = []
+            nxt = since
+            scanned = 0
+            with self.store.reading() as lsn:
+                for v in self.store.scan(FEED, feed_key(since + 1), None, lsn):
+                    scanned += 1
+                    record = json.loads(v.value)
+                    nxt = FEED_KEY.unpack(v.key)[0]
+                    rec_items = record.get("items") or []
+                    filtered = prefixes is not None or not reader.everything or types is not None \
+                        or wanted_kinds is not None or preds or include
+                    if filtered:
+                        picked = []
+                        for i in rec_items:
+                            access = self.access(person, i["path"]) if not reader.everything else FULL
+                            got = of(i, record["lsn"], access)
+                            if got is not None:
+                                picked.append(got)
+                        links = [k for k in record.get("links") or []
+                                 if (prefixes is None or any(k["from"].startswith(p) or k["to"].startswith(p)
+                                                             for p in prefixes))
+                                 and (reader.everything or (readable(k["from"]) and readable(k["to"])))
+                                 and types is None and wanted_kinds is None and not preds]
+                        if not picked and not links:
+                            if scanned >= CHANGES_SCAN_MAX:
+                                break
+                            continue
+                        record = {k: v for k, v in record.items() if k != "rights" or reader.everything}
+                        record = {**record, "items": picked, **({"links": links} if links else {})}
+                        if not links:
+                            record.pop("links", None)
+                    else:
+                        picked = rec_items
+                    out.append(record)
+                    for i in picked:
+                        notices.append({"lsn": record["lsn"], "at": record.get("at"), "by": record.get("by"),
+                                        **{k: record[k] for k in ("agent", "model", "change", "summary")
+                                           if k in record}, **i})
+                    if len(out) >= limit or scanned >= CHANGES_SCAN_MAX:
+                        break
+                current = lsn
+            ended = not (len(out) >= limit or scanned >= CHANGES_SCAN_MAX)
+            # Every record through `current` was looked at when the scan
+            # reached its end, so the next read may begin after it.
+            reached = max(nxt, current) if ended else nxt
+            if out or wait <= 0 or gone() or self.closed:
+                break
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            since = reached
+            self._wait_for_change(since, min(1.0, left))
+        return {"changes": out, "notices": notices, "next": reached, "lsn": current, "closed": self.closed}
+
+    def _version_doc(self, path: str, version) -> Optional[dict]:
+        """The item as its version `version` held it (None: no such)."""
+        if version is None:
+            return None
+        with self.store.reading():
+            for v in self._versions(path):
+                if v.value is None:
+                    continue
+                o, doc = decode_doc(v.value)
+                if int(doc.get("_version") or 0) == version:
+                    return doc
+                if int(doc.get("_version") or 0) < version:
                     break
-        return {"changes": out, "next": nxt, "lsn": lsn}
+        return None
 
     # -- links ----------------------------------------------------------------------
     def links(self, body: dict) -> dict:
@@ -1355,9 +1468,12 @@ class Items:
             if direction in ("out", "both") and parent != "/" and wanted(HIERARCHY, "parent") and is_item(parent):
                 out.append({"from": path, "kind": "parent", "to": parent, "origin": HIERARCHY})
             if direction in ("in", "both") and wanted(HIERARCHY, "parent"):
-                for doc in self._select([Predicate("_parent", "=", path)], path + "/", path, None, lsn,
-                                        person=person):
-                    out.append({"from": doc["_key"], "kind": "parent", "to": path, "origin": HIERARCHY})
+                reader = self.paths.reader(person)
+                for o in sorted(self.paths.children(path), key=self.paths.key):
+                    child = self.paths.path_of(o)
+                    if not reader.sees(child):
+                        continue
+                    out.append({"from": child, "kind": "parent", "to": path, "origin": HIERARCHY})
                     if len(out) >= limit:
                         break
             for fam, d in ((EDGES_OUT, "out"), (EDGES_IN, "in")):
@@ -1435,11 +1551,14 @@ class Items:
             cond: Optional[set[str]] = None
             if preds or not (meaning or words or phrase or linked_to):
                 cond = set()
-                for doc in self._select(preds, prefix, None, types, lsn, person=person):
-                    cond.add(doc["_key"])
-                    ords[doc["_key"]] = doc["_ord"]
+                found_ords, _ = self.planner.ordinals(self._query(person, preds, prefix, None, types),
+                                                      gone=gone)
+                for o in found_ords:
+                    path = self.paths.path_of(o)
+                    cond.add(path)
+                    ords[path] = o
                     if has_where:
-                        matched.setdefault(doc["_key"], set()).add("data")
+                        matched.setdefault(path, set()).add("data")
             if linked_to is not None:
                 found = {(k["to"] if k["from"] == linked_to else k["from"])
                          for k in self.links({"caller": {"person": person}, "path": linked_to,
@@ -1450,8 +1569,6 @@ class Items:
                     matched.setdefault(p, set()).add("graph")
             lap("conditions")
 
-            key_of = self.docs.columns.key
-            prefix_b = prefix.encode()
             type_set = None if types is None else set(types)
 
             def placed(o: int) -> Optional[str]:
@@ -1462,12 +1579,9 @@ class Items:
                 full on its document (`readable`) before it is answered."""
                 if candidates is not None and o not in candidates:
                     return None                   # without every indexed word of the phrase
-                key = key_of(o)
-                if key is None or not kinds.is_item_key(key) or not key.startswith(prefix_b):
+                if not self.paths.placed(o, prefix, None, type_set):
                     return None
-                path = key.decode()
-                if type_set is not None and paths.type_of(path) not in type_set:
-                    return None
+                path = self.paths.path_of(o)
                 if cond is not None and path not in cond:
                     return None
                 access = self.access(person, path)
@@ -1533,15 +1647,14 @@ class Items:
                 # at a time, until that many are found.
                 hits: set[str] = set()
                 if candidates is None:
-                    batch: list[dict] = []
-                    selected = self._select([], prefix, None, types, lsn, person=person)
-                    while len(hits) < limit:
-                        batch = [d for _, d in zip(range(SEARCH_READ_BATCH), selected)]
-                        if not batch:
+                    every, _ = self.planner.ordinals(self._query(person, [], prefix, None, types), gone=gone)
+                    for i in range(0, len(every), SEARCH_READ_BATCH):
+                        if len(hits) >= limit:
                             break
                         check()
-                        phrase_check([d["_key"] for d in batch], {d["_key"]: d for d in batch})
-                        hits.update(d["_key"] for d in batch if phrase_seen[d["_key"]])
+                        part = [self.paths.path_of(o) for o in every[i:i + SEARCH_READ_BATCH]]
+                        phrase_check(part)
+                        hits.update(p for p in part if phrase_seen[p])
                 else:
                     order = sorted(p for p in map(placed, candidates) if p is not None)
                     for i in range(0, len(order), SEARCH_READ_BATCH):
@@ -1581,7 +1694,7 @@ class Items:
                             within = {ords.get(p) or self.docs._ord_from_store(p.encode()) for p in cond}
                             within.discard(None)
                         elif person != OWNER or prefix != "/" or types is not None:
-                            within = self._placed_ordinals(prefix, types, person, lsn, readable)
+                            within = self._placed_ordinals(prefix, types, person)
                         if candidates is not None:
                             within = candidates if within is None else within & candidates
                         want = max(limit * 5, 50)
@@ -1685,30 +1798,18 @@ class Items:
         return {k.decode(): json.loads(v.value).get("sections") or []
                 for k, v in found.items() if v.value is not None}
 
-    def _placed_ordinals(self, prefix: str, types: Optional[list[str]], person: str, lsn: int,
-                         readable: Callable[[Optional[dict]], bool]) -> set[int]:
+    def _placed_ordinals(self, prefix: str, types: Optional[list[str]], person: str) -> set[int]:
         """The items under `prefix` of `types` this reader could see, for a
-        meaning search to keep within: from the general index's posting for
-        their place and the resident key column (`_placed`), the reader's
-        rights at each path, nothing decoded. Only when the index cannot
-        answer the place are the documents read."""
-        place = Predicate("_kind", "=", kinds.ITEM) if prefix == "/" else \
-            Predicate("_ancestors[]", "=", prefix[:-1])
-        found = self.docs.answer(place, [kinds.ITEM])
-        if found is None:
-            return {d["_ord"] for d in self._select([], prefix, None, types, lsn, person=person)
-                    if embedded_summary(d) is not None and readable(d)}
-        out = self._placed(found[0], prefix, None, types)
-        if person == OWNER:
-            return out
-        key_of = self.docs.key_of
-        kept = set()
-        for o in out:
-            path = key_of(o)
-            access = self.access(person, path)
-            if access.content or (access.data and paths.type_of(path) in lexical_record_types):
-                kept.add(o)
-        return kept
+        meaning search to keep within: the path index and the reader's rights
+        at each path (the content right, or the data right of a record found
+        by its own words); nothing decoded."""
+        found, _ = self.planner.ordinals(self._query(person, [], prefix, None, types))
+        reader = self.paths.reader(person)
+        if reader.everything:
+            return set(found)
+        return {o for o in found
+                if reader.sees_content(self.paths.path_of(o))
+                or (reader.sees(self.paths.path_of(o)) and self.paths.type_of(o) in lexical_record_types)}
 
     # -- proposals: what an AI suggests waits for the owner's yes ----------------
     def propose_link(self, body: dict) -> dict:
@@ -1755,8 +1856,9 @@ class Items:
         state = body.get("state", "proposed")
         out = []
         with self.store.reading() as lsn:
-            for doc in self._select([Predicate("state", "=", state)] if state else [],
-                                    PROPOSALS + "/", None, None, lsn, person=person):
+            q = self._query(person, [Predicate("state", "=", state)] if state else [],
+                            PROPOSALS + "/", None, None)
+            for doc in self.planner.stream(q, lsn):
                 if person != OWNER and not (self.access(person, doc["from"]).data
                                             and self.access(person, doc["to"]).data):
                     continue
@@ -1792,7 +1894,9 @@ class Items:
 
     # -- what the engine's health says ------------------------------------------
     def health(self) -> dict:
-        return {"last_write_at": self.last_at or None, "rights_paths": len(self.rights.grants)}
+        return {"last_write_at": self.last_at or None, "rights_paths": len(self.rights.grants),
+                "path_index": self.paths.health() if self.paths else None,
+                "planner": self.planner.health() if self.planner else None}
 
 
 def _group_key(value: Any) -> str:

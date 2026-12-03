@@ -106,6 +106,7 @@ class Rights:
         self.store = store
         self._lock = threading.Lock()
         self.grants: dict[str, list[dict]] = {}
+        self.version = 0             # moves with every change of a grant (cached readers look at it)
         for v in store.scan(RIGHTS):
             if v.value is not None:
                 self.grants[v.key.decode()] = json.loads(v.value)["grants"]
@@ -117,6 +118,7 @@ class Rights:
                 if op.family != RIGHTS:
                     continue
                 path = op.key.decode()
+                self.version += 1
                 if op.value is None:
                     self.grants.pop(path, None)
                 else:

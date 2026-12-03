@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import logging
 import sys
 
@@ -98,6 +99,10 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--no-stdin-watch", action="store_true",
                        help="do not exit when stdin closes (for running by hand)")
     sub.add_parser("rebuild", help="build the indexes, vectors and cards again; no document is dropped")
+    calibrate = sub.add_parser("calibrate", help="measure the planner's step costs on this machine, by "
+                                                 "reading the engine's data (writes planner-costs.json)")
+    calibrate.add_argument("--engine-dir", help="measure this engine folder instead of JARVIS's own "
+                                                "(the engine must not be running there)")
     for name, words in (("copy", "copy a SQLite file into the engine (never writes the file)"),
                         ("verify", "check the engine holds a SQLite file's rows, table by table"),
                         ("export-sqlite", "write the moved tables back to a new SQLite file")):
@@ -124,6 +129,22 @@ def main(argv: list[str] | None = None) -> int:
         return run_compaction_child(Path(args.plan), Path(args.result))
     if args.command in ("copy", "verify", "export-sqlite"):
         return _move(args)
+    if args.command == "calibrate":
+        from pathlib import Path
+        from jarvis import data_paths
+        from jarvis.knowledge.engine import Engine, EngineLocked, lock_is_free
+        directory = Path(args.engine_dir) if args.engine_dir else data_paths.knowledge_dir()
+        if directory.exists() and not lock_is_free(directory):
+            print(str(EngineLocked("stop the engine before calibrating it by hand; "
+                                   "a running engine calibrates itself")), file=sys.stderr)
+            return 3
+        engine = Engine.open(directory)
+        try:
+            costs = engine.planner.calibrate()
+        finally:
+            engine.close()
+        print(json.dumps(costs.to_json(), indent=1))
+        return 0
     if args.command == "rebuild":
         from jarvis import data_paths
         from jarvis.knowledge.engine import EngineLocked, lock_is_free

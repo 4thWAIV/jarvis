@@ -11,6 +11,8 @@ import time
 
 import pytest
 
+from jarvis.knowledge import planner as planner_module
+
 from jarvis import spoken_words
 from jarvis.knowledge import encoding, lexical
 from jarvis.knowledge.documents import FID
@@ -89,14 +91,23 @@ CASES = [
 
 
 @pytest.mark.parametrize("body", CASES, ids=[str(c) for c in CASES])
-def test_the_index_counts_what_reading_each_item_counts(opened, body):
+def test_the_index_counts_what_reading_each_item_counts(opened, body, monkeypatch):
     engine, uds = opened
     _fill(uds)
     items = engine.items
     full = {**body, "caller": {"person": "tim"}}
-    preds, prefix, parent, types = items._preds(full)
-    each = items._count_each(preds, prefix, parent, types, body.get("group_by"), "tim", engine.store.lsn)
     counted = items.count(full)
+    # The reference: the same count with every record decoded and checked
+    # (the planner made to scan the path range).
+    planner = engine.planner
+    chosen = planner._choose
+
+    def scan_only(q, shape):
+        plan = chosen(q, shape)
+        return planner_module.Plan(planner_module.RANGE, plan.estimate, shape, [], list(range(len(q.preds))))
+    monkeypatch.setattr(planner, "_choose", scan_only)
+    planner._cache.clear()
+    each = items.count(full)
     for out in (each, counted):
         out.pop("lsn")
     assert counted == each

@@ -66,17 +66,23 @@ class RouteTimes:
         while self._buckets and self._buckets[0][0] <= now - self.window - self.bucket:
             self._buckets.pop(0)
 
-    def record(self, route: str, seconds: float) -> None:
+    def record(self, route: str, seconds: float, read: int = 0, decoded: int = 0) -> None:
+        """One request. A read's plan is recorded beside its route (`plan
+        <method>`) with the records it read and the ones of them it decoded
+        and did not return, so what keeps the engine busy is told by the
+        plans as well as the routes."""
         now = self._clock()
         start = now - now % self.bucket
         with self._lock:
             if not self._buckets or self._buckets[-1][0] != start:
                 self._buckets.append((start, {}))
                 self._trim(now)
-            entry = self._buckets[-1][1].setdefault(route, [0, 0.0, 0.0])
+            entry = self._buckets[-1][1].setdefault(route, [0, 0.0, 0.0, 0, 0])
             entry[0] += 1
             entry[1] += seconds
             entry[2] = max(entry[2], seconds)
+            entry[3] += read
+            entry[4] += decoded
 
     def snapshot(self) -> dict:
         """The routes of the window (its whole buckets and the one under
@@ -88,15 +94,19 @@ class RouteTimes:
             for start, routes in self._buckets:
                 if start <= now - self.window - self.bucket:
                     continue
-                for route, (count, seconds, slowest) in routes.items():
-                    have = out.setdefault(route, [0, 0.0, 0.0])
+                for route, (count, seconds, slowest, read, decoded) in routes.items():
+                    have = out.setdefault(route, [0, 0.0, 0.0, 0, 0])
                     have[0] += count
                     have[1] += seconds
                     have[2] = max(have[2], slowest)
+                    have[3] += read
+                    have[4] += decoded
         ranked = sorted(out.items(), key=lambda kv: -kv[1][1])
         return {"window_s": self.window,
-                "routes": {r: {"count": c, "seconds": round(t, 3), "max_s": round(m, 3)}
-                           for r, (c, t, m) in ranked}}
+                "routes": {r: {"count": c, "seconds": round(t, 3), "max_s": round(m, 3),
+                               **({"records_read": rd, "records_decoded_not_returned": dc} if r.startswith("plan ")
+                                  else {})}
+                           for r, (c, t, m, rd, dc) in ranked}}
 
 
 class Engine:
@@ -123,6 +133,8 @@ class Engine:
         self.entities = None  # the names a question may name, for the graph
         self.items = None     # items at paths: the UDS interface (items.py)
         self.rights = None    # AccessRights at paths (rights.py)
+        self.paths = None     # the path index with its rights (pathindex.py)
+        self.planner = None   # the cost-based query planner (planner.py)
         # (monotonic time, health) kept by serve's health thread, if it runs.
         self.held_health: Optional[tuple[float, dict]] = None
         self.route_times = RouteTimes()   # recorded by serve.dispatch
@@ -158,7 +170,14 @@ class Engine:
         from jarvis.knowledge.items import Items
         from jarvis.knowledge.rights import Rights
         self.rights = Rights(self.store)
-        self.items = Items(self.docs, self.graph, self.rights)
+        from jarvis.knowledge.pathindex import PathIndex
+        from jarvis.knowledge.planner import Planner
+        self.paths = PathIndex(self.docs, self.rights)
+        self.planner = Planner(self.docs, self.paths, self.rights, self.directory)
+        self.docs.planner = self.planner
+        self.graph.read = self.planner.point
+        self.items = Items(self.docs, self.graph, self.rights, self.paths, self.planner)
+        self.items.on_plan = self._plan_seen
         from jarvis.knowledge.lexical import Lexical
         self.lexical = Lexical(self.docs)
         from jarvis.knowledge import embedder
@@ -181,6 +200,10 @@ class Engine:
         self.entities = Entities(self.docs)
 
     compact_in_child = True
+
+    def _plan_seen(self, plan) -> None:
+        a = plan.actual
+        self.route_times.record(f"plan {plan.method}", a.seconds, a.read, max(0, a.read - a.returned))
 
     def health(self) -> dict:
         store = self.store.health() if self.store is not None else {"state": "ok"}
@@ -342,6 +365,8 @@ class Engine:
                 time.monotonic() - self._cards_refreshed >= CARDS_REFRESH_SEC:
             self._cards_refreshed = time.monotonic()
             self.cards.refresh()
+        if not self.held() and self.planner is not None and self.planner.due():
+            self.planner.calibrate()           # reads the engine's data, writes only its costs file
         if not self.held() and self.advisor is not None and self.advisor.due():
             self.advisor.save()
             self.advisor.advise(rebuild=self.rebuild_indexes)
@@ -369,6 +394,8 @@ class Engine:
 
     def _close_parts(self) -> None:
         """Flushes and closes the parts; each step adds its part here."""
+        if self.items is not None:
+            self.items.close()           # readers waiting for a change are let go
         if self.cards is not None:
             self.cards.save_warm(self.directory / "cache.warm")
         if self.advisor is not None and self.store is not None and self.store.writable:

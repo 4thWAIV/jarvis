@@ -33,7 +33,7 @@ import os
 import subprocess
 import sys
 import time
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Callable, Iterator, Optional, Protocol
 
 from jarvis import env_names
 from jarvis import data_paths
@@ -138,6 +138,9 @@ class Transport(Protocol):
     def request(self, method: str, path: str, body: Any, deadline: Optional[float],
                 cancel: Optional[Cancel] = None) -> tuple[int, Any]: ...
 
+    def stream(self, method: str, path: str, body: Any, deadline: Optional[float],
+               cancel: Optional[Cancel] = None) -> Iterator[Any]: ...
+
 
 class HTTPTransport:
     """Loopback HTTP to the engine this supervisor started, and no other."""
@@ -180,6 +183,57 @@ class HTTPTransport:
             conn.close()
 
 
+    def stream(self, method: str, path: str, body: Any, deadline: Optional[float],
+               cancel: Optional[Cancel] = None) -> Iterator[Any]:
+        """One call answered as a stream of JSON lines (a cursor): each line
+        as it arrives; `deadline` is how long any one line may take. The
+        caller that stops reading closes the generator, which closes the
+        connection, and the engine stops what it was reading. A first
+        answer that is not 200 is the call's refusal (`KnowledgeRefused`)."""
+        found = engine_address.read()
+        child = self._expected_pid()
+        if found is None or child is None or child not in found.started_by:
+            raise EngineUnavailable("no engine of ours is recorded")
+        if found.host not in ("127.0.0.1", "localhost"):
+            raise EngineUnavailable("the engine record is not loopback")
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        conn = http.client.HTTPConnection(found.host, found.port, timeout=deadline)
+        try:
+            headers = {"Authorization": f"Bearer {self._token()}",
+                       "Host": f"{found.host}:{found.port}"}
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            conn.connect()
+            if cancel is not None:
+                cancel.attach(conn)
+            conn.request(method, path, body=data, headers=headers)
+            response = conn.getresponse()
+            if response.status != 200:
+                raw = response.read()
+                yield _Refused(response.status, json.loads(raw) if raw else None)
+                return
+            while True:
+                line = response.readline()
+                if not line:
+                    return
+                yield json.loads(line)
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            if cancel is not None and cancel.cancelled:
+                raise Cancelled("its caller no longer needed it") from e
+            raise EngineUnavailable(str(e)) from e
+        finally:
+            if cancel is not None:
+                cancel.release()
+            conn.close()
+
+
+class _Refused:
+    """The first thing a stream yields when the engine refused the call."""
+
+    def __init__(self, status: int, payload: Any) -> None:
+        self.status, self.payload = status, payload
+
+
 class InProcessTransport:
     """The routes called directly on an engine object, for tests."""
 
@@ -196,6 +250,23 @@ class InProcessTransport:
         if cancel is not None and cancel.cancelled:
             raise Cancelled("its caller no longer needed it")
         return answer.status, json.loads(json.dumps(answer.payload))
+
+    def stream(self, method: str, path: str, body: Any, deadline: Optional[float],
+               cancel: Optional[Cancel] = None) -> Iterator[Any]:
+        from jarvis.knowledge.serve import Streamed, dispatch
+        sent = None if body is None else json.loads(json.dumps(body))
+        answer = dispatch(self.engine, method, path, sent, gone=cancel.gone if cancel is not None else None)
+        if not isinstance(answer, Streamed):
+            yield _Refused(answer.status, json.loads(json.dumps(answer.payload)))
+            return
+        chunks = answer.chunks
+        try:
+            for chunk in chunks:
+                if cancel is not None and cancel.cancelled:
+                    raise Cancelled("its caller no longer needed it")
+                yield json.loads(json.dumps(chunk))
+        finally:
+            chunks.close()
 
 
 class KnowledgeClient:

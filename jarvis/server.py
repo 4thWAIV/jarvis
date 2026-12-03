@@ -11473,10 +11473,21 @@ def _accept_package_request(session: str, work: str, general: bool, body: dict) 
     if not engine:
         key = agent_key_store.for_session(session)
         engine = key.provider if key is not None and key.provider in brain_provider.ENGINES else ""
-    doc = package_jobs.accept(request, session=session, work=work, general=general,
-                              engine=engine, project=str(body.get("project") or "").strip(),
-                              workflow=workflow, source=source,
-                              documents=tuple(tuple(d) for d in documents), submitted=handoff)
+    with package_jobs.ACCEPTING:
+        before = package_jobs.asked_before(session, request, work=work, general=general,
+                                           workflow=workflow)
+        if before is not None:
+            # The same request from the same session, its package not yet
+            # delivered: the answer is that package and its current run, and
+            # nothing new is made (#211).
+            log.info("packages: agent:%s asked again for package %s (job %s); no new package",
+                     session, before["package"], before["id"])
+            return {"job": before["id"], "package": before["package"], "run": before["run"],
+                    "state": before["state"], "again": True}
+        doc = package_jobs.accept(request, session=session, work=work, general=general,
+                                  engine=engine, project=str(body.get("project") or "").strip(),
+                                  workflow=workflow, source=source,
+                                  documents=tuple(tuple(d) for d in documents), submitted=handoff)
     doc = package_jobs.start(doc)
     log.info("packages: %s asked for package %s (job %s)%s", doc["requested_by"],
              doc["package"], doc["id"], f" for {work}" if work else "")

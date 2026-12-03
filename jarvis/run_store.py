@@ -178,8 +178,13 @@ def get_run(run_id: str) -> dict | None:
     return _run_dict(rec.data) if rec is not None else None
 
 
+_HELD_RUNS = records.Held(RUNS, types=[RUN_TYPE])
+"""Every run's document, held and kept current by the engine's notices
+(#210)."""
+
+
 def _all_runs() -> list[dict]:
-    return [_run_dict(r.data) for r in records.scan(RUNS, types=[RUN_TYPE])]
+    return [_run_dict(r.data) for r in _HELD_RUNS.records()]
 
 
 def session_of(run: dict) -> str:

@@ -222,6 +222,42 @@ def window(field: str, lo: int, hi: int) -> list:
     return [[field, ">=", lo], [field, "<", hi]]
 
 
+def _stated_turn(data) -> bool:
+    return isinstance(data, dict) and data.get("state") is not None
+
+
+def _stated_document(data) -> bool:
+    return isinstance(data, dict) and any(
+        isinstance(i, dict) and i.get("state") is not None for i in data.get("items") or [])
+
+
+_STATED_TURNS = records.Held(TURNS_UNDER, types=[TURN], keep=_stated_turn,
+                             where=[["state", "exists", True]])
+_STATED_MESSAGES = tuple(records.Held(under, types=[MESSAGE], keep=_stated_document,
+                                      where=[["items[].state", "exists", True]])
+                         for under in MESSAGES_UNDER)
+_ROWS: tuple = ((), [])          # (each set's revision, the rows made from them)
+"""The items that are messages to him (they have a state), held and kept
+current by the engine's notices (#210): the Inbox, its counts and the
+agents' boxes read them without reading a record while none changed."""
+
+
+def stated_rows() -> list[dict]:
+    """Every item that is a message to him, as its row."""
+    global _ROWS
+    sets = (_STATED_TURNS, *_STATED_MESSAGES)
+    recs = [held.records() for held in sets]            # looks at each: the notices since
+    stamp = tuple((held.revision, held._engine) for held in sets)
+    if _ROWS[0] == stamp:
+        return list(_ROWS[1])                           # nothing changed: the rows made already
+    out = [unpack_item(rec.data) for rec in recs[0]]
+    for found in recs[1:]:
+        for rec in found:
+            out += [row for row in doc_items(rec) if row.get("state") is not None]
+    _ROWS = (stamp, out)
+    return list(out)
+
+
 def find_items(test: Callable[[dict], bool], turn_where: Optional[list],
                message_where: Optional[list], *, lo: Optional[int] = None,
                hi: Optional[int] = None) -> list[dict]:

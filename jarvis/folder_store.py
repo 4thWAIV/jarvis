@@ -83,6 +83,10 @@ DISCOVERY_AREA = "folder-discovery"
 BATCH = 900                     # documents a write carries (the engine takes 1000)
 _LIVE = [["lifecycle", "exists", True]]       # a folder document (Content items have none)
 _LOCK = threading.RLock()
+_HELD_FOLDERS = records.Held(FOLDERS, types=["folder"],
+                             keep=lambda d: isinstance(d, dict) and "lifecycle" in d and "locations" in d)
+"""The folder documents, held and kept current by the engine's notices
+(#210): the folder look reads no record while no folder changed."""
 STAMP_EVERY_SEC = 15 * 60
 """A time that alone moved is written at most this often (held in memory
 meanwhile, so readers still see it as it is)."""
@@ -379,9 +383,10 @@ class FolderStore:
 
     @staticmethod
     def _docs(unit: Optional[records.Unit] = None) -> list[dict]:
-        found = (unit.scan(FOLDERS, parent=FOLDERS, types=["folder"], where=_LIVE) if unit is not None
-                 else records.scan(FOLDERS, parent=FOLDERS, types=["folder"], where=_LIVE))
-        return [r.data for r in found if "locations" in r.data]
+        if unit is None:
+            return [_copy.deepcopy(r.data) for r in _HELD_FOLDERS.records()]
+        return [r.data for r in unit.scan(FOLDERS, parent=FOLDERS, types=["folder"], where=_LIVE)
+                if "locations" in r.data]
 
     def _all(self) -> list[Folder]:
         return [f for f in (_folder(_fresh_folder(d)) for d in self._docs()) if f is not None]
