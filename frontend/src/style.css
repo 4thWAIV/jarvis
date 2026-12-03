@@ -1416,6 +1416,7 @@ html, body {
 
 .weekly-left.ahead, .weekly-ahead.ahead { color: #4ade80; }
 .weekly-left.behind, .weekly-ahead.behind { color: #f87171; }
+.weekly-left.near, .weekly-ahead.near { color: #facc15; }
 .weekly-left.none, .weekly-ahead.none { color: var(--ui-muted); }
 
 /* As tall as both rows and the gap between them: the days left on top, the
@@ -1441,6 +1442,7 @@ html, body {
 }
 .weekly-days.ahead, .weekly-reset.ahead { color: #4ade80; }
 .weekly-days.behind, .weekly-reset.behind { color: #f87171; }
+.weekly-days.near, .weekly-reset.near { color: #facc15; }
 .weekly-chart {
   flex: 1;
   min-height: 0;
@@ -1465,11 +1467,13 @@ html, body {
 
 .weekly-actual.ahead { stroke: #4ade80; }
 .weekly-actual.behind { stroke: #f87171; }
+.weekly-actual.near { stroke: #facc15; }
 
 /* The gap between the path and the straight line: solid, vivid. */
 .weekly-gap { stroke: none; }
 .weekly-gap.ahead { fill: #22c55e; }
 .weekly-gap.behind { fill: #ef4444; }
+.weekly-gap.near { fill: #eab308; }
 
 .weekly-now {
   stroke: rgba(var(--ui-accent-rgb), 0.5);
@@ -4589,10 +4593,12 @@ select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
 .usage-gap { opacity: 0.4; }
 .usage-dot.ahead { fill: #4ade80; }
 .usage-dot.behind { fill: #f87171; }
+.usage-dot.near { fill: #facc15; }
 .usage-reset { stroke: rgba(var(--ui-accent-rgb), 0.5); stroke-width: 1; }
 .usage-left { font-weight: 600; margin-right: 8px; }
 .usage-left.ahead, .usage-pace.ahead { color: #4ade80; }
 .usage-left.behind, .usage-pace.behind { color: #f87171; }
+.usage-left.near, .usage-pace.near { color: #facc15; }
 .usage-pace { font-variant-numeric: tabular-nums; font-family: ui-monospace, monospace; }
 .usage-hover line { stroke: rgba(var(--ui-text-rgb), 0.45); stroke-width: 1; }
 .usage-hover circle { fill: var(--ui-accent); stroke: var(--ui-ground); stroke-width: 2; }

@@ -70,6 +70,18 @@ export function behind(ahead: number): boolean {
   return ahead <= STRESSED_AT;
 }
 
+/** Comfortably ahead from this many points up (Tim, 2026-12-03): between
+ *  STRESSED_AT and this the board shows yellow, close to the line. */
+export const COMFORTABLE_AT = 4;
+
+export type PaceState = "ahead" | "near" | "behind";
+
+/** The board's colour for a pace: red behind (-2 and under), yellow near
+ *  (above -2, under +4), green ahead (+4 and over). */
+export function paceState(ahead: number): PaceState {
+  return behind(ahead) ? "behind" : ahead < COMFORTABLE_AT ? "near" : "ahead";
+}
+
 const usageSlot = detailSlot<string>("usage");
 /** The brain whose usage history is open in the centre, or null. Read-only:
  *  controls run the commands. */

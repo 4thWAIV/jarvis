@@ -4343,7 +4343,9 @@ Token stress is the brain board's plus/minus, `usage_store.week`'s `ahead`
 (expected use minus actual, points, seven-day window): stressed at or
 below -2 (`usage_store.STRESSED_AT`, Tim 2026-12-03: where the board turns
 red; a fraction under the line is not behind; the page's `usage.ts`
-`STRESSED_AT` the same, `week`'s `stressed`), least stressed the highest,
+`STRESSED_AT` the same, `week`'s `stressed`; the board is yellow from
+there to under +4, `usage.ts` `COMFORTABLE_AT`, green above), least
+stressed the highest,
 so between two stressed brains the less stressed; a brain not measured is
 neither. Nothing fails
 for want of a model (`model_tiers.order`, `replacement`): a model the brain
