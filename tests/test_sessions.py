@@ -70,31 +70,36 @@ def _listed(engine):
             "codex": ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]}[engine]
 
 
-def test_a_role_s_brain_comes_from_engines_json_and_its_model_from_its_tier():
+def test_a_role_s_brain_and_level_come_from_engines_json():
     brains_config.add("openai")
-    pick = model_tiers.pick("owners", 2, requester="codex", listed=_listed)
-    assert (pick.engine, pick.model, pick.why) == ("codex", "gpt-6.2-sol", "requester")
-    engine_choice.set_kind("marking", "fixed", "claude", None)
-    assert model_tiers.pick("marking", 3, listed=_listed).model == "sonnet"
-    engine_choice.set_kind("marking", "fixed", "claude", "opus")
-    assert model_tiers.pick("marking", 3, listed=_listed).model == "opus", \
-        "a model named in Settings is his choice"
+    # The owners at Default, level 3, on the asker's brain.
+    pick = model_tiers.pick("owners", requester="codex", listed=_listed)
+    assert (pick.engine, pick.model, pick.tier, pick.why) == \
+        ("codex", "gpt-6.1-terra", 3, "requester")
+    engine_choice.set_kind("marking", "claude")
+    assert model_tiers.pick("marking", listed=_listed).model == "sonnet"
+    engine_choice.set_kind("marking", level="2")
+    assert model_tiers.pick("marking", listed=_listed).model == "opus", \
+        "a level set in Settings is his choice"
+    # The author at Default, level 2.
+    assert model_tiers.pick("package_author", requester="codex", listed=_listed).model == \
+        "gpt-6.2-sol"
 
 
-def test_the_owners_go_on_the_other_brain_only_when_set_and_two_brains_exist():
-    engine_choice.set_owners_other_brain(True)
-    one = model_tiers.pick("owners", 2, requester="claude", author_engine="claude",
+def test_the_owners_go_on_the_other_brain_from_the_author_s_only_on_their_row():
+    engine_choice.set_kind("owners", "other_than_author")
+    one = model_tiers.pick("owners", requester="claude", author_engine="claude",
                            listed=_listed)
-    assert one.engine == "claude", "ignored with only one brain"
+    assert one.engine == "claude", "with only one brain, that brain"
     brains_config.add("openai")
-    other = model_tiers.pick("owners", 2, requester="claude", author_engine="claude",
+    other = model_tiers.pick("owners", requester="claude", author_engine="claude",
                              listed=_listed)
-    assert (other.engine, other.model, other.why) == ("codex", "gpt-6.2-sol",
-                                                      "owners_other_brain")
-    assert model_tiers.pick("editor", 1, requester="claude", author_engine="claude",
+    assert (other.engine, other.model, other.why) == ("codex", "gpt-6.1-terra",
+                                                      "other_than_author")
+    assert model_tiers.pick("editor", requester="claude", author_engine="claude",
                             listed=_listed).engine == "claude", "the owners only"
-    engine_choice.set_owners_other_brain(False)
-    assert model_tiers.pick("owners", 2, requester="claude", author_engine="claude",
+    engine_choice.set_kind("owners", "requester")
+    assert model_tiers.pick("owners", requester="claude", author_engine="claude",
                             listed=_listed).engine == "claude"
 
 
@@ -103,9 +108,9 @@ def test_every_role_is_an_entry_in_engines_json_on_the_requester_s_engine():
     for role in roles.ROLES.values():
         assert role.kind in engine_choice.KINDS
     for kind in engine_choice.ROLE_KINDS:
-        assert loaded["kinds"][kind] == {"pick": "requester"}
-    assert loaded["owners_other_brain"] is False
-    assert engine_choice.view()["owners_other_brain"] is False
+        assert loaded["kinds"][kind] == {"provider": "requester", "level": "default"}
+    assert "owners_other_brain" not in loaded
+    assert "owners_other_brain" not in engine_choice.view()
 
 
 def test_a_file_saved_with_the_judges_entry_is_read_as_the_owners():
@@ -115,20 +120,22 @@ def test_a_file_saved_with_the_judges_entry_is_read_as_the_owners():
                                           "theory_of_mind_reader": {"pick": "least_stress"}},
                                 "judges_other_brain": True}))
     loaded = engine_choice.load()
-    assert loaded["kinds"]["owners"] == {"pick": "least_stress"}
-    assert loaded["kinds"]["tims_reader"] == {"pick": "least_stress"}
-    assert loaded["owners_other_brain"] is True
+    # The old check box became the owners' row: the other brain from the author's.
+    assert loaded["kinds"]["owners"] == {"provider": "other_than_author", "level": "default"}
+    assert loaded["kinds"]["tims_reader"] == {"provider": "least_stress", "level": "default"}
 
 
 # ── each role's tools and launch ──────────────────────────────────────────
 
 def test_the_roles_have_his_tiers_efforts_and_tools():
     by = roles.ROLES
-    assert {n: (r.tier, r.effort) for n, r in by.items()} == {
-        "author": (1, "high"), "editor": (1, "medium"),
-        "context_owner": (2, "medium"), "structure_owner": (2, "medium"),
-        "tims_reader": (1, "high"), "retrieval": (3, "low"), "marking": (3, "low"),
-        "classification": (3, "low"), "extraction": (4, "low"), "summarization": (3, "low")}
+    # A role's level is its kind's (engine_choice), no longer its own.
+    assert {n: (engine_choice.level_of(r.kind), r.effort) for n, r in by.items()} == {
+        "author": (2, "high"), "editor": (2, "medium"),
+        "context_owner": (3, "medium"), "structure_owner": (3, "medium"),
+        "tims_reader": (2, "high"), "retrieval": (3, "low"), "marking": (3, "low"),
+        "classification": (3, "low"), "extraction": (3, "low"), "summarization": (3, "low")}
+    assert not hasattr(roles.Role, "tier")
     research = set(roles.RESEARCH_TOOLS)
     assert {"search_history", "read_history"} <= research
     files = set(roles.FILE_READ_TOOLS)
@@ -1304,11 +1311,12 @@ def test_a_summary_citing_another_source_s_path_is_rejected():
 
 def test_the_summarization_role_is_his_tier_effort_prompt_and_entry():
     role = roles.ROLES[sessions.SUMMARIZATION]
-    assert (role.tier, role.effort, role.kind, role.lifetime) == (
+    assert (engine_choice.level_of(role.kind), role.effort, role.kind, role.lifetime) == (
         3, "low", "summarization", roles.ONE_SHOT)
     assert role.release == roles.LOCKDOWN
     assert "summarization" in engine_choice.ROLE_KINDS
-    assert engine_choice.load()["kinds"]["summarization"] == {"pick": "requester"}
+    assert engine_choice.load()["kinds"]["summarization"] == {"provider": "requester",
+                                                              "level": "default"}
     assert engine_choice.choose("summarization").engine == "claude"
     prompt = role_prompts.PROMPTS[sessions.SUMMARIZATION]
     assert prompt.system.startswith("(Answer in the schema given with this call.)\n\n"

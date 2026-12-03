@@ -28,6 +28,12 @@ from tests.test_package_swarm import (Marking, Plan, _chat_factory, marked,  # n
                                       script_of)
 
 
+def _level(kind: str) -> int:
+    """A kind's level as JARVIS gives it (engine_choice, its Default)."""
+    from jarvis import engine_choice
+    return engine_choice.level_of(kind)
+
+
 def deck_with_his_words() -> dict:
     """The example deck, its opening quoting Tim in his style and saying his
     words in its narration."""
@@ -94,8 +100,8 @@ class DeckPlan(Plan):
 def deck_plan(marked, monkeypatch):  # noqa: F811
     plan = DeckPlan(Path(marked["folder"]))
     monkeypatch.setattr(ps, "CHAT", _chat_factory(plan))
-    monkeypatch.setattr(ps, "PICK", lambda kind, tier, **kw: model_tiers.Pick(
-        "claude", {1: "fable", 2: "opus"}.get(tier, "sonnet"), tier, "test", ["x"]))
+    monkeypatch.setattr(ps, "PICK", lambda kind, **kw: model_tiers.Pick(
+        "claude", {1: "fable", 2: "opus"}.get(_level(kind), "sonnet"), _level(kind), "test", ["x"]))
     monkeypatch.setattr(package_mark, "MARKING", lambda doc, **pin: Marking())
     embedder = FakeEmbedder(64)
     monkeypatch.setattr(ps, "EMBED", lambda texts: [list(v) for v in

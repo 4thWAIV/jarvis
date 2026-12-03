@@ -16,24 +16,28 @@ How a family becomes a model (`resolve`):
   above gpt-6). A family pinned to an older version is named in full in
   `PINNED`.
 
-Finding a model that works (`sweep`, his word 2026-11-19): from the
-expected model down its versions, newest to oldest, then up to the next
-model, its versions oldest available to newest. Nothing past the next
-model is tried. The first one available is taken and the job's log says
-which; a sweep that finds none is `NoModel`, which puts the job in Error.
-A model the brain lists but refuses when asked is swept past the same way
-(sessions.ChatSession).
+Levels (approved 2026-12-03, model-selection): every kind of agent has a
+level, 1 (the strongest) to 4, a tier by another name; engine_choice gives
+its brain and level, and `pick` makes the level the newest model of its
+family on that brain, for every kind, runs, builds and agent packages
+included. It never fails for want of a model: one the brain refuses or
+does not list is replaced (`order`, `replacement`) by the next stronger
+level on the same brain, then the same level on the other brain, then the
+next weaker level on the same brain; within a level newest to oldest, the
+next stronger level's oldest available to newest (his word of 2026-11-19).
+`NoModel` is left only for no model at any of them. A model the brain
+lists but refuses when asked is replaced the same way (sessions.ChatSession,
+run_executor, package_author).
 
-Which brain a role runs on, and its model (`pick`): the brain is the one
-engines.json gives that kind of agent (engine_choice, the main brains'
-method, the token-stress override included); the model is the role's tier
-on that brain, unless engines.json names one for it.
+`sweep` is the older form of the same walk within one brain (a tier, then
+the next one up), kept for Codex's fallback model when nothing names one
+(codex_provider.fallback_model), the last guard.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Callable, Iterable, Iterator, Optional
 
 # Each brain's model families and their tier: one line a family.
 FAMILY_TIER: dict[str, dict[str, int]] = {
@@ -127,49 +131,144 @@ def first(engine: str, tier: int, listed: list[str]) -> str:
     return found[0]
 
 
-# ── the brain and model a role runs on ────────────────────────────────────
+# ── the order a refused or missing model is replaced in ───────────────────
+#
+# Approved 2026-12-03 (model-selection, "Never fail for want of a model"): a
+# level becomes the newest model of its family on its brain; one the brain
+# refuses, or does not list, is replaced by, in order, the next stronger
+# level on the same brain, the same level on the other brain, then the next
+# weaker level on the same brain. Within a level its versions go newest to
+# oldest; the next stronger level's oldest available to newest, as the sweep
+# has gone since his word of 2026-11-19.
+
+@dataclass(frozen=True)
+class Candidate:
+    engine: str
+    model: str
+    tier: int                 # the level it is at
+
+
+def order(engine: str, tier: int, listed: Callable[[str], list[str]], *,
+          other: Optional[str] = None, model: Optional[str] = None) -> Iterator[Candidate]:
+    """Every model to try, in the approved order, each once: `model` first
+    when one was named for this agent (or a retry ran on it) and its brain
+    still offers it (Claude's full names are not listed, so a Claude model
+    is always tried), then the level's own versions, the next stronger
+    level's, the other brain's at the same level (`other`, the brain beside
+    this one, None with one brain), and the next weaker level's. Lazy: a
+    brain's list is read only once its turn comes."""
+    seen: set[tuple[str, str]] = set()
+
+    def fresh(found: Iterable[Candidate]) -> Iterator[Candidate]:
+        for c in found:
+            if (c.engine, c.model) not in seen:
+                seen.add((c.engine, c.model))
+                yield c
+
+    def level(on: str, at: int, oldest_first: bool = False) -> list[Candidate]:
+        found = resolve(on, family_of(on, at), listed(on))
+        return [Candidate(on, m, at) for m in (reversed(found) if oldest_first else found)]
+
+    if model and (engine == "claude" or model in listed(engine)):
+        yield from fresh([Candidate(engine, model, tier)])
+    yield from fresh(level(engine, tier))
+    if tier > min(TIERS):
+        yield from fresh(level(engine, tier - 1, oldest_first=True))
+    if other and other != engine:
+        yield from fresh(level(other, tier))
+    if tier < max(TIERS):
+        yield from fresh(level(engine, tier + 1))
+
+
+def replacement(engine: str, tier: int, tried: Iterable[tuple[str, str]],
+                listed: Optional[Callable[[str], list[str]]] = None, *,
+                other: Optional[str] = None, model: Optional[str] = None) -> Optional[Candidate]:
+    """The next model in the approved order that has not been tried (by
+    engine and model), or None when every one has."""
+    gone = {(e, m) for e, m in tried}
+    for c in order(engine, tier, listed or listed_models, other=other, model=model):
+        if (c.engine, c.model) not in gone:
+            return c
+    return None
+
+
+# ── the brain and model an agent runs on ──────────────────────────────────
 
 @dataclass(frozen=True)
 class Pick:
     engine: str               # "claude" or "codex"
     model: str
-    tier: int
-    why: str                  # engine_choice's reason, or "owners_other_brain"
-    tried: list[str] = field(default_factory=list)   # the sweep, in order, for the job's log
+    tier: int                 # the level it was chosen at
+    why: str                  # engine_choice's reason, "resumed" or "kept"
+    # The order, for the job's log and the session's sweep: each a Candidate,
+    # or a model on `engine` by its name alone.
+    tried: list = field(default_factory=list)
+
+    @property
+    def candidates(self) -> list[Candidate]:
+        """`tried` as Candidates, the first `model` when it is empty."""
+        out = []
+        for c in self.tried or [self.model]:
+            out.append(c if isinstance(c, Candidate)
+                       else Candidate(self.engine, c, tier_of(self.engine, c) or self.tier))
+        return out
+
+
+# Each brain's list, read at most once a minute in one process: a package
+# run picks many roles, and Codex's list starts its app server.
+_LISTED: dict[str, tuple[float, list[str]]] = {}
+LISTED_FRESH_SEC = 60.0
 
 
 def listed_models(engine: str) -> list[str]:
     """The models the engine offers now (its provider's own list)."""
+    import time
     from jarvis import brain_provider
-    return list(brain_provider.provider(brain_provider.ENGINES[engine]).models())
+    now = time.monotonic()
+    had = _LISTED.get(engine)
+    if had is not None and now - had[0] < LISTED_FRESH_SEC:
+        return list(had[1])
+    found = list(brain_provider.provider(brain_provider.ENGINES[engine]).models())
+    _LISTED[engine] = (now, found)
+    return list(found)
 
 
-def pick(kind: str, tier: int, *, requester: Optional[str] = None,
+def pick(kind: str, *, requester: Optional[str] = None,
          engine: Optional[str] = None, model: Optional[str] = None,
-         author_engine: Optional[str] = None,
-         listed: Callable[[str], list[str]] = listed_models,
-         refused: Optional[dict[str, list[str]]] = None) -> Pick:
-    """The brain and model for one role. `kind` is its engines.json entry;
-    `engine` and `model` what was named for this one; `author_engine` the
-    author's brain, for the owners' Settings option; `refused`, by engine,
+         level: Optional[int] = None, author_engine: Optional[str] = None, kept: bool = False,
+         listed: Optional[Callable[[str], list[str]]] = None,
+         refused: Optional[dict[str, list[str]]] = None, lazy: bool = False) -> Pick:
+    """The brain, level and model for one agent of `kind` (engine_choice
+    decides the brain and level; here the level becomes the newest model of
+    its family on that brain, and the order behind it). `engine`, `model`
+    and `level` are what was named for this one; `kept`, the run's own model
+    held to it (a pin), never moved; `author_engine` the author's brain, for
+    the owners' "the other brain from the author's"; `refused`, by engine,
     the models the brain refused before in the same package's runs
-    (step_cache.refused), passed over as the sweep passed over them, so
-    the model picked is the one the sweep ends on. Raises NoModel."""
+    (step_cache.refused), passed over as the sweep passed over them, so the
+    model picked is the one the sweep ends on. `lazy`: only the first model
+    is found (a run's later ones are found when it needs them). Raises
+    NoModel only when no brain offers a model at the level, the next
+    stronger or the next weaker one."""
     from jarvis import engine_choice
-    choice = engine_choice.choose(kind, engine=engine, model=model, requester=requester)
-    chosen, why, named = choice.engine, choice.why, choice.model
-    other = engine_choice.other_brain_for_owners(kind, author_engine) if not engine else None
-    if other:
-        chosen, why, named = other, "owners_other_brain", None
-    available = listed(chosen)
-    if named:
-        return Pick(chosen, named, tier_of(chosen, named) or tier, why, [named])
-    gone = set((refused or {}).get(chosen) or ())
-    tried = [m for m in sweep(chosen, tier, available) if m not in gone]
-    if not tried:
-        raise NoModel(f"no {chosen} model in tier {tier} or the next one up is available "
-                      f"(listed: {', '.join(available) or 'none'})")
-    return Pick(chosen, tried[0], tier, why, tried)
+    listed = listed or listed_models
+    choice = engine_choice.choose(kind, engine=engine, model=model, level=level,
+                                  requester=requester, author_engine=author_engine, kept=kept)
+    gone = {(e, m) for e, ms in (refused or {}).items() for m in ms or ()}
+    other = engine_choice.other_engine(choice.engine)
+    found: list[Candidate] = []
+    for c in order(choice.engine, choice.level, listed, other=other, model=choice.model):
+        if (c.engine, c.model) in gone:
+            continue
+        found.append(c)
+        if lazy:
+            break
+    if not found:
+        raise NoModel(f"no {choice.engine} model at level {choice.level}, the next level up "
+                      f"or down, nor on the other brain, is available "
+                      f"(listed: {', '.join(listed(choice.engine)) or 'none'})")
+    first = found[0]
+    return Pick(first.engine, first.model, first.tier, choice.why, found)
 
 
 # ── how much a model takes and gives in one turn ──────────────────────────

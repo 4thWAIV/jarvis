@@ -45,7 +45,7 @@ _UPDATABLE = frozenset({
     "cost_usd", "input_tokens", "output_tokens", "cache_read_tokens",
     "cache_creation_tokens", "num_turns", "model", "requested_model",
     "started_at", "ended_at", "project_path", "project_name", "is_error", "context_sha256",
-    "engine_session",
+    "engine_session", "engine",
 })
 
 
@@ -100,13 +100,19 @@ RUN_FIELDS: dict[str, tuple[str, object]] = {
     # The engine it runs on (run_executor's RunEngine: "claude" or
     # "codex"), and that engine's own session for it: a Codex run's thread
     # id. A Claude run's session is its run id (`--session-id`), so it has
-    # none. A run recorded before engines existed reads as Claude's.
+    # none, unless a model was refused and it started again on another
+    # (run_executor: a new session each try). A run recorded before engines
+    # existed reads as Claude's.
     "engine": (_TEXT, "claude"), "engine_session": (_TEXT, None),
+    # The level it was started at (engine_choice: 1 the strongest to 4),
+    # which a refused model's replacement and a retry start from; None for
+    # a run from before levels.
+    "level": (_INTEGER, None),
 }
 _RUN_DEFAULTS = {k: d for k, (_kind, d) in RUN_FIELDS.items()}
 # The fields added since SQLite was retired, which its `runs` table never
 # had: an export to it (RunMapping.rows) leaves them out.
-_SINCE_SQLITE = frozenset({"engine", "engine_session"})
+_SINCE_SQLITE = frozenset({"engine", "engine_session", "level"})
 # A moved run keeps the rowid SQLite gave it (the move kit counts it); the
 # store never writes or returns it.
 _ROWID = "rowid"
@@ -155,14 +161,14 @@ def create_run(prompt: str, project_name: str, project_path: str,
                origin: str, resume_from: str | None = None,
                folder_id: str | None = None, package_id: str | None = None,
                project_id: str | None = None, work_id: str | None = None,
-               engine: str = "claude") -> str:
+               engine: str = "claude", level: int | None = None) -> str:
     run_id = str(uuid.uuid4())
     data = _run_data({
         "id": run_id, "project_name": project_name, "project_path": project_path,
         "prompt": prompt, "origin": origin, "status": RunStatus.QUEUED,
         "resume_from": resume_from, "folder_id": folder_id, "package_id": package_id,
         "project_id": project_id, "work_id": work_id, "engine": engine or "claude",
-        "created_at": time.time()})
+        "level": level, "created_at": time.time()})
 
     def write(unit: records.Unit) -> None:
         if unit.get(_run_path(run_id)) is not None:      # an id once in a universe

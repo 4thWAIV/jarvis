@@ -37,12 +37,30 @@ def _skip_permissions() -> bool:
     return settings_service.value("skip_permissions") is True
 
 # Same precedent as brain.py's BrainConfig.from_env: never rely on the CLI's
-# own default, always pass --model explicitly. Only the last fallback: every
-# way a run starts takes its engine and model from Settings, Brains
-# (engine_choice, through server._engine_for), and this is used only when
-# that choice names no model for a Claude run (a pick of the requester or
-# the least stressed brain, or a fixed Claude pick with no model).
+# own default, always pass --model explicitly. Only the last guard: every
+# way a run starts takes its brain and level from Settings, Brains, the
+# level made its model by model_tiers (engine_choice, through
+# server._engine_for), so this is reached only by a caller that names none.
 _DEFAULT_MODEL = "sonnet"
+
+
+class ModelRefused(Exception):
+    """An engine's word that the brain refused the run's model before the
+    run did anything (no answer, no output): the run is started again on
+    the model that replaces it (RunExecutor._replacement), never failed for
+    want of a model while one is left."""
+
+    def __init__(self, model: str | None, error: str) -> None:
+        super().__init__(error)
+        self.model = model
+        self.error = error
+
+
+def model_refused(error: str) -> bool:
+    """The brain's words for a model it will not run (sessions.model_refused,
+    the one test)."""
+    from jarvis.sessions import model_refused as refused
+    return refused(error)
 
 # Events are appended to the run's file in batches, off the event loop, so a
 # chatty build does not make thousands of writes; each event is announced
@@ -440,6 +458,21 @@ class RunExecutor:
         task.add_done_callback(driver_done)
         return run_id
 
+    def _replacement(self, run_id: str, first: tuple[str, str | None],
+                     tried: list[tuple[str, str]]):
+        """The model that replaces a refused one (model_tiers.order, the
+        approved order: the next stronger level on the same brain, the same
+        level on the other brain, the next weaker level on the same brain),
+        from the run's first brain, model and level; None when none is
+        left. On a worker thread: a brain's list may start its app server."""
+        from jarvis import engine_choice, model_tiers
+        run = self._store.get_run(run_id) or {}
+        engine, model = first
+        level = run.get("level") or (model_tiers.tier_of(engine, model) if model else None) \
+            or model_tiers.DEFAULT_TIER
+        return model_tiers.replacement(engine, int(level), tried,
+                                       other=engine_choice.other_engine(engine), model=model)
+
     def _fail_undriven(self, run_id: str, exc: BaseException) -> None:
         """Mark a run terminal when nothing will ever drive it.
 
@@ -461,13 +494,16 @@ class RunExecutor:
                     package_id: str | None = None,
                     project_id: str | None = None,
                     work_id: str | None = None,
-                    engine: str | None = None) -> str:
+                    engine: str | None = None, level: int | None = None) -> str:
+        """`level`, the level the run was chosen at (engine_choice), kept on
+        it: a model the brain refuses is replaced from it in the approved
+        order, and a retry starts from it."""
         engine = engine or ClaudeEngine.name
         self._engine_of({"engine": engine})      # refused before any row exists
         run_id = await asyncio.to_thread(
             self._store.create_run, prompt, project_name, project_path,
             origin, resume_from, folder_id, package_id, project_id, work_id,
-            engine)
+            engine, **({"level": level} if level is not None else {}))
         return await self.start_existing(run_id, prompt, project_path,
                                          resume_from, timeout_sec, model,
                                          engine)
@@ -638,8 +674,35 @@ class RunExecutor:
                 await self._finish(run_id, self._store.RunStatus.CANCELLED)
                 return
 
-            await engine.drive(run_id, prompt, project_path, resume_from,
-                               timeout_sec, model)
+            tried: list[tuple[str, str]] = []
+            first = (engine.name, model)
+            while True:
+                try:
+                    await engine.drive(run_id, prompt, project_path, resume_from,
+                                       timeout_sec, model)
+                    break
+                except ModelRefused as refused:
+                    tried.append((engine.name, refused.model or model or ""))
+                    took = await asyncio.to_thread(self._replacement, run_id, first, tried)
+                    if took is None or run_id in self._cancelling:
+                        await self._finish(
+                            run_id, self._store.RunStatus.CANCELLED if run_id in self._cancelling
+                            else self._store.RunStatus.FAILED,
+                            error=refused.error[:_STDERR_CHARS])
+                        break
+                    log.warning("run %s: %s refused %s (%s); started again on %s %s "
+                                "(level %s)", run_id, engine.name, refused.model,
+                                refused.error[:200], took.engine, took.model, took.tier)
+                    engine.forget(run_id)
+                    if took.engine != engine.name:
+                        # Another brain cannot pick up this one's session:
+                        # the prompt starts fresh there.
+                        engine = self._engine_of({"engine": took.engine})
+                        resume_from = None
+                    model = took.model
+                    await asyncio.to_thread(self._store.update_run, run_id, engine=took.engine,
+                                            requested_model=took.model, is_error=0, error="",
+                                            result_text="")
         except BaseException as e:
             # Anything unexpected — a store write raising "database is
             # locked", a decode error, CancelledError on shutdown — must
@@ -728,15 +791,20 @@ class ClaudeEngine:
         return model or _DEFAULT_MODEL
 
     def _command(self, run_id: str, resume_from: str | None,
-                model: str | None = None) -> list[str]:
+                model: str | None = None, session: str | None = None,
+                resume_session: str | None = None) -> list[str]:
+        """`session`, the run's Claude Code session (its run id, or a new
+        one when a refused model's try came before it); `resume_session`,
+        the session of the run it picks up from (its run id unless that run
+        took another)."""
         base = claude_env.command_prefix(self._claude_path)
         cmd = base + ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                      "--session-id", run_id]
+                      "--session-id", session or run_id]
         if resume_from:
             # Verified against CLI 2.1.251: --session-id is rejected alongside
             # --resume unless --fork-session is also passed. Forking is also the
             # semantics we want — the retry inherits context but owns its own id.
-            cmd += ["--resume", resume_from, "--fork-session"]
+            cmd += ["--resume", resume_session or resume_from, "--fork-session"]
         # Always explicit, never the CLI's own default — same reasoning as
         # brain.py always passing --model.
         cmd += ["--model", self.resolve_model(model)]
@@ -745,6 +813,32 @@ class ClaudeEngine:
             # a permission prompt it has no TTY to answer, and hangs forever.
             cmd.append("--dangerously-skip-permissions")
         return cmd
+
+    def _sessions(self, run_id: str, resume_from: str | None) -> tuple[str, str | None]:
+        """This try's Claude Code session and the session it resumes. A
+        run's first try is its run id; a try after a refused model is a
+        new session (Claude Code refuses a session id it has seen), kept
+        on the run as `engine_session` so a retry resumes the one that ran.
+        On a worker thread: two store reads."""
+        import uuid
+        store = self._ex._store
+        run = store.get_run(run_id) or {}
+        session = run_id
+        if run.get("started_at"):
+            session = str(uuid.uuid4())
+            store.update_run(run_id, engine_session=session)
+        original = store.get_run(resume_from) if resume_from else None
+        return session, ((original or {}).get("engine_session") or resume_from)
+
+    @staticmethod
+    def _refused(run: dict | None, stderr: str) -> bool:
+        """The run failed only because the brain refused its model: its
+        words say so and it produced nothing (no output tokens)."""
+        if not run or (not run.get("is_error") and not stderr):
+            return False
+        if run.get("output_tokens"):
+            return False
+        return model_refused((run.get("result_text") or "") + "\n" + (stderr or ""))
 
     async def stop(self, run_id: str) -> dict | None:
         """The child of a run being cancelled, signalled and reaped; None
@@ -888,10 +982,11 @@ class ClaudeEngine:
         proc = None
         stderr_task = None
         stderr_sink = bytearray()
+        session, resume_session = await asyncio.to_thread(self._sessions, run_id, resume_from)
         try:
             try:
                 proc = await owned_process.create_subprocess_exec(
-                    *self._command(run_id, resume_from, model),
+                    *self._command(run_id, resume_from, model, session, resume_session),
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -1014,6 +1109,11 @@ class ClaudeEngine:
                     error = f"{error}\n{stderr}"
                 await ex._finish(run_id, ex._store.RunStatus.FAILED,
                                    exit_code=proc.returncode, error=error)
+            elif (proc.returncode != 0 or (run and run["is_error"])) and self._refused(run, stderr):
+                # The brain would not run this model and nothing was done:
+                # the executor starts it again on the model that replaces it.
+                raise ModelRefused(model, (run or {}).get("result_text") or stderr
+                                   or "the model was refused")
             elif proc.returncode == 0 and run and run["is_error"]:
                 # Exit 0 is not a verdict. The CLI reports an auth failure as
                 # `subtype: "success"` with `is_error: true` and STILL exits

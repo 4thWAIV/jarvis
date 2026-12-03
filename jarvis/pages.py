@@ -114,13 +114,14 @@ class Budget:
 
 
 def budget(pick: model_tiers.Pick, role: str = "") -> Budget:
-    """The budget of a role's calls on its brain: the smallest window among
-    the models its sweep may take (the session may be swept onto any), the
-    role's expected answer reserved (`EXPECTED_ANSWER` times `SAFETY`)."""
-    models = list(pick.tried or [pick.model])
-    window = min(model_tiers.context_window(pick.engine, m) for m in models)
+    """The budget of a role's calls: the smallest window among the models
+    its sweep may take (the session may be swept onto any, on either
+    brain), the least answer of their brains, the role's expected answer
+    reserved (`EXPECTED_ANSWER` times `SAFETY`)."""
+    candidates = pick.candidates
+    window = min(model_tiers.context_window(c.engine, c.model) for c in candidates)
     expected = EXPECTED_ANSWER.get(role)
-    return Budget(window, model_tiers.answer_most(pick.engine),
+    return Budget(window, min(model_tiers.answer_most(c.engine) for c in candidates),
                   expected * SAFETY if expected is not None else None)
 
 

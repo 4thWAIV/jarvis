@@ -354,8 +354,8 @@ def real_picks(deck_plan, monkeypatch):  # noqa: F811
     """Each participant picked as JARVIS picks it (model_tiers.pick), so the
     model it runs on is the one a changed choice or list names."""
     from jarvis import model_tiers
-    monkeypatch.setattr(ps, "PICK", lambda kind, tier, **kw: model_tiers.pick(
-        kind, tier, listed=step_cache._listed, **kw))
+    monkeypatch.setattr(ps, "PICK", lambda kind, **kw: model_tiers.pick(
+        kind, listed=step_cache._listed, **kw))
 
 
 def _again(first: dict, plan) -> dict:

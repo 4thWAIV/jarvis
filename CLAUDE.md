@@ -4309,43 +4309,69 @@ a finished run's prompt again, resuming from it on the same engine, a
 folder run re-checked through the folder service.
 
 ## Which engine each kind of agent goes on
-His design (`engine_choice.py`): every kind of agent JARVIS starts has its
-own "preferred provider and model": the package author (make_package's
-fresh author, `package_author.author`), agent runs (`spawn_run`, and the
-runs route, `POST /api/runs`, whose optional `engine` and `model` are kept
-as the tools' are: both through the one `server._engine_for`, kind `run`,
-given to `spawn` by `_on_choice`), builds (`start_build`) and agent packages
-(`run_package_agent`); a retry keeps its run's own engine and model (its
-`requested_model`), never the choice of now. `run_executor._DEFAULT_MODEL`
-(sonnet) is only the last fallback, for a Claude run whose choice names no
-model. Each is a brain and one of its models (`fixed`; no model is
-the engine's own default), the same as the requester (`requester`: the agent
-calling make_package, or the brain for what he asks of it), or the least in
-token stress (`least_stress`); and one setting across them, "override if the
-selected agent is in token stress", which moves a choice off a stressed brain
-to the least stressed one. Token stress is the brain board's plus/minus,
-`usage_store.week`'s `ahead` (expected use minus actual, points, seven-day
-window): stressed below 0, least stressed the highest; a brain not measured
-is neither. Each role of a package's making is a kind too
+His design (`engine_choice.py`, simpler model selection approved
+2026-12-03, `.agents/in-progress/model-selection/`): every kind of agent
+JARVIS starts has two settings, its brain and its level. The kinds are the
+package author (make_package's fresh author, `package_author.author`),
+agent runs (`spawn_run`, and the runs route, `POST /api/runs`, whose
+optional `engine` and `model` are taken as the tools' are: both through the
+one async `server._engine_for`, kind `run`, given to `spawn` by
+`_on_choice`), builds (`start_build`), agent packages
+(`run_package_agent`), and each role of a package's making
 (`engine_choice.ROLE_KINDS`: editor, owners, Tim's reader (`tims_reader`),
-retrieval, marking, classification, extraction, summarization; the author
-is `package_author`), each on the requester's engine by default, its model
-its tier's (model_tiers.pick); and "Run the owners on the other brain from
-the author's" (`owners_other_brain`, `other_brain_for_owners`; the judges'
-option, carried to the owners who took their place) moves the owners off
-the author's brain, ignored while there is only one brain. A file saved
+retrieval, marking, classification, extraction, summarization). The brain
+(`provider`) is the same as the asker (`requester`: the agent calling
+make_package, or the brain for what he asks of it), `claude`, `codex`, the
+least in token stress (`least_stress`), or, on the owners' row only, the
+other brain from the author's (`other_than_author`; that brain itself while
+there is only one); the level is `default` or 1 (the strongest) to 4
+(`engine_choice.DEFAULT_LEVEL`: the author, the editor and Tim's reader at
+2, every other kind at 3). A level is a tier (model_tiers): JARVIS runs the
+newest model of that level's family on that brain (`model_tiers.pick`), for
+every kind; Settings names no model. One switch across them, "Move off a
+brain in token stress" (`override_stressed`), moves an agent off a brain
+behind its pace to the least stressed one, keeping its level; it wins over
+a brain or model named for that one agent (the tools' `engine`, or a model:
+"opus" is Claude at level 2, "gpt-..." Codex at its family's level, a Codex
+family said by name, "Sol", Codex at its level), but never moves a run held
+to its own model (`kept`: a retry, a resumed session, the marking pin).
+Token stress is the brain board's plus/minus, `usage_store.week`'s `ahead`
+(expected use minus actual, points, seven-day window): stressed below 0,
+least stressed the highest; a brain not measured is neither. Nothing fails
+for want of a model (`model_tiers.order`, `replacement`): a model the brain
+refuses or does not list is replaced by the next stronger level on the same
+brain, then the same level on the other brain, then the next weaker level
+on the same brain (within a level newest first), for a role session
+(sessions.ChatSession), the fresh author (`package_author`) and a run alike
+(`run_executor.ModelRefused`: a Claude run refused its model with nothing
+done, or a Codex thread or turn refused it, is started again on the
+replacement, its row's `engine` and `requested_model` updated, a Claude try
+after the first in a new session kept as `engine_session`, a move to the
+other brain starting fresh); `NoModel` is left only for no model at any of
+them. A run keeps the `level` it was chosen at (run_store). A retry starts
+from its own run's brain and level, on the exact model it ran on while its
+brain still offers it, else the first of the same order
+(`server._retry_model`; resuming only on the same brain).
+`run_executor._DEFAULT_MODEL` (sonnet) and a Codex run's fallback to the
+Codex brain card's model (`codex_engine.resolve_model`) are only the last
+guard, for a caller that names no model. engines.json is moved once to this
+form (`engine_choice.migrate`, `VERSION` 2), the old file copied first to
+`engines.v1.json`: requester and least_stress kept with Default, a fixed
+brain that brain at its model's tier (Default with `was_model` when the
+model is in no family), the old `owners_other_brain` (or the judges') check
+box the owners' `other_than_author`, the switch as it was. A file saved
 before reads its judges' and Theory of Mind reader's entries as the
-owners' and Tim's reader's (`engine_choice.WAS`). An engine he names for one agent (the tools' `engine`, or a model
-that names its engine: "opus" is Claude's, "gpt-..." Codex's,
-`server._engine_for`) is kept, override or not. The defaults are what JARVIS
-did before (the author on the requester's engine, the rest on Claude). Kept
-in `<data>/jarvis/engines.json` beside brains.json, so make_package (another
-process) reads the same. Settings, Brains shows each kind and the override
-with each brain's plus/minus (`BrainsSection.tsx` `EngineChoices`,
-`GET`/`POST /api/settings/engines`, the owners' option beside the
-override); the brain's `engine_settings` and acting `set_engine_setting`
-(`owners_other_brain` too) call the same `engine_choice.view` and
-`server._change_engine_setting`.
+owners' and Tim's reader's (`engine_choice.WAS`). Kept in
+`<data>/jarvis/engines.json` beside brains.json, so make_package (another
+process) reads the same. Settings, Brains shows each brain's plus/minus, the
+switch and a table of every kind with its brain, its level ("Default (level
+N)", 1 to 4) and what runs right now by brain and level and why
+(`BrainsSection.tsx` `EngineChoices`, `GET`/`POST /api/settings/engines`:
+`{"kind", "provider"?, "level"?}` or `{"override_stressed"}`); the brain's
+`engine_settings` (which also names each level's family, for the brain
+alone) and acting `set_engine_setting` call the same `engine_choice.view`
+and `server._change_engine_setting`. The voice brain's own model is the
+brains' cards', untouched by this.
 
 ## The sessions a package is made with
 The new package system's sessions (`sessions.py`, the design's
@@ -4439,8 +4465,8 @@ its brain wrote, `heard_at` on the provider session), and a call past
 either is `SessionFailed` naming the setting, its process closed, so a
 package run always reaches a terminal state (a marking call of a real run
 once waited all night on an open connection).
-Each role (`roles.py`) has its tier, effort, engines.json kind, lifetime
-and its `Release`: every role on either brain starts locked down (no tool,
+Each role (`roles.py`) has its effort, engines.json kind (whose level is
+its tier, `engine_choice.level_of`), lifetime and its `Release`: every role on either brain starts locked down (no tool,
 no server, no shell, no file) and is released for its run to exactly
 its release, the one definition both brains read (Tim, 2026-11-20; no role
 is exclusive to one brain, and no role has exec or a shell on either): its
@@ -4524,14 +4550,18 @@ GPT-6.1 Terra, GPT-6 Luna) and each tier resolves. The approved
 prompts are `role_prompts.py`, word for word, each split into its system
 prompt and its closing material, every `{...}` filled by `fill`.
 Models come from the four tiers (`model_tiers.py`, a code file: Fable /
-Astra, Opus / Sol, Sonnet / Terra, Haiku / Luna, one line a family): a
-Claude family is its alias, the latest; a Codex family the newest in the
-live `model/list` by the version in its name (`PINNED` names an older one
-in full). `pick` takes the role's brain from engines.json (the main
-brains' method, the override included) and its tier's model there, unless
-its entry names a model; the sweep (`sweep`) goes down the family newest
-to oldest, then up to the next model, its versions oldest to newest, and
-no further; none is `NoModel`, the job's Error. Claude's models are the tiers' families
+Astra, Opus / Sol, Sonnet / Terra, Haiku / Luna, one line a family; a tier
+is a level, see "Which engine each kind of agent goes on"): a Claude family
+is its alias, the latest; a Codex family the newest in the live
+`model/list` by the version in its name (`PINNED` names an older one in
+full; each brain's list read at most once a minute in a process,
+`listed_models`). `pick` takes the role's brain and level from engines.json
+(the stress switch included) and that level's newest model there; a model
+refused or missing is replaced in the approved order (`order`: the next
+stronger level on the same brain, the same level on the other brain, the
+next weaker level on the same brain); none at all is `NoModel`, the job's
+Error. `sweep` (a tier, then the next one up, on one brain) is kept only for
+Codex's fallback model. Claude's models are the tiers' families
 (Fable among them); Codex's fallback is the sweep's first for the
 default tier (`DEFAULT_TIER`, 3) over its live list
 (`codex_provider.fallback_model`), Codex's own default when it lists
@@ -5021,7 +5051,9 @@ or the section's own tool where one is named.
   `usage_poll` (starts and stops the poll at once). The brain and its model
   are the brains' cards (brains.json), read by `brains_settings` and changed
   by the acting `set_brain` through `server._change_brain`, the routes' own;
-  a run's model is the engine choice (engines.json).
+  each kind of agent's brain and level, and
+  the stress switch, are the engine choice (engines.json, `engine_settings`,
+  `set_engine_setting`).
 - Agents: `run_timeout_sec`, `run_idle_sec`, `skip_permissions` (passes
   `--dangerously-skip-permissions` to runs, which have no TTY),
   `steer_cancel_window`, `claude_config_dirs`, `codex_sessions_home`,

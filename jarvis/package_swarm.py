@@ -129,10 +129,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from jarvis import (briefing_labels, data_paths, model_tiers, package_evidence as pe,
-                    package_jobs, package_mark, package_script, pages, records, research_log,
-                    role_prompts, roles, run_report, script_visuals, sessions, step_cache,
-                    work_research, working_set)
+from jarvis import (briefing_labels, data_paths, engine_choice, model_tiers,
+                    package_evidence as pe, package_jobs, package_mark, package_script, pages,
+                    records, research_log, role_prompts, roles, run_report, script_visuals,
+                    sessions, step_cache, work_research, working_set)
 
 RESEARCH, SWARM = "research", "swarm"
 RESEARCH_MD, PREP_MD = "research.md", "prep.md"
@@ -608,8 +608,8 @@ class _Firsts:
 def build(run: Run, kept: dict, more: tuple[sessions.Concern, ...] = (),
           effort: Optional[dict[str, str]] = None) -> sessions.BrainSwarmSession:
     """The swarm: each participant on its role, its model picked (the
-    author first, the owners then on the other brain from it when Settings
-    says so), or resumed on the session it had, or, not spoken yet,
+    author first, the owners then on the other brain from it when their
+    row in Settings says so), or resumed on the session it had, or, not spoken yet,
     started on the model an earlier process of the run started it on;
     `more`, the concerns the deck review adds (package_deck); `effort`, a
     participant's effort for this launch in place of its role's (the
@@ -628,17 +628,21 @@ def build(run: Run, kept: dict, more: tuple[sessions.Concern, ...] = (),
         if name in (effort or {}):
             common["role_spec"] = dataclasses.replace(role, effort=effort[name])
         if had.get("session"):
-            pick = model_tiers.Pick(had["engine"], had["model"], role.tier, "resumed",
+            pick = model_tiers.Pick(had["engine"], had["model"],
+                                    model_tiers.tier_of(had["engine"], had["model"])
+                                    or engine_choice.level_of(role.kind), "resumed",
                                     [had["model"]])
             chat = CHAT(name, system_of(name), run.folder, pick=pick, resume=had["session"],
                         **common)
         elif _still_running(run.doc, (kept.get("models") or {}).get(name)):
             was = kept["models"][name]
-            pick = model_tiers.Pick(was["engine"], was["model"], role.tier, "kept",
+            pick = model_tiers.Pick(was["engine"], was["model"],
+                                    model_tiers.tier_of(was["engine"], was["model"])
+                                    or engine_choice.level_of(role.kind), "kept",
                                     [was["model"]])
             chat = CHAT(name, system_of(name), run.folder, pick=pick, **common)
         else:
-            pick = PICK(role.kind, role.tier, author_engine=author_engine,
+            pick = PICK(role.kind, author_engine=author_engine,
                         **package_mark.pick_args(run.doc))
             chat = CHAT(name, system_of(name), run.folder, pick=pick, **common)
         if name == AUTHOR:

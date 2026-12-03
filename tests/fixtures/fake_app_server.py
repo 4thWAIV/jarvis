@@ -35,6 +35,7 @@ class FakeAppServer:
         self.answers: list[dict] = []          # what the engine answered to our requests
         self.hold = False                      # keep each turn in progress
         self.fail_turn: str | None = None      # complete each turn failed, with these words
+        self.refuse_models: set[str] = set()   # thread/start refused for these models
         self.turn_status_on_list = "completed"
         self.threads = 0
         self._server = None
@@ -124,6 +125,10 @@ class FakeAppServer:
                        "codexHome": str(self.path.parent.parent), "platformFamily": "unix",
                        "platformOs": "macos"}), None
         if method in ("thread/start", "thread/fork"):
+            if params.get("model") in self.refuse_models:
+                return {"error": {"code": -32600, "message": (
+                    f"The model `{params['model']}` does not exist or you do not have "
+                    f"access to it.")}}, None
             self.threads += 1
             thread = f"thread-{self.threads}"
             return ok({"thread": {"id": thread}, "model": params.get("model") or "gpt-test",

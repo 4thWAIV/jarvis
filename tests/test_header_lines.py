@@ -1786,6 +1786,19 @@ EXEMPT = {
         "it reads his own engine settings (engines.json, written only by the "
         "Settings route and the brain's set_engine_setting from fixed choices); "
         "its refusal names an engine the caller gave, never a session field"),
+    "engine_choice.set_kind": (
+        "it checks his kind, brain and level against fixed lists (KINDS, "
+        "PROVIDERS, LEVELS); a refusal repeats the value it was given only as "
+        "the caller's own argument, returned to the page or the brain that "
+        "sent it, never spoken or put in a header"),
+    "engine_choice.migrate": (
+        "it moves his own engines.json to levels once; the only words it "
+        "builds are a log line naming a kind and the model his file held, "
+        "written to the server's log, never to a header, the brain or the voice"),
+    "run_executor._refused": (
+        "it only tests a run's own result text and the child's stderr for the "
+        "brain's words of a refused model (sessions.model_refused) and returns "
+        "True or False; it builds no sentence"),
     "server._engine_for": (
         "it reads the brain's own `engine` and `model` arguments, mapped to "
         "fixed engine names and the checked model shapes of `_normalise_model` "

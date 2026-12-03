@@ -32,9 +32,12 @@ come later).
   for a purpose, each summary citing the paths it rests on; one citing a
   path not in its source is rejected by the program.
 
-Every model is picked by model_tiers.pick (the role's tier on the brain
-engines.json gives its kind) and swept when it is not available; the
-step's log says which model each session took. A session that cannot give
+Every model is picked by model_tiers.pick (the level and brain
+engines.json gives its kind, as Settings, Brains shows them) and replaced
+in the approved order when it is refused or not available (the next
+stronger level on the same brain, the same level on the other brain, the
+next weaker level on the same brain); the step's log says which model each
+session took. A session that cannot give
 an answer raises `SessionFailed`, which is the step's Error.
 """
 from __future__ import annotations
@@ -216,7 +219,7 @@ class ChatSession(Protocol):
 class BrainChatSession:
     """A ChatSession on the brain providers' own transports.
 
-    In: the role (its tier, effort, tools and lifetime, roles.py), its
+    In: the role (its effort, tools and lifetime, roles.py), its
     prompt as the system prompt, the run folder it works in and the folders
     it may read, an answer format where the answer has a fixed form, and
     the turns, in order. Out: each turn's reply, and the session's id, so a
@@ -259,7 +262,9 @@ class BrainChatSession:
         self._child: Optional[brain_provider.ProviderSession] = None
         self._parts: list[str] = []
         self._done: Optional[asyncio.Future] = None
-        self._sweep = list(pick.tried or [pick.model])
+        # The order a refused model is replaced in, across both brains
+        # (model_tiers.order); each try puts its own brain and model in `pick`.
+        self._sweep = pick.candidates
         self._at = -1                       # the sweep's model now open
         self._answered = False              # a turn has been answered on it
         self._tokens: tuple[int, int] = (0, 0)
@@ -275,11 +280,13 @@ class BrainChatSession:
                  author_engine: Optional[str] = None,
                  refused: Optional[dict] = None, **kwargs) -> "BrainChatSession":
         """The role's brain and model picked (model_tiers.pick; `refused`,
-        the models the package's runs found refused, passed over). Raises
+        the models the package's runs found refused, passed over; `engine`
+        and `model`, the run's own model held to it, a pin, kept). Raises
         model_tiers.NoModel when the sweep finds none."""
         spec = kwargs.get("role_spec") or roles.role(role)
-        pick = model_tiers.pick(spec.kind, spec.tier, requester=requester, engine=engine,
-                                model=model, author_engine=author_engine, refused=refused)
+        pick = model_tiers.pick(spec.kind, requester=requester, engine=engine,
+                                model=model, author_engine=author_engine, refused=refused,
+                                kept=bool(engine or model))
         return cls(role, prompt, folder, pick=pick, **kwargs)
 
     @property
@@ -384,11 +391,16 @@ class BrainChatSession:
         run_report.refused(self.pick.engine, model)
 
     async def _open_next(self, last: str = "") -> None:
-        """Opened on the next model of the sweep the brain takes. Raises
-        model_tiers.NoModel when none is left."""
+        """Opened on the next model of the sweep the brain takes, on its
+        own brain (the order goes to the other brain at the same level
+        before a weaker one). Raises model_tiers.NoModel when none is
+        left."""
         while self._at + 1 < len(self._sweep):
             self._at += 1
-            model = self._sweep[self._at]
+            took = self._sweep[self._at]
+            model = took.model
+            self.pick = dataclasses.replace(self.pick, engine=took.engine, model=took.model,
+                                            tier=took.tier)
             try:
                 await self._open_one(model)
             except SessionFailed as e:
@@ -398,10 +410,11 @@ class BrainChatSession:
                     continue
                 raise
             self._on_log(f"{self.role.name}: {self.pick.engine} {model} "
-                         f"(tier {self.pick.tier}, {self.pick.why}, effort {self.role.effort})")
+                         f"(level {self.pick.tier}, {self.pick.why}, effort {self.role.effort})")
             return
-        raise model_tiers.NoModel(f"{self.role.name}: no {self.pick.engine} model in tier "
-                                  f"{self.pick.tier} or the next one up was accepted ({last})")
+        raise model_tiers.NoModel(f"{self.role.name}: no model at its level, the next level "
+                                  f"up, the other brain or the next level down was accepted "
+                                  f"({last})")
 
     async def open(self) -> None:
         """Started on the first model of the sweep the brain accepts; the
@@ -473,7 +486,7 @@ class BrainChatSession:
                     self._on_log(f"{self.role.name}: ran out of turns before its answer matched "
                                  f"its form; asking again (try {out_of_turns + 1})")
                     await self._close_child()
-                    await self._open_one(self.model or self._sweep[max(self._at, 0)])
+                    await self._open_one(self.model or self.pick.model)
                     continue
                 self._record(began, _outcome(e) if self._answered or not model_refused(str(e))
                              else run_report.REFUSED)
@@ -595,7 +608,7 @@ class BrainChatSession:
                 self._on_log(f"{self.role.name}: no new thread on the same app server ({e}); "
                              "started again")
         await self._close_child()
-        await self._open_one(self.model or self._sweep[max(self._at, 0)])
+        await self._open_one(self.model or self.pick.model)
 
     async def once(self, text: str, timeout: float) -> Reply:
         """A one-shot role: open, one item in, one answer out, closed."""
@@ -1888,10 +1901,10 @@ class SummarizationSession(Protocol):
 
 
 class BrainSummarizationSession:
-    """On the brain providers: tier 3 (Sonnet / Terra), one call, no tools, a
-    fixed answer format; a summary citing a path not in its source is
-    rejected by the program (`cited_in_sources`). Its prompt is
-    role-prompts.md Summarization, its role tier 3, effort low and its own
+    """On the brain providers: its level in Settings (Default 3, Sonnet /
+    Terra), one call, no tools, a fixed answer format; a summary citing a
+    path not in its source is rejected by the program (`cited_in_sources`).
+    Its prompt is role-prompts.md Summarization, its effort low and its own
     engines.json entry, `summarization` (Tim, 2026-11-20). Without either
     it cannot be started and says so (`SessionFailed`). Its session is
     held across its calls on an event loop of its own (`_Held`) while
@@ -1905,7 +1918,7 @@ class BrainSummarizationSession:
                  **pick_args):
         missing = [what for what, there in (
             ("an approved prompt (role-prompts.md)", SUMMARIZATION in role_prompts.PROMPTS),
-            ("a role with its effort and engines.json entry (sessions.yaml role_tiers_v1, "
+            ("a role with its effort and engines.json entry (sessions.yaml "
              "effort_v1)", SUMMARIZATION in roles.ROLES)) if not there]
         if missing:
             raise SessionFailed("the SummarizationSession cannot be started: it has no "

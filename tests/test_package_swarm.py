@@ -24,6 +24,12 @@ from jarvis.knowledge.embedder import FakeEmbedder
 from tests.test_package_gather import checkout, gh, indexing, transcript  # noqa: F401
 from tests.test_package_mark import Roles, _gathered
 
+def _level(kind: str) -> int:
+    """A kind's level as JARVIS gives it (engine_choice, its Default)."""
+    from jarvis import engine_choice
+    return engine_choice.level_of(kind)
+
+
 # ── the search log ────────────────────────────────────────────────────────
 
 
@@ -217,8 +223,8 @@ def marked(tmp_path, gh, checkout, transcript, monkeypatch):  # noqa: F811
 def plan(marked, monkeypatch):
     plan = Plan(Path(marked["folder"]))
     monkeypatch.setattr(ps, "CHAT", _chat_factory(plan))
-    monkeypatch.setattr(ps, "PICK", lambda kind, tier, **kw: model_tiers.Pick(
-        "claude", {1: "fable", 2: "opus"}.get(tier, "sonnet"), tier, "test", ["x"]))
+    monkeypatch.setattr(ps, "PICK", lambda kind, **kw: model_tiers.Pick(
+        "claude", {1: "fable", 2: "opus"}.get(_level(kind), "sonnet"), _level(kind), "test", ["x"]))
     monkeypatch.setattr(package_mark, "MARKING", lambda doc, **pin: Marking())
     plan.searched = []
 
@@ -639,7 +645,8 @@ def test_a_stage_resumed_after_the_model_list_changed_is_kept_under_the_model_it
     from jarvis import step_cache
     now = ["m1"]
 
-    def pick(kind, tier, **kw):
+    def pick(kind, **kw):
+        tier = _level(kind)
         return model_tiers.Pick("claude", f"{now[0]}-t{tier}", tier, "test", [])
     monkeypatch.setattr(model_tiers, "pick", pick)
     monkeypatch.setattr(ps, "PICK", pick)
@@ -672,8 +679,8 @@ def test_a_stage_resumed_after_the_model_list_changed_is_kept_under_the_model_it
 
 def test_a_resumed_participant_s_key_names_its_session_s_model(marked, monkeypatch):
     from jarvis import step_cache
-    monkeypatch.setattr(model_tiers, "pick", lambda kind, tier, **kw: model_tiers.Pick(
-        "claude", "newer", tier, "test", []))
+    monkeypatch.setattr(model_tiers, "pick", lambda kind, **kw: model_tiers.Pick(
+        "claude", "newer", _level(kind), "test", []))
     kept = {"participants": {"author": {"session": "s", "engine": "codex", "model": "older"}},
             "models": {"editor": {"engine": "claude", "model": "kept"}}}
     # A key names no model: resumed on one or picked another, it is one key.
@@ -687,8 +694,8 @@ def test_a_resumed_participant_s_key_names_its_session_s_model(marked, monkeypat
 
 def test_a_model_found_refused_is_not_held_to(marked, monkeypatch):
     from jarvis import run_report, step_cache
-    monkeypatch.setattr(model_tiers, "pick", lambda kind, tier, **kw: model_tiers.Pick(
-        "claude", "newer", tier, "test", []))
+    monkeypatch.setattr(model_tiers, "pick", lambda kind, **kw: model_tiers.Pick(
+        "claude", "newer", _level(kind), "test", []))
     kept = {"models": {"marking": {"engine": "claude", "model": "old"}}}
     assert ps.marking_pin(marked, kept) == {"engine": "claude", "model": "old"}
     with run_report.step(marked, "test"):

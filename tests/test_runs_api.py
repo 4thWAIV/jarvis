@@ -124,7 +124,7 @@ def test_retry_terminal_run_spawns(client, status, monkeypatch):
     spawned = []
 
     async def fake_spawn(prompt, name, path, origin, resume_from=None,
-                         timeout_sec=0, folder_id=None, package_id=None):
+                         timeout_sec=0, folder_id=None, package_id=None, **kw):
         spawned.append((prompt, name, path, origin, resume_from))
         return store.create_run(prompt, name, path, origin, resume_from)
 
@@ -224,7 +224,7 @@ def test_create_run_with_valid_project_path_succeeds(client, monkeypatch):
     spawned = {}
 
     async def fake_spawn(prompt, project_name, project_path, origin,
-                         resume_from=None, timeout_sec=0):
+                         resume_from=None, timeout_sec=0, **kw):
         spawned["args"] = (prompt, project_name, project_path, origin)
         return "fake-run-id"
 
@@ -237,7 +237,7 @@ def test_create_run_with_valid_project_path_succeeds(client, monkeypatch):
     assert spawned["args"][2] == "/tmp/some/project"
 
 
-# -- The engine and model: Settings, Brains' choice for agent runs ---------
+# -- The brain and level: Settings, Brains' choice for agent runs ---------
 
 
 def _recording_spawn(server, store, monkeypatch) -> list[dict]:
@@ -258,16 +258,17 @@ def _recording_spawn(server, store, monkeypatch) -> list[dict]:
 
 
 def test_with_no_model_named_the_settings_choice_for_runs_decides(client, monkeypatch):
+    """The setting is a level: level 2 on Claude runs the newest Opus."""
     from jarvis import engine_choice, server
     c, store = client
     spawned = _recording_spawn(server, store, monkeypatch)
-    engine_choice.set_kind("run", "fixed", "claude", "opus")
+    engine_choice.set_kind("run", "claude", "2")
 
     r = c.post("/api/runs", json={"prompt": "do something",
                                   "project_path": "/tmp/some/project"})
 
     assert r.status_code == 200, r.text
-    assert spawned[-1].get("model") == "opus"
+    assert spawned[-1].get("model") == "opus" and spawned[-1].get("level") == 2
     assert store.get_run(r.json()["run_id"])["requested_model"] == "opus"
     # And the command the Claude engine runs says so.
     engine = server.run_executor_instance._engine_of({"engine": "claude"})
@@ -279,7 +280,7 @@ def test_a_model_named_in_the_request_wins_over_the_setting(client, monkeypatch)
     from jarvis import engine_choice, server
     c, store = client
     spawned = _recording_spawn(server, store, monkeypatch)
-    engine_choice.set_kind("run", "fixed", "claude", "opus")
+    engine_choice.set_kind("run", "claude", "2")
 
     r = c.post("/api/runs", json={"prompt": "do something", "model": "haiku",
                                   "project_path": "/tmp/some/project"})
@@ -305,7 +306,7 @@ def test_a_retry_keeps_the_model_its_run_ran_on(client, monkeypatch):
     from jarvis import engine_choice, server
     c, store = client
     spawned = _recording_spawn(server, store, monkeypatch)
-    engine_choice.set_kind("run", "fixed", "claude", "haiku")
+    engine_choice.set_kind("run", "claude", "4")
     run_id = store.create_run("build", "proj", "/tmp/proj", "voice")
     store.update_run(run_id, status="succeeded", requested_model="opus")
 
@@ -313,3 +314,69 @@ def test_a_retry_keeps_the_model_its_run_ran_on(client, monkeypatch):
 
     assert r.status_code == 200, r.text
     assert spawned[-1].get("model") == "opus", "never Settings' choice of now"
+
+
+def _usage(service: str, used: float) -> None:
+    """A seven-day reading half way through its week: `ahead` is 50 - used."""
+    import time
+    from jarvis import usage_store
+    usage_store.record({"status": "allowed", "unifiedWindows": {"seven_day": {
+        "utilization": used / 100.0, "resetsAt": time.time() + 3.5 * 24 * 3600}}},
+        provider={"service": service, "subscription": "max"})
+
+
+def _lists(monkeypatch, codex: list[str]) -> None:
+    from jarvis import model_tiers
+    monkeypatch.setattr(model_tiers, "listed_models", lambda engine: (
+        list(codex) if engine == "codex" else model_tiers.families("claude")))
+
+
+def test_the_stress_switch_moves_a_named_model_and_keeps_its_level(client, monkeypatch):
+    from jarvis import brains_config, engine_choice, server
+    c, store = client
+    spawned = _recording_spawn(server, store, monkeypatch)
+    brains_config.add("openai")
+    _lists(monkeypatch, ["gpt-6.2-sol", "gpt-6.1-terra"])
+    engine_choice.set_override(True)
+    _usage("anthropic", 90)
+    _usage("openai", 30)
+
+    r = c.post("/api/runs", json={"prompt": "do something", "model": "opus",
+                                  "project_path": "/tmp/some/project"})
+
+    assert r.status_code == 200, r.text
+    assert spawned[-1]["engine"] == "codex"
+    assert (spawned[-1]["model"], spawned[-1]["level"]) == ("gpt-6.2-sol", 2)
+
+
+def test_a_retry_whose_model_is_gone_follows_the_order_from_its_own_level(client, monkeypatch):
+    from jarvis import brains_config, server
+    c, store = client
+    spawned = _recording_spawn(server, store, monkeypatch)
+    brains_config.add("openai")
+    _lists(monkeypatch, ["gpt-6.2-sol", "gpt-6-luna"])
+    run_id = store.create_run("build", "proj", "/tmp/proj", "voice", engine="codex", level=3)
+    store.update_run(run_id, status="failed", requested_model="gpt-6.1-terra")
+
+    r = c.post(f"/api/runs/{run_id}/retry")
+
+    assert r.status_code == 200, r.text
+    # Terra gone: the next stronger level on the same brain, resuming it.
+    assert spawned[-1]["engine"] == "codex" and spawned[-1]["resume_from"] == run_id
+    assert (spawned[-1]["model"], spawned[-1]["level"]) == ("gpt-6.2-sol", 2)
+
+
+def test_a_retry_on_the_other_brain_starts_fresh(client, monkeypatch):
+    from jarvis import brains_config, server
+    c, store = client
+    spawned = _recording_spawn(server, store, monkeypatch)
+    brains_config.add("openai")
+    _lists(monkeypatch, [])
+    run_id = store.create_run("build", "proj", "/tmp/proj", "voice", engine="codex", level=3)
+    store.update_run(run_id, status="failed", requested_model="gpt-6.1-terra")
+
+    r = c.post(f"/api/runs/{run_id}/retry")
+
+    assert r.status_code == 200, r.text
+    assert spawned[-1].get("engine") in (None, "claude") and spawned[-1]["resume_from"] is None
+    assert (spawned[-1]["model"], spawned[-1]["level"]) == ("sonnet", 3)

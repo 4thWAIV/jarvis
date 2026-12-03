@@ -108,6 +108,22 @@ async def test_a_failed_turn_fails_the_run_with_its_words(env, home, server):
 
 
 @pytest.mark.asyncio
+async def test_a_refused_model_is_replaced_in_the_approved_order(env, home, server):
+    """Never fail for want of a model (approved 2026-12-03): Terra (level 3)
+    refused at the thread's start, the run goes on Codex's next stronger
+    level, Sol, never failed."""
+    store, _, _, tmp = env
+    server.refuse_models = {"gpt-6.1-terra"}
+    ex, engine, _ = await _engine(env, home)
+    run = await ex.wait_for(await ex.spawn("x", "site", str(tmp), "voice", engine="codex",
+                                           model="gpt-6.1-terra", level=3))
+    assert run["status"] == store.RunStatus.SUCCEEDED, run["error"]
+    assert [s["model"] for s in server.sent("thread/start")] == ["gpt-6.1-terra", "gpt-6.2-sol"]
+    assert (run["engine"], run["requested_model"]) == ("codex", "gpt-6.2-sol")
+    await engine.close()
+
+
+@pytest.mark.asyncio
 async def test_a_newer_app_server_than_any_seen_runs_as_it_comes(env, home):
     store, _, _, tmp = env
     fake = FakeAppServer(home, version="0.999.0")

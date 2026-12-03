@@ -99,6 +99,29 @@ def refusal_on():
 
 
 @pytest.fixture(autouse=True)
+def _no_brain_s_model_list_carried_over(monkeypatch):
+    """Each brain's model list is read at most once a minute in a process
+    (model_tiers.listed_models, step_cache._listed); a list one test read is
+    never another's."""
+    from jarvis import model_tiers, step_cache
+    monkeypatch.setattr(model_tiers, "_LISTED", {})
+    monkeypatch.setattr(step_cache, "_LISTED", {})
+
+
+# Each brain's models as the suite's brains list them: no test asks a real
+# Codex app server for its list. A test that needs another list sets its own.
+SUITE_MODELS = {"claude": ["fable", "opus", "sonnet", "haiku"],
+                "codex": ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]}
+
+
+@pytest.fixture(autouse=True)
+def _each_brain_lists_the_suite_s_models(monkeypatch):
+    from jarvis import model_tiers
+    monkeypatch.setattr(model_tiers, "listed_models",
+                        lambda engine: list(SUITE_MODELS.get(engine, [])))
+
+
+@pytest.fixture(autouse=True)
 def _never_start_the_engine_s_process(monkeypatch):
     """jarvis.server.lifespan must not start the knowledge engine's process
     under test (the brain is held off by `_settings_start_from_the_suite_s_own`)."""
