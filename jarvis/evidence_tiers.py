@@ -10,16 +10,17 @@ the evidence's order), keeping its labels, its scores against the
 handoff's questions, its file's knowledge state, and one tier (`tier_of`);
 none is cut:
 
-  high    Tim's own record on the work (Part 1 of jarvis/tim.md); a keep
-          label (background included) or a fix label on something he does
-          not know; anything bearing on a decision question unless it has
-          a remove label
+  high    Tim's own record on the work (Part 1 of jarvis/tim.md);
+          anything bearing on a decision question unless it has a remove
+          label; anything with a keep or fix label (background included)
   medium  unlabelled prose; facts the program read (logs, CI, test
-          results); a sentence bearing on a question that also has a
-          remove label
-  low     a remove label on a sentence bearing on no question; anything he
-          knows (an earlier package counts as had access at most,
-          package_evidence._package_state)
+          results); a question-bearing sentence with a remove label
+  low     a remove-labelled sentence bearing on no question
+
+A tier comes only from the labels and the questions, never from the
+knowledge state. The knowledge state stays on every item as a separate
+mark (an earlier package counts as had access at most,
+package_evidence._package_state).
 
 The sender's request (handoff.json) is given whole, as the sender's, at
 the top of every participant's first message (package_swarm.sender_request)
@@ -152,16 +153,14 @@ def _scores(scores: dict) -> str:
 
 
 def tier_of(item: Item, own_record: bool, kinds: dict[str, str]) -> str:
-    """The item's tier (the approved rules, in this order): Tim's own
-    record on the work is high; anything else he knows is low; bearing on a
-    decision question, high, or medium with a remove label; a remove label
-    bearing on no question, low; a keep or fix label on something he does
-    not know, high; the rest (unlabelled prose, the program's facts)
+    """The item's tier (the approved rules, in this order), from its
+    labels and questions only, never its knowledge state: Tim's own record
+    on the work is high; bearing on a decision question, high, or medium
+    with a remove label; a remove label bearing on no question, low; a keep
+    or fix label, high; the rest (unlabelled prose, the program's facts)
     medium."""
     if own_record:
         return HIGH
-    if item.state == pe.KNOWS:
-        return LOW
     found = {kinds.get(label) for label in item.labels}
     remove = briefing_labels.REMOVE in found
     if item.questions:

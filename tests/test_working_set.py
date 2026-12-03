@@ -100,17 +100,18 @@ def test_the_first_message_is_high_in_source_order_and_the_map():
     assert "[s1 q1 .6 evidence .9] Low one." in high
     assert "[s2 q1 .9 background .7] High one." in high
     assert "Not asked." not in high, "a remove label on no question is Low"
-    assert "Known thing here." not in high, "what he knows is Low"
+    assert "Known thing here." not in high, \
+        "bearing on a question with a remove label is Medium, whatever he knows"
     assert '<from file="files/a.md" state="probably_does_not_know">' in high
     assert ws.text.index("<map>") < ws.text.index("<high>")
     assert '<file path="files/b.md" type="prose" size="0" state="knows" high="0" ' \
-           'medium="0" low="1"' in ws.text
-    assert '<question id="q1" high="2" medium="0" low="1"' in ws.text
+           'medium="1" low="0"' in ws.text, "never tiered by what he knows"
+    assert '<question id="q1" high="2" medium="1" low="0"' in ws.text
     assert '<question id="none" high="0" medium="0" low="1"' in ws.text
     assert "q1: Build it?" in ws.text, "the legend names the questions"
     assert "High (given here, in source order)" in ws.text, "the legend says the tiers"
     assert ws.given == {"high": 2, "hits": 0}
-    assert ws.total == {"high": 2, "medium": 0, "low": 2, "hits": 0}
+    assert ws.total == {"high": 2, "medium": 1, "low": 1, "hits": 0}
     assert ws.tokens < 10_000 and "its tools." in ws.text
 
 

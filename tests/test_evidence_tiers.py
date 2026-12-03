@@ -85,9 +85,10 @@ def test_every_sentence_is_in_one_tier_by_the_approved_rules():
     ev = et.Evidence(rows, texts, marked, ASKED)
     tiers = _tiers(ev)
     assert tiers[(pe.TIM_RECORD, "s1")] == et.HIGH, "his own record on the work, whatever its labels"
-    assert tiers[(pe.TIM_RECORD, "s2")] == et.LOW, "what he said elsewhere, which he knows"
-    assert tiers[("files/plan.md", "s1")] == et.HIGH, "a keep label (background) he does not know"
-    assert tiers[("files/plan.md", "s2")] == et.HIGH, "a fix label he does not know"
+    assert tiers[(pe.TIM_RECORD, "s2")] == et.HIGH, \
+        "what he said elsewhere, which he knows, bearing on a question: never tiered by what he knows"
+    assert tiers[("files/plan.md", "s1")] == et.HIGH, "a keep label (background)"
+    assert tiers[("files/plan.md", "s2")] == et.HIGH, "a fix label"
     assert tiers[("files/plan.md", "s3")] == et.HIGH, "bearing on a question"
     assert tiers[("files/plan.md", "s4")] == et.MEDIUM, "bearing on a question with a remove label"
     assert tiers[("files/plan.md", "s5")] == et.LOW, "a remove label on no question"
@@ -135,13 +136,13 @@ def test_the_map_counts_each_tier_per_file_and_question():
     assert files[pe.HANDOFF]["given"] == "whole, as the sender's request"
     assert "tiers" not in files[pe.HANDOFF]
     merge = next(q for q in shown["questions"] if q["question"] == "merge")
-    assert {t: merge["tiers"][t]["items"] for t in et.TIERS} == {"high": 1, "medium": 1, "low": 1}
+    assert {t: merge["tiers"][t]["items"] for t in et.TIERS} == {"high": 2, "medium": 1, "low": 0}
     none = next(q for q in shown["questions"] if q["question"] is None)
     assert {t: none["tiers"][t]["items"] for t in et.TIERS} == {"high": 3, "medium": 2, "low": 1}
-    assert {t: shown["tiers"][t]["items"] for t in et.TIERS} == {"high": 4, "medium": 3, "low": 2}
+    assert {t: shown["tiers"][t]["items"] for t in et.TIERS} == {"high": 5, "medium": 3, "low": 1}
     ws = working_set.build(rows, texts, marked, ASKED, [], 10_000, reads="its tools.")
-    assert ws.total == {"high": 4, "medium": 3, "low": 2, "hits": 0}
-    assert '<question id="q1" high="1" medium="1" low="1"' in ws.text
+    assert ws.total == {"high": 5, "medium": 3, "low": 1, "hits": 0}
+    assert '<question id="q1" high="2" medium="1" low="0"' in ws.text
 
 
 def test_tim_s_reader_s_share_is_only_what_he_knows_and_had_access_to():
@@ -215,7 +216,7 @@ def test_each_tagged_tool_gives_items_with_their_tier_labels_scores_and_state(tm
     over = json.loads(text)
     assert ok and over["asked"] == [{"id": "merge", "short": "q1", "asks": "Merge PR 171?"}]
     assert [q["question"] for q in over["questions"]] == ["merge", None]
-    assert {t: over["tiers"][t]["items"] for t in et.TIERS} == {"high": 4, "medium": 3, "low": 2}
+    assert {t: over["tiers"][t]["items"] for t in et.TIERS} == {"high": 5, "medium": 3, "low": 1}
     ok, text = et.call(tools, "evidence_items", {"tier": "medium"})
     found = json.loads(text)
     assert ok and found["total"] == 3 and found["next"] is None
@@ -226,7 +227,7 @@ def test_each_tagged_tool_gives_items_with_their_tier_labels_scores_and_state(tm
     assert s4["state"] == pe.PROBABLY_NOT and s4["from"] == "the sender"
     ok, text = et.call(tools, "evidence_items", {"question": "q1"})
     assert [(i["file"], i["id"], i["tier"]) for i in json.loads(text)["items"]] == [
-        (pe.HANDOFF, "s1", et.SENDER), (pe.TIM_RECORD, "s2", "low"),
+        (pe.HANDOFF, "s1", et.SENDER), (pe.TIM_RECORD, "s2", "high"),
         ("files/plan.md", "s3", "high"), ("files/plan.md", "s4", "medium")]
     ok, text = et.call(tools, "evidence_items", {"label": "background"})
     assert [(i["file"], i["id"]) for i in json.loads(text)["items"]] == [
@@ -285,7 +286,7 @@ def test_the_role_server_serves_the_tagged_tools_to_its_roles(tmp_path, monkeypa
     monkeypatch.setattr(role_mcp.EVIDENCE, "states", tagged.states)
     monkeypatch.setattr(role_mcp.EVIDENCE, "_evidence", None)
     ok, text, _ = role_mcp.call("evidence_items", {"tier": "high"})
-    assert ok and [i["id"] for i in json.loads(text)["items"]] == ["s1"], \
+    assert ok and [i["id"] for i in json.loads(text)["items"]] == ["s1", "s2"], \
         "Tim's reader: his own record, never a file he probably does not know"
     monkeypatch.setattr(role_mcp, "ROLE", "marking")
     assert not role_mcp.call("evidence_items", {})[0], "only a role released to them"

@@ -87,11 +87,11 @@ def line(item: et.Item, names: dict[str, str], file_state: str) -> str:
 # The tiers, in the program's words (the material's legend).
 TIERS_SAID = (
     "The evidence is in three tiers; every sentence and fact is in one, none is cut. "
-    "High (given here, in source order): the current user's own record on the work; a keep "
-    "or fix label on something they do not know; anything bearing on a question unless it "
-    "has a remove label. Medium: unlabelled prose; the facts the program read from logs, CI "
-    "and test results; a sentence bearing on a question that also has a remove label. Low: a "
-    "remove label on a sentence bearing on no question; anything the user already knows. "
+    "High (given here, in source order): the current user's own record on the work; "
+    "anything bearing on a question unless it has a remove label; anything with a keep or "
+    "fix label. Medium: unlabelled prose; the facts the program read from logs, CI and test "
+    "results; a question-bearing sentence with a remove label. Low: a remove-labelled "
+    "sentence bearing on no question. "
     "The map says what Medium and Low hold per file and per question; read them with "
     "evidence_items, evidence_search and evidence_around.")
 
