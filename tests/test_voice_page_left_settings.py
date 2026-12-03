@@ -146,6 +146,21 @@ OPENED = ["settings.opened", "centre.view-shown"]
 # (a brain with nothing failing has no checks), which is not a miss.
 ABSENT = {"not-mounted", "hidden", "unmounted"}
 
+# A Settings item's level and what runs now are parts of the engine rows of
+# Settings, Brains alone (BrainsSection.tsx), never of any other item. An
+# absent part is waited for until the reveal's deadline (revealWaitMs) before
+# it is refused, so pointing at these two on every other item cost four
+# seconds each and took the page job past its time limit; they are pointed
+# at only where they are drawn.
+ENGINE_ROW_PARTS = {"level", "now"}
+
+
+def _drawn_on(ref, part) -> bool:
+    if ref["kind"] == "settingsItem" and part in ENGINE_ROW_PARTS:
+        key = ref.get("key") or ""
+        return key.startswith("engine") and key != "engineOverride"
+    return True
+
 
 async def _settings_missed(ui):
     """Every Settings target on show and each of its parts pointed at
@@ -154,7 +169,7 @@ async def _settings_missed(ui):
     parts = {kind: decl["parts"] for kind, decl in UI_CONTRACT.kinds.items()}
     missed = []
     for t in listed["map"]["targets"]:
-        for part in [None, *parts[t["ref"]["kind"]]]:
+        for part in [None, *(p for p in parts[t["ref"]["kind"]] if _drawn_on(t["ref"], p))]:
             target = {**t["ref"], **({"part": part} if part else {})}
             result = await _point(ui, target, reveal="navigate")
             if result["status"] != "completed" and not (part and result.get("reason") in ABSENT):
