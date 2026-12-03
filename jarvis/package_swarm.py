@@ -147,8 +147,7 @@ AUTHOR, EDITOR = "author", "editor"
 SENDER, TIM = "sender", "tim"
 # The author's approved prompt's placeholder for its material
 # (role_prompts.PROMPTS["author"].material).
-AUTHOR_MATERIAL = ("{the evidence: every file whole with its marks when it fits, else the "
-                   "working set; the table of contents and the search hits}")
+AUTHOR_MATERIAL = "{the evidence: High in source order, the map, and the search hits}"
 READER, CONTEXT, STRUCTURE = "tims_reader", "context_owner", "structure_owner"
 # The participants, in the order their parallel turns go into the
 # conversation.
@@ -195,13 +194,15 @@ def _language() -> str:
 
 def concerns() -> list[sessions.Concern]:
     """Each concern and its owner (owner-prompts.md): Tim's four judge
-    questions word for word, the structure owner's "Does each slide show
+    questions word for word, Tim's reader's "Can the user even understand
+    this?" (Tim 2026-12-02), the structure owner's "Does each slide show
     its point?" (the visual plan, construction-drafts.md "The script
     describes each slide's visual"), and the editor's language."""
-    cares, = _asked_in(READER)
+    cares, understands = _asked_in(READER)
     background, = _asked_in(CONTEXT)
     order, decision, shows = _asked_in(STRUCTURE)
     return [sessions.Concern("cares", cares, READER),
+            sessions.Concern("understands", understands, READER),
             sessions.Concern("background", background, CONTEXT),
             sessions.Concern("order", order, STRUCTURE),
             sessions.Concern("decision_ready", decision, STRUCTURE),
@@ -209,7 +210,8 @@ def concerns() -> list[sessions.Concern]:
             sessions.Concern("language", _language(), EDITOR)]
 
 
-OUTLINE_CONCERNS = ("cares", "background", "order", "decision_ready", "shows_point")
+OUTLINE_CONCERNS = ("cares", "understands", "background", "order", "decision_ready",
+                    "shows_point")
 SCRIPT_CONCERNS = OUTLINE_CONCERNS + ("language",)
 
 
@@ -395,11 +397,6 @@ def sender_request(doc: dict) -> str:
                          whose=sender.get("label") or "the sender's")
 
 
-# The author's approved material names the sender's answers and the
-# questions in their own places; they are given whole in the sender's
-# request at the top of its first message, and these places say so.
-IN_THE_REQUEST = "(given whole above, in the sender's request)"
-
 
 def system_of(name: str) -> str:
     """A participant's approved prompt's role part, as its system prompt."""
@@ -562,9 +559,7 @@ class _Firsts:
         run = self.run
         prep = sessions._tag("prep", _read(run.prep), file=PREP_MD)
         if name == AUTHOR:
-            values = {"{sender_answers: plainly, why_now}": IN_THE_REQUEST,
-                      "{the handoff's questions, each with the sender's options where it "
-                      "gives them}": IN_THE_REQUEST, "{the prep}": prep}
+            values = {"{the prep}": prep}
             key = AUTHOR_MATERIAL
             fixed = pages.tokens(self._fill(name, {**values, key: ""}))
             ws = material_set(run, name, self._room(name) - fixed)

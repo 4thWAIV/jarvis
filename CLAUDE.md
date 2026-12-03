@@ -2184,13 +2184,15 @@ tiers, ordered by source", Tim 2026-12-02, a stop gap until the document
 language replaces the evidence format; it replaced the working set's
 question filter of 2026-11-21, which dropped every sentence bearing on no
 single question): the evidence in tiers (`evidence_tiers.py`), every
-marked sentence and fact in one, none cut (`tier_of`): High, Tim's own
-record on the work (Part 1 of `jarvis/tim.md`), a keep label (background
-included) or a fix label on something he does not know, anything bearing
-on a handoff question unless it has a remove label; Medium, unlabelled
-prose, the program's facts from logs, CI and test results, a sentence
-bearing on a question that also has a remove label; Low, a remove label
-on a sentence bearing on no question, anything he knows. The first
+marked sentence and fact in one, none cut (`tier_of`), its tier from
+its labels and questions only, never the knowledge state, which stays on
+every item as a separate mark (an earlier package had access at most):
+High, Tim's own record on the work (Part 1 of `jarvis/tim.md`), anything
+bearing on a handoff question unless it has a remove label, anything with
+a keep or fix label (background included); Medium, unlabelled prose, the
+program's facts from logs, CI and test results, a question-bearing
+sentence with a remove label; Low, a remove-labelled sentence bearing on
+no question. The first
 message holds a legend (`working_set.legend`: the marks, the handoff's
 questions as q1, q2 ..., what each tier holds), the map (`map_text`, from
 `Evidence.map`: each stored file with its type, size, state, whose and
@@ -2209,10 +2211,11 @@ room the model's window leaves (`working_set.room` over `pages.Budget`:
 never over half the window, the answer's most and the margin inside it,
 less the system prompt, the brain's starting context, the sender's
 request and the turn's words); High past the room is counted in the map
-(`high_not_given`) and said. Never a file whole. The sender's answers and
-questions in the author's approved material point to the request above
-(`IN_THE_REQUEST`); the proposed wording of the tiers for the approved
-prompts waits on Tim. Measured 2026-12-02 (Claude room 100,000):
+(`high_not_given`) and said. Never a file whole. The author's approved
+material no longer names the sender's answers and questions (they are in
+the request above); the approved prompts say what each tier means and
+what to do with each label kind (tier-instructions-proposal.md, approved
+to try 2026-12-03). Measured 2026-12-02 (Claude room 100,000):
 package-d8fb6f073dbe High 379 items, 10,012 tokens, Medium 174 / 3,598,
 Low 415 / 11,569, the first turn 20,454 tokens in all; package-870e45145b2d
 High 1,714 / 59,277, Medium 600 / 14,033, Low 304 / 9,724, 83,618 in all;
@@ -2265,8 +2268,9 @@ decision owner (`structure_owner`: is the most relevant information
 first, is the decision properly prepared); and the editor (the language).
 Each owner's prompt is owner-prompts.md's word for word (`role_prompts`,
 pre-approved first round), and its concerns are `package_swarm.concerns`
-(Tim's four judge questions word for word, read from the prompts, and the
-editor's language). Nobody votes: each owner fixes its concern by editing
+(Tim's four judge questions word for word, read from the prompts, Tim's
+reader's "Can the user even understand this?" (`understands`, Tim
+2026-12-02), and the editor's language). Nobody votes: each owner fixes its concern by editing
 what it touches (each edit at its slide and field with its offsets, its
 reason and source, applied by the program only where its old text is
 exactly there: at its offsets, else the one place its field holds it,

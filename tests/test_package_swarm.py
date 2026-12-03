@@ -287,7 +287,8 @@ def test_research_is_the_program_s_searches_then_the_author_s_one_turn(marked, p
     request = first.split("</sender_request>")[0]
     assert "PR 171 moves the Work items." in request and question in request
     assert first.count("PR 171 moves the Work items.") == 1, "the request is given once"
-    assert ps.IN_THE_REQUEST in first
+    assert "{sender_answers" not in first and "Your questions:" not in first, \
+        "the request is given once, at the top, and the material names it nowhere else"
     assert "<map>" in first and '<file path="files/situation.md"' in first
     assert "<document" not in first and "<high>" in first
     assert "[s2 q1 .5 evidence .8] The Work items moved into folders on the copy." in first
@@ -417,7 +418,7 @@ def test_the_outline_then_the_script_then_a_pass_signed_off_by_every_owner(marke
     enums = {name: [f["properties"]["signoff"]["items"]["properties"]["concern"]["enum"]
                     for f in forms if "signoff" in f["properties"]]
              for name, forms in plan.forms.items()}
-    assert enums["tims_reader"] == [["cares"]] * 3
+    assert enums["tims_reader"] == [["cares", "understands"]] * 3
     assert enums["structure_owner"] == [["order", "decision_ready", "shows_point"]] * 3
     assert enums["editor"] == [["language"]]
     # The editor's edit applied where its old text is exactly there; the one
@@ -429,7 +430,8 @@ def test_the_outline_then_the_script_then_a_pass_signed_off_by_every_owner(marke
     assert any("editor's edits to script.yaml: 1 applied, 1 refused" in t for t in said)
     assert result["result"] == "passed" and result["passes"] == 1
     assert {c["id"]: c["state"] for c in result["concerns"]} == {
-        "cares": "resolved", "background": "resolved", "order": "resolved",
+        "cares": "resolved", "understands": "resolved", "background": "resolved",
+        "order": "resolved",
         "decision_ready": "resolved", "shows_point": "resolved", "language": "resolved"}
     assert {s["stage"] for s in result["signoffs"]} == {"outline", "outline-signoff", "pass-1"}
     assert [t["stage"] for t in result["times"]][:3] == ["research-searches", "research",
@@ -534,7 +536,9 @@ def test_after_two_passes_what_is_left_goes_to_the_sender(marked, plan):
     result = json.loads((Path(marked["folder"]) / ps.RESULT).read_text())
     assert result["passes"] == 2 and result["result"] == "not passed"
     assert [s["stage"] for s in result["signoffs"] if s["owner"] == "tims_reader"] == [
-        "outline", "outline-signoff", "pass-1", "recheck-1", "pass-2", "recheck-2"]
+        stage for stage in ("outline", "outline-signoff", "pass-1", "recheck-1", "pass-2",
+                            "recheck-2")
+        for _ in ("cares", "understands")], "each of Tim's reader's two questions, each turn"
     assert [d["id"] for d in pj.to_tell_sender()] == [marked["id"]]
     done = pj.answer(marked["id"], {"left-1": "Lead with the decision."},
                      session=job["session"])
