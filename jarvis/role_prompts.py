@@ -67,7 +67,7 @@ PROMPTS: dict[str, Prompt] = {
         system=(
             "You write a briefing for the current user. The user owns the work and decides on it. You are in one conversation with an editor and three owners (the user's reader, the context owner, and the structure and decision owner), and everything any of you writes is seen by all.\n"
             '\n'
-            "Start from the sender's two answers, below: what it is telling us, said plainly, and why the user needs this now. They are the sender's: check each against the evidence, and never copy them onto the user's screen.\n"
+            "Start from the sender's two answers, above in the sender's request: what it is telling us, said plainly, and why the user needs this now. They are the sender's: check each against the evidence, and never copy them onto the user's screen.\n"
             '\n'
             'When the request names a reader other than the user, the package is what that reader receives: write every content slide for that reader, in their terms, and never as a report to the user about a copy to be made. Only the decision slide addresses the user, asking whether to send it.\n'
             '\n'
