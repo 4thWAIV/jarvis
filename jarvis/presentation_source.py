@@ -274,9 +274,22 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
         provenance(asset.source, asset.id)
         pictures[asset.id] = _asset(source, asset)
     source.pictures = pictures
+    def object_prepared(obj) -> None:
+        """What of an object's checks needs no place: a chart's data
+        resolved (presentation_data.resolve_chart, its `_drawn`) and a
+        diagram's structure, before a decision's objects are arranged in
+        its band by what they need (deck_capacity.shown)."""
+        if isinstance(obj, ChartObject):
+            _data(source, presentation_data.resolve_chart, obj, datasets, source.language)
+        elif isinstance(obj, DiagramObject):
+            for member, message in diagram_layout.structure(obj):
+                source.fail("diagram", message, member=member if member in source.nodes else obj.id)
+
     def object_semantics(obj, box, visible: set) -> None:
         """An object's own checks, laid out in `box`: a content slide's
-        slot, or a decision's place in its band (deck_capacity.shown_box)."""
+        slot, or a decision's place in its band (deck_capacity.shown_boxes).
+        A chart is resolved and a diagram's structure checked first
+        (`object_prepared`)."""
         if isinstance(obj, TextObject):
             for paragraph in obj.paragraphs:
                 visible.add(paragraph.id)
@@ -302,15 +315,12 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
                 for cell in row:
                     _drawn_id(source, cell, obj.id, visible)
         elif isinstance(obj, ChartObject):
-            drawn = _data(source, presentation_data.resolve_chart, obj, datasets, source.language)
-            for series in drawn["series"]:
+            for series in obj._drawn["series"]:
                 for point in series["points"]:
                     _drawn_id(source, point["id"], obj.id, visible)
         elif isinstance(obj, (FiguresObject, StepsObject)):
             visible.update(item.id for item in obj.items)
         elif isinstance(obj, DiagramObject):
-            for member, message in diagram_layout.structure(obj):
-                source.fail("diagram", message, member=member if member in source.nodes else obj.id)
             visible.update(item.id for item in (*obj.nodes, *obj.links, *obj.groups))
             obj._drawn = diagram_layout.layout(obj, box)
         elif isinstance(obj, BarObject):
@@ -375,6 +385,7 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
                         + ".", member=slide.id)
         boxes = layout_spec.boxes(slide.layout, set(filled))
         for obj in slide.objects:
+            object_prepared(obj)
             object_semantics(obj, boxes[obj.slot], visible)
         for cue in slide.narration:
             if len(set(cue.focus)) != len(cue.focus):
@@ -403,13 +414,15 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
                 source.fail("layout", "A decision that shows objects draws them in its context area "
                             "and has no picture of its own: put the picture among its objects.",
                             member=decision.id)
-            box = deck_capacity.shown_box(decision, doc.decisions.index(decision), doc.decisions)
             visible = set()
             for obj in decision.objects:
                 provenance(obj.source, obj.id)
                 if obj.slot != SHOWN_SLOT:
                     source.fail("layout", f"A decision's objects are drawn in its context area: each "
                                 f"one's slot is {SHOWN_SLOT!r}.", member=obj.id)
+                object_prepared(obj)
+            boxes = deck_capacity.shown_boxes(decision, doc.decisions.index(decision), doc.decisions)
+            for obj, box in zip(decision.objects, boxes):
                 visible.add(obj.id)
                 object_semantics(obj, box, visible)
         if decision.narration and decision.say:

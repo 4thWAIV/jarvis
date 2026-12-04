@@ -239,7 +239,12 @@ def compile_deck(source: Path, output: Path) -> CompiledDeck:
             decisions=parsed.document.decisions
             shown={k:v for n,decision in enumerate(decisions)
                    for k,v in deck_capacity.shown_heights(decision,n,decisions).items()}
-            model={"frozen_references":frozen,"document":parsed.document.model_dump(exclude_none=True),"charts":charts,"diagrams":diagrams,"pictures":_inline_pictures(parsed,objects),"shown":shown,"diagram_arrow":diagram_layout.spec()["arrow"],"source_sha256":parsed.digest,"targets":targets,"story":builder.story(deck)}
+            # How each decision's objects are arranged in its band, the
+            # program's one decision (deck_capacity.shown): presentation.js
+            # draws exactly that, choosing nothing.
+            arranged={decision.id:deck_capacity.shown(decision,n,decisions).arranged
+                      for n,decision in enumerate(decisions) if decision.objects}
+            model={"frozen_references":frozen,"document":parsed.document.model_dump(exclude_none=True),"charts":charts,"diagrams":diagrams,"pictures":_inline_pictures(parsed,objects),"shown":shown,"arranged":arranged,"diagram_arrow":diagram_layout.spec()["arrow"],"source_sha256":parsed.digest,"targets":targets,"story":builder.story(deck)}
             (folder/"presentation-data.js").write_text("window.PRESENTATION = "+json.dumps(model,ensure_ascii=False)+";\n",encoding="utf-8")
             (folder/"source.yaml").write_bytes(parsed.raw)
             (folder/"target-index.json").write_text(json.dumps(targets,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")

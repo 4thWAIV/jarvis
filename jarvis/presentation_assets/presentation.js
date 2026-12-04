@@ -212,18 +212,21 @@
     return section;
   }
   // A decision's own objects (Decision.objects, slot "shown"), drawn in
-  // the band deck.js gives them above its options: each in its column, as
-  // the content slides' are, kept at least as tall as the program laid it
-  // out (model.shown, deck units).
+  // the band deck.js gives them above its options, arranged as the program
+  // arranged them (model.arranged: stacked top to bottom in the author's
+  // order, each the band's full width, or side by side in columns), what
+  // fills its place kept at least as tall as the program laid it out
+  // (model.shown, deck units).
   const decisions = byId(doc.decisions);
   function renderShown(decisionId, parent) {
     const decision=decisions.get(decisionId); if(!decision)return;
     parent.style.setProperty("--count",String(decision.objects.length));
+    parent.dataset.arranged=(model.arranged||{})[decisionId]||"columns";
     decision.objects.forEach(object=>{
       const slot=identify(node("div"),object.id);
       slot.className="presentation-slot";slot.dataset.object=object.id;slot.dataset.kind=object.type;slot.dataset.slot=object.slot;
       const least=(model.shown||{})[object.id];
-      if(least)slot.style.minHeight=`calc(${least} * var(--u))`;
+      if(least){slot.style.minHeight=`calc(${least} * var(--u))`;slot.dataset.fills="";}
       renderers[object.type](object,slot);parent.append(slot);
     });
   }

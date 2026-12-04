@@ -27,9 +27,11 @@ slot), each said so the author can split it or show it as a visual.
 `decision_problems` and `answers_problems` hold a decision's slide and the
 answers slide, the shared deck's own, to what they hold the same way,
 worked out from its layout in deck.css (below); a decision's objects (what
-its slide shows beside its words) in the band above its options, each in
-its column, laid out in the height the rest of the slide leaves
-(`shown_box`). The
+its slide shows beside its words) in the band above its options, laid out
+in the height the rest of the slide leaves: stacked top to bottom in the
+author's order, each the band's full width, when that fits the band at the
+floor, else side by side in equal columns (`shown`, the one decision of the
+arrangement, Tim 2026-12-04 "band-order"). The
 deck.js text fit (each slide's words grown to fill it, never under the
 floor) stays as rendering: within capacity, it always finds a size.
 """
@@ -257,7 +259,11 @@ def _diagram(obj: DiagramObject, box) -> Need:
     smallest frame. What does not fit (too many nodes for its slot, words
     over their lines) is said by its layout, in the author's terms, and its
     height is then the slot's."""
-    drawn = drawn_diagram(obj, box)
+    return _diagram_need(drawn_diagram(obj, box), box)
+
+
+def _diagram_need(drawn: dict, box) -> Need:
+    """A diagram's height as `drawn` (its layout in `box`) uses it."""
     _, held = holds(box)
     if drawn["problems"]:
         return Need(held, tuple(drawn["problems"]))
@@ -631,9 +637,9 @@ def _decision_parts(deck: _Deck, decision, index: int, decisions, parents,
                 ", below the band of what it shows" if d.objects else ""))
         if d.objects:
             # What the slide shows (its objects) in the band above the
-            # options (deck.css .shown): each object in its column, the band
-            # as tall as the tallest, laid out where it holds least
-            # (`shown_box`); the band's own problems said with the slide's.
+            # options (deck.css .shown), stacked or side by side as `shown`
+            # arranges them, laid out where it holds least; the band's own
+            # problems said with the slide's.
             band, band_parts, band_problems = _band(deck, d, index, decisions, parents)
             parts.extend(band_parts)
             problems.extend(band_problems)
@@ -730,14 +736,34 @@ def canvas_box(width_px: float, height_px: float) -> tuple[float, float, float, 
 class _Band:
     """The band above a decision's options (deck.css .shown) at the smallest
     frame, every word at its floor, in px: its top left corner on the slide,
-    each column's width, the gap between columns, its height and its
-    columns, one an object, side by side in reading order."""
+    its width, each column's width when its objects are side by side, the
+    gap between two objects (deck.css's .shown gap, across or down), its
+    height and its objects."""
     left: float
     top: float
+    width: float
     column: float
     gap: float
     height: float
     columns: int
+
+
+# How a decision's objects are arranged in its band (Tim 2026-12-04,
+# "band-order"): stacked top to bottom in the author's order, each the
+# band's full width; side by side only when the stack does not fit the band
+# at the floor.
+STACKED = "stacked"
+COLUMNS = "columns"
+
+
+@dataclass(frozen=True)
+class Shown:
+    """A decision's objects as the program arranges them in its band
+    (`shown`): STACKED or COLUMNS, and each object's place on the slide at
+    the smallest frame in px (left, top, width, height), in the author's
+    order."""
+    arranged: str
+    places: tuple[tuple[float, float, float, float], ...]
 
 
 def _body_at(deck: _Deck, decision, index: int, decisions, parents) -> tuple[float, float]:
@@ -764,7 +790,7 @@ def _band_of(decision, index: int, decisions) -> _Band:
     k = max(1, len(decision.objects))
     gap = css_units(".shown", "gap")[0] * deck.u
     left, top = _body_at(deck, decision, index, decisions, parents)
-    return _Band(left=left, top=top,
+    return _Band(left=left, top=top, width=deck.width,
                  column=(deck.width - (k - 1) * gap) / k, gap=gap,
                  height=max(deck.height - rest - decide_gap, BAND_MIN_LINES * line_px("body")),
                  columns=k)
@@ -782,26 +808,85 @@ def _on_canvas(left: float, top: float, width: float, height: float
     return ((left - half) * rule["width"] / w, (top - half) * rule["height"] / h, cw, ch)
 
 
-def shown_box(decision, index: int, decisions) -> tuple[float, float, float, float]:
-    """The size each of a decision's objects is laid out in (deck.css .shown,
-    the band above its options, its objects side by side in equal columns):
-    its column's width and the height the rest of the slide leaves at the
-    smallest frame with every word at its floor, at least BAND_MIN_LINES
-    lines; as a canvas box (`canvas_box`) at the origin. Where each one is
-    on the slide is `shown_boxes`."""
+def _fills(obj) -> bool:
+    """Whether `obj` grows to fill its place (a chart, a diagram, a picture,
+    a vector): laid out in its place's whole height."""
+    from jarvis.presentation_schema import ImageObject, VectorObject
+    return isinstance(obj, (*_FILLS, ImageObject, VectorObject))
+
+
+def _need_in(obj, box) -> Need | None:
+    """`obj`'s height in `box`, a diagram laid out there afresh (its kept
+    layout, `drawn_diagram`, is the one in its own place)."""
+    if isinstance(obj, DiagramObject):
+        from jarvis import diagram_layout
+        return _diagram_need(diagram_layout.layout(obj, box), box)
+    return needs(obj, box)
+
+
+def _stacked(decision, band: _Band) -> tuple | None:
+    """Each of a decision's objects' place stacked in its band, top to
+    bottom in the author's order, each the band's full width: what does not
+    fill its place at its height at the floor, what fills it (`_fills`)
+    sharing what they leave equally, each at least BAND_MIN_LINES lines and
+    its own least; None when that does not fit the band (an object over
+    what its place holds, or the stack over the band's height)."""
+    objects = decision.objects
+    least = BAND_MIN_LINES * line_px("body")
+    heights: dict[str, float] = {}
+    for obj in objects:
+        if _fills(obj):
+            continue
+        need = _need_in(obj, canvas_box(band.width, band.height))
+        if need is None or need.problems:
+            return None
+        heights[obj.id] = need.px
+    left = band.height - sum(heights.values()) - band.gap * (len(objects) - 1)
+    filling = [obj for obj in objects if _fills(obj)]
+    if filling:
+        share = left / len(filling)
+        if share < least:
+            return None
+        for obj in filling:
+            need = _need_in(obj, canvas_box(band.width, share))
+            if need is not None and (need.problems or need.px > share + 0.5):
+                return None
+            heights[obj.id] = share
+    elif left < -0.5:
+        return None
+    places, top = [], band.top
+    for obj in objects:
+        places.append((band.left, top, band.width, heights[obj.id]))
+        top += heights[obj.id] + band.gap
+    return tuple(places)
+
+
+def shown(decision, index: int, decisions) -> Shown:
+    """How a decision's objects are arranged in the band above its options
+    (deck.css .shown), the one decision of it every reader takes (the
+    slide's capacity, each object's place, the built deck and the layout
+    data): STACKED, top to bottom in the author's order, each the band's
+    full width, when every object fits so at the smallest frame with every
+    word at its floor (`_stacked`); else COLUMNS, side by side in equal
+    columns, each the band's height (Tim 2026-12-04, "band-order").
+    The band is the height the rest of the slide leaves, at least
+    BAND_MIN_LINES lines (`_band_of`)."""
     band = _band_of(decision, index, decisions)
-    return canvas_box(band.column, band.height)
+    stacked = _stacked(decision, band) if decision.objects else None
+    if stacked is not None:
+        return Shown(STACKED, stacked)
+    return Shown(COLUMNS, tuple((band.left + n * (band.column + band.gap), band.top,
+                                 band.column, band.height)
+                                for n in range(len(decision.objects))))
 
 
 def shown_boxes(decision, index: int, decisions) -> list[tuple[float, float, float, float]]:
-    """Each of a decision's objects' own box on the slide's canvas, in
-    reading order: its column of the band above the options, left to right,
-    each the size `shown_box` gives, so no two share a place (the band's
-    columns are apart by deck.css's .shown gap, more than a slot's padding)."""
-    band = _band_of(decision, index, decisions)
-    return [_on_canvas(band.left + n * (band.column + band.gap), band.top, band.column,
-                       band.height)
-            for n in range(len(decision.objects))]
+    """Each of a decision's objects' own box on the slide's canvas, in the
+    author's order, its place as `shown` arranges them (each box's inner
+    size at the smallest frame its place's), so no two share a place (two
+    places are apart by deck.css's .shown gap, more than a slot's
+    padding)."""
+    return [_on_canvas(*place) for place in shown(decision, index, decisions).places]
 
 
 def option_boxes(decision, index: int, decisions) -> tuple[str, dict[str, tuple]]:
@@ -841,28 +926,26 @@ def shown_heights(decision, index: int, decisions) -> dict[str, float]:
     decision's objects that fills its place (a chart, a diagram, a picture):
     the band's height it was laid out in (presentation.js sets it as the
     object's min-height, so it is drawn at least as the program laid it out)."""
-    if not decision.objects:
-        return {}
-    box = shown_box(decision, index, decisions)
-    _, h = holds(box)
     pad = 2 * layout_spec.spec()["slot_padding"] * _u()
-    units = (h + pad) / _u()
-    from jarvis.presentation_schema import ImageObject, VectorObject
-    return {o.id: round(units, 3) for o in decision.objects
-            if isinstance(o, (*_FILLS, ImageObject, VectorObject))}
+    return {o.id: round((place[3] + pad) / _u(), 3)
+            for o, place in zip(decision.objects, shown(decision, index, decisions).places)
+            if _fills(o)}
 
 
 def _band(deck: _Deck, d, index: int, decisions, parents) -> tuple[float, list[Part], list[str]]:
-    """The band of a decision's objects: its height (the tallest object in
-    its column; what fills its place, as tall as the band it is laid out
-    in), each object's part and what in an object does not fit its place."""
+    """The band of a decision's objects, as `shown` arranges them: its
+    height (stacked, the objects' heights one under another; side by side,
+    the tallest; what fills its place, as tall as its place), each object's
+    part and what in an object does not fit its place."""
     from jarvis.presentation_schema import ImageObject, VectorObject
-    box = shown_box(d, index, decisions)
-    width, held = holds(box)
-    parts, problems, tallest = [], [], 0.0
-    for i, obj in enumerate(d.objects):
+    arrangement = shown(d, index, decisions)
+    gap = css_units(".shown", "gap")[0] * deck.u
+    parts, problems, tallest, stacked = [], [], 0.0, 0.0
+    for i, (obj, place) in enumerate(zip(d.objects, arrangement.places)):
+        box = canvas_box(place[2], place[3])
+        width, held = holds(box)
         need = needs(obj, box)
-        px = held if isinstance(obj, (*_FILLS, ImageObject, VectorObject)) else 0.0
+        px = held if _fills(obj) else 0.0
         if need is not None:
             px = max(px, need.px)
             problems += [f"The {obj.type} {obj.id} on decision {d.id}'s slide does not fit its "
@@ -871,7 +954,8 @@ def _band(deck: _Deck, d, index: int, decisions, parents) -> tuple[float, list[P
         parts.append(Part(f"objects[{i}]", f"the {obj.type} {obj.id}",
                           math.ceil(as_lines(px)), px, width, len(said)))
         tallest = max(tallest, px)
-    return tallest, parts, problems
+        stacked += px + (gap if i else 0.0)
+    return (stacked if arrangement.arranged == STACKED else tallest), parts, problems
 
 
 def decision_problems(decision, index: int, decisions, slide_id: str) -> list[tuple[str, str]]:

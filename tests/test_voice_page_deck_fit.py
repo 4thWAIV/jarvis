@@ -324,11 +324,12 @@ def _apart(a, b) -> bool:
 
 def test_a_decision_s_comparison_and_hold_notice_never_overlap(tmp_path):
     """package-d30a2ddeb9cb run-4: a comparison table and a hold notice (a
-    callout) on the decision slide. Drawn at the smallest and the largest
-    frame, each is in its own column of the band above the options,
-    everything drawn in either stays in its own slot, and neither reaches
-    the options; the layout proof gives them their own boxes, left to right
-    as drawn."""
+    callout) on the decision slide. They fit stacked (Tim 2026-12-04,
+    "band-order"): drawn at the smallest and the largest frame, the table
+    is above the notice in the band above the options, each the band's full
+    width, everything drawn in either stays in its own slot, and neither
+    reaches the options; the layout proof gives them their own boxes, top
+    to bottom as drawn."""
     import json
     deck = _with([_ask(context=_words(10), options=_options(2, _words(8)),
                        objects=COMPARISON_AND_NOTICE)])
@@ -338,15 +339,20 @@ def test_a_decision_s_comparison_and_hold_notice_never_overlap(tmp_path):
         assert ask["current"], seen["frame"]
         table, notice = ask["slots"]
         assert (table["id"], notice["id"]) == ("where-compare", "where-hold")
-        assert table["slot"][2] < notice["slot"][0], seen["frame"]
+        assert table["slot"][3] <= notice["slot"][1] + 0.5, seen["frame"]
+        assert table["slot"][0] == notice["slot"][0] and \
+            table["slot"][2] == notice["slot"][2], seen["frame"]
         for slot in (table, notice):
             assert slot["reach"][0] >= slot["slot"][0] - 0.5 and \
-                slot["reach"][2] <= slot["slot"][2] + 0.5, (seen["frame"], slot)
+                slot["reach"][2] <= slot["slot"][2] + 0.5 and \
+                slot["reach"][1] >= slot["slot"][1] - 0.5 and \
+                slot["reach"][3] <= slot["slot"][3] + 0.5, (seen["frame"], slot)
             assert _apart(slot["reach"], ask["options"]), (seen["frame"], slot)
         assert _apart(table["reach"], notice["reach"]), seen["frame"]
     proof = json.loads((folder / ".jarvis" / "layout-proof.json").read_text())
     [shown] = [s for s in proof["slides"] if s["type"] == "decision"]
     boxes = [o["box"] for o in shown["objects"]]
-    assert boxes[0][0] + boxes[0][2] < boxes[1][0]
+    assert shown["shown_arranged"] == "stacked"
+    assert boxes[0][1] + boxes[0][3] < boxes[1][1]
     fit = deck_fit.measure(folder, only=["ask-where-to-eat"])
     assert fit["fits"], "\n".join(deck_fit.problems(fit))

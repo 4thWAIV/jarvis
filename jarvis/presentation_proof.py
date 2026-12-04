@@ -15,10 +15,12 @@ what can be computed is proven here:
   layout_spec.frames gives: each node's words within its box, each
   connector's, group's and when's words within their places, at that
   frame's sizes (`prove_diagrams`).
-- A decision's objects. Each in its own column of the band above the
-  options (deck_capacity.shown_boxes), no two overlapping and none past
-  the slide's edge at the smallest and the largest frame
-  (`prove_decision_bands`); the layout data gives each its own box there.
+- A decision's objects. Each in its own place in the band above the
+  options as deck_capacity.shown arranges them (stacked top to bottom in
+  the author's order, else side by side), no two overlapping, stacked ones
+  in the author's order, and none past the slide's edge at the smallest
+  and the largest frame (`prove_decision_bands`); the layout data gives
+  each its own box there and names the arrangement.
 - Words' size. Every text style a deck draws in (layout_spec styles) is
   at least the text floor at the smallest and the largest frame, at the
   least the slide's fit may scale it to.
@@ -84,7 +86,8 @@ def ordered_objects(slide: ContentSlide):
 def placed_objects(source):
     """Every object the deck draws with the box it is laid out in: each
     content slide's in its slot, and each decision's in its place in the
-    band above its options, its own column (deck_capacity.shown_boxes)."""
+    band above its options, its place as deck_capacity.shown arranges them
+    (deck_capacity.shown_boxes)."""
     for slide in source.document.slides:
         if isinstance(slide, ContentSlide):
             boxes = layout_spec.boxes(slide.layout, {obj.slot for obj in slide.objects})
@@ -107,17 +110,28 @@ def _inner_px(box, frame: tuple[float, float]) -> tuple[float, float, float, flo
 
 
 def prove_decision_bands(source) -> list[Failure]:
-    """No two of a decision's objects share a place on its slide: each is in
-    its own column of the band above its options, at both sizes the deck is
+    """No two of a decision's objects share a place on its slide: each in
+    its own place in the band above its options, at both sizes the deck is
     drawn at (the smallest frame, every word at its floor, and the largest),
-    and within the slide's width."""
+    and within the slide's width; stacked (deck_capacity.shown), each below
+    the one before it, in the author's order."""
     failures: list[Failure] = []
     decisions = source.document.decisions
     for n, decision in enumerate(decisions):
+        if not decision.objects:
+            continue
         boxes = list(zip(decision.objects, deck_capacity.shown_boxes(decision, n, decisions)))
+        stacked = deck_capacity.shown(decision, n, decisions).arranged == deck_capacity.STACKED
         for frame in sizes().values():
             drawn = [(obj, _inner_px(box, frame)) for obj, box in boxes]
             for i, (a, ra) in enumerate(drawn):
+                if stacked and i and ra[1] < drawn[i - 1][1][3]:
+                    before = drawn[i - 1][0]
+                    failures.append(Failure(a.id, frame, f"The {a.type} {a.id} on decision "
+                                            f"{decision.id}'s slide is not below the "
+                                            f"{before.type} {before.id} before it at "
+                                            f"{frame[0]:g} x {frame[1]:g}: stacked, its objects "
+                                            f"are drawn top to bottom in the author's order."))
                 if ra[0] < 0 or ra[2] > frame[0] + 0.5:
                     failures.append(Failure(a.id, frame, f"The {a.type} {a.id} on decision "
                                             f"{decision.id}'s slide runs past its edge at "
@@ -625,8 +639,13 @@ def layout_data(source, story: dict | None = None) -> list[dict]:
                                      "picture": o.picture, "box": list(cards[o.id]),
                                      "size_px": _box_px(cards[o.id])} for o in d.options],
                         "recommended": d.recommended, "reason": d.reason, "say": d.say,
-                        # What it shows beside its words, each object in
-                        # its own column of the band above the options.
+                        # What it shows beside its words, in the band
+                        # above the options: stacked top to bottom in the
+                        # author's order, each the band's full width, or
+                        # side by side in columns (deck_capacity.shown).
+                        "shown_arranged": (deck_capacity.shown(
+                            d, source.document.decisions.index(d),
+                            source.document.decisions).arranged if d.objects else None),
                         "objects": [_object_layout(obj, box, source.pictures)
                                     for obj, box in zip(d.objects, deck_capacity.shown_boxes(
                                         d, source.document.decisions.index(d),

@@ -267,9 +267,9 @@ def test_a_decision_s_own_picture_beside_pictured_options_yields_to_them():
 
 def test_a_decision_s_objects_are_held_with_its_slide_in_the_band_above_its_options(tmp_path):
     # What a decision slide shows beside its words is drawn on it, in its
-    # context area: each object in its column of the band above the options,
-    # sized with the slide; a diagram or chart laid out in what the rest
-    # leaves.
+    # context area: in the band above the options, sized with the slide; a
+    # diagram or chart laid out in what the rest leaves. One object that
+    # fits stacked is the band's full width, as tall as it needs.
     def steps(n):
         return {"id": "where-steps", "type": "steps", "slot": "shown",
                 "source": {"reference": "lunch-plan"},
@@ -277,9 +277,11 @@ def test_a_decision_s_objects_are_held_with_its_slide_in_the_band_above_its_opti
                           for k in range(1, n + 1)]}
     source = read_source(_write(tmp_path / "a", _with_decisions([_decision(objects=[steps(2)])])))
     decision = source.document.decisions[0]
-    box = deck_capacity.shown_box(decision, 0, source.document.decisions)
-    assert box[2] > 800 and deck_capacity.holds(box)[1] >= \
-        deck_capacity.BAND_MIN_LINES * deck_capacity.line_px("body") - 0.5
+    [box] = deck_capacity.shown_boxes(decision, 0, source.document.decisions)
+    assert box[2] > 800
+    assert deck_capacity.shown(decision, 0, source.document.decisions).arranged == "stacked"
+    assert deck_capacity.holds(box)[1] == pytest.approx(
+        deck_capacity.needs(decision.objects[0], box).px, abs=0.01)
     with pytest.raises(DeckCompileError) as refused:
         read_source(_write(tmp_path / "b", _with_decisions([_decision(objects=[steps(8)])])))
     assert "the steps where-steps (`objects[0]`)" in str(refused.value)
@@ -295,8 +297,8 @@ def test_a_decision_s_objects_are_held_with_its_slide_in_the_band_above_its_opti
 
 def _comparison_and_hold_notice():
     """package-d30a2ddeb9cb run-4's decision slide: a comparison table of
-    its two options and a callout saying the work waits on him, shown side
-    by side above the options."""
+    its two options and a callout saying the work waits on him, shown above
+    the options."""
     return [{"id": "send-v1", "type": "table", "slot": "shown",
              "source": {"reference": "lunch-plan"}, "head": ["Ready", "Change it"],
              "rows": [{"id": "send-v1-r1", "cells": [
@@ -313,30 +315,77 @@ def test_a_decision_s_objects_each_have_their_own_place_on_its_slide(tmp_path):
     # package-d30a2ddeb9cb run-4: the layout proof gave the comparison and
     # the hold notice the same box (each its column's size at the canvas's
     # origin), so every reviewer read them as drawn over each other. Each
-    # object is in its own column of the band above the options, at the
-    # smallest and the largest frame, and the proof says so.
+    # object has its own place in the band above the options, at the
+    # smallest and the largest frame, and the proof says so. The two fit
+    # stacked (Tim 2026-12-04, "band-order"): the table above the notice in
+    # the author's order, each the band's full width, both above the
+    # options.
     source = read_source(_write(tmp_path / "a", _with_decisions(
         [_decision(objects=_comparison_and_hold_notice())])))
     decisions = source.document.decisions
+    assert deck_capacity.shown(decisions[0], 0, decisions).arranged == deck_capacity.STACKED
     table, notice = deck_capacity.shown_boxes(decisions[0], 0, decisions)
-    size = deck_capacity.shown_box(decisions[0], 0, decisions)
-    assert table[2:] == notice[2:] == size[2:]
-    assert table[0] + table[2] < notice[0] and table[1] == notice[1] > 0
+    assert table[0] == notice[0] and table[2] == notice[2] > 800
+    assert table[1] + table[3] < notice[1] and table[1] > 0
+    _, cards = deck_capacity.option_boxes(decisions[0], 0, decisions)
     for frame in presentation_proof.sizes().values():
         a = presentation_proof._inner_px(table, frame)
         b = presentation_proof._inner_px(notice, frame)
-        assert a[2] < b[0] and b[2] <= frame[0], frame
-        assert a[3] < frame[1] and a[1] > 0
+        assert a[3] < b[1] and b[2] <= frame[0], frame
+        assert a[1] > 0
+        assert all(b[3] < presentation_proof._inner_px(c, frame)[1] for c in cards.values())
     assert presentation_proof.prove_decision_bands(source) == []
     [ask] = [s for s in presentation_proof.layout_data(source) if s["type"] == "decision"]
     boxes = [tuple(o["box"]) for o in ask["objects"]]
     assert boxes == [table, notice] and len(set(boxes)) == 2
+    assert ask["shown_arranged"] == "stacked"
+
+
+def _steps(ident, n):
+    return {"id": ident, "type": "steps", "slot": "shown", "source": {"reference": "lunch-plan"},
+            "items": [{"id": f"{ident}-{k}", "title": f"Step {k}", "says": "Short."}
+                      for k in range(1, n + 1)]}
+
+
+def test_a_decision_s_objects_go_side_by_side_only_when_the_stack_does_not_fit(tmp_path):
+    # Two short lists of steps fit the band one under the other; two of
+    # four steps each do not, so they are drawn side by side, each in its
+    # column as tall as the band, and the built deck draws exactly that.
+    fits = read_source(_write(tmp_path / "a", _with_decisions(
+        [_decision(objects=[_steps("first", 2), _steps("then", 2)])])))
+    over = read_source(_write(tmp_path / "b", _with_decisions(
+        [_decision(objects=[_steps("first", 4), _steps("then", 4)])])))
+    assert deck_capacity.shown(fits.document.decisions[0], 0,
+                               fits.document.decisions).arranged == "stacked"
+    d = over.document.decisions
+    arrangement = deck_capacity.shown(d[0], 0, d)
+    assert arrangement.arranged == "columns"
+    a, b = arrangement.places
+    assert a[1] == b[1] and a[0] + a[2] < b[0] and a[3] == b[3]
+    band = deck_capacity._band_of(d[0], 0, d)
+    assert a[3] == band.height and a[2] == band.column
+    assert presentation_proof.prove_decision_bands(over) == []
+    [ask] = [s for s in presentation_proof.layout_data(over) if s["type"] == "decision"]
+    assert ask["shown_arranged"] == "columns"
+
+
+def test_the_proof_refuses_stacked_objects_out_of_the_author_s_order(tmp_path, monkeypatch):
+    source = read_source(_write(tmp_path / "a", _with_decisions(
+        [_decision(objects=_comparison_and_hold_notice())])))
+    d = source.document.decisions
+    table, notice = deck_capacity.shown_boxes(d[0], 0, d)
+    monkeypatch.setattr(deck_capacity, "shown_boxes", lambda *_: [notice, table])
+    said = [f.message for f in presentation_proof.prove_decision_bands(source)]
+    assert "The callout send-v2 on decision where-to-eat's slide is not below the table " \
+           "send-v1 before it at 662 x 489: stacked, its objects are drawn top to bottom in " \
+           "the author's order." in said
 
 
 def test_the_proof_refuses_a_decision_s_objects_drawn_over_each_other(tmp_path, monkeypatch):
     source = read_source(_write(tmp_path / "a", _with_decisions(
         [_decision(objects=_comparison_and_hold_notice())])))
-    same = deck_capacity.shown_box(source.document.decisions[0], 0, source.document.decisions)
+    [same, _] = deck_capacity.shown_boxes(source.document.decisions[0], 0,
+                                          source.document.decisions)
     monkeypatch.setattr(deck_capacity, "shown_boxes", lambda d, i, ds: [same] * len(d.objects))
     failures = presentation_proof.prove_decision_bands(source)
     assert {f.frame for f in failures} == set(presentation_proof.sizes().values())
@@ -393,7 +442,7 @@ def test_each_option_of_a_decision_has_its_box_on_its_slide(tmp_path):
     d = decisions[0]
     arranged, cards = deck_capacity.option_boxes(d, 0, decisions)
     assert list(cards) == [o.id for o in d.options] and "below the band" in arranged
-    [band] = {b[1] + b[3] for b in deck_capacity.shown_boxes(d, 0, decisions)}
+    band = max(b[1] + b[3] for b in deck_capacity.shown_boxes(d, 0, decisions))
     boxes = list(cards.values())
     assert all(b[1] >= band for b in boxes)
     for frame in presentation_proof.sizes().values():
