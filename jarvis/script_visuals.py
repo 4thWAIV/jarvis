@@ -30,7 +30,8 @@ A slide that asks a decision is the deck's decision slide, one script slide
 one deck slide (workflow.yaml deck write_deck): its words are built from the
 script by program too (`Built.decision_part`): its question and options the
 script's decision's, its context the slide's text pieces, what JARVIS says
-over it (the decision's say) the slide's narration, and everything else it
+over it the slide's narration (the decision's say, or its cues, each
+lighting the objects or parts it talks about), and everything else it
 shows (a visual, a picture, a table, Tim's own words) presentation/1 objects
 drawn in the decision's context area, the band above its options, sized
 with the slide by deck_capacity (`decision_fits`, run as the script is
@@ -603,8 +604,8 @@ class Built:
 
     A slide that asks a decision is the deck's decision slide: its words
     (its text pieces) are the decision's context, its question and options
-    the script's decision's, what JARVIS says over it the decision's say,
-    and everything else it shows (a visual, a picture, a table, Tim's own
+    the script's decision's, what JARVIS says over it the decision's say
+    (or its cues, `narration`), and everything else it shows (a visual, a picture, a table, Tim's own
     words) its objects, drawn in its context area (`decision_part`)."""
 
     def __init__(self, slide: dict):
@@ -793,7 +794,8 @@ class Built:
         its id, question, short name (the slide's title) and options (each
         one's name and what it says),
         its context (the slide's words), what JARVIS says over it (`say`,
-        the slide's narration) and its objects, each in its context area
+        the slide's narration; a narration in cues as its `narration`, each
+        cue lighting the objects or parts it names) and its objects, each in its context area
         (slot `shown`); everything else of the decision (its recommendation
         and reason, the answers that need his words, each option's picture
         and what it opens) is the author's. Its short name, its name in the
@@ -806,7 +808,11 @@ class Built:
                                  for o in asked.get("options") or []]}
         if self.context.strip():
             out["context"] = self.context
-        out["say"] = narration_text(self.slide["narration"])
+        if isinstance(self.slide["narration"], list):
+            # Its cues, each lighting the objects (or parts) it talks about.
+            out["narration"] = self.narration
+        else:
+            out["say"] = self.slide["narration"]
         if self.objects:
             out["objects"] = [{"id": o["id"], "type": o["type"], "slot": SHOWN_SLOT,
                                **{k: v for k, v in o.items() if k not in ("id", "type")}}
@@ -820,7 +826,10 @@ class Built:
         for n, o in enumerate(self.slide["decision"].get("options") or []):
             for key in ("name", "says"):
                 self._from(DECISION, ("options", n, key), f"decision.options[{n}].{key}")
-        if not isinstance(self.slide.get("narration"), list):
+        if isinstance(self.slide.get("narration"), list):
+            for n in range(len(self.slide["narration"])):
+                self._from(DECISION, ("narration", n, "say"), f"narration[{n}].say")
+        else:
             self._from(DECISION, ("say",), "narration")
         self._from(DECISION, ("context",), CONTEXT, None)
 
@@ -828,16 +837,6 @@ class Built:
 # The decision part's holder in `Built.origins`, and its context's origin
 # (the slide's text pieces, by where each one's words are in it).
 DECISION, CONTEXT = "decision", "@context"
-
-
-def narration_text(narration) -> str:
-    """A script slide's narration as one stretch of words: the string, or
-    its cues' words joined in order (a decision's say is one stretch, so a
-    decision slide's cues are said as one)."""
-    if isinstance(narration, list):
-        return " ".join(str(c.get("say") or "").strip() for c in narration
-                        if isinstance(c, dict) and str(c.get("say") or "").strip())
-    return str(narration or "")
 
 
 # How the ids of a slide's parts are made as JARVIS builds it from the
@@ -1093,14 +1092,15 @@ def merged_decision(theirs: dict, built: Built) -> dict:
     part = built.decision_part()
     theirs_options = {o.get("id"): o for o in theirs.get("options") or [] if isinstance(o, dict)}
     out = {k: v for k, v in theirs.items()
-           if k not in ("question", "short", "context", "say", "objects", "picture", "options")}
+           if k not in ("question", "short", "context", "say", "narration", "objects", "picture",
+                        "options")}
     out.setdefault("id", part["id"])
     out["question"] = part["question"]
     out["short"] = part["short"]
     out["options"] = [{**o, **{k: v for k, v in (theirs_options.get(o["id"]) or {}).items()
                                if k not in ("id", "name", "says")}}
                       for o in part["options"]]
-    for key in ("context", "say", "objects"):
+    for key in ("context", "say", "narration", "objects"):
         if key in part:
             out[key] = part[key]
     return out
@@ -1281,7 +1281,8 @@ def _decision_view(decision: dict) -> dict:
     """What JARVIS sets of a decision from the script, as the source has it."""
     return {"question": decision.get("question"), "short": decision.get("short"),
             "context": decision.get("context"),
-            "say": decision.get("say"), "objects": decision.get("objects") or [],
+            "say": decision.get("say"), "narration": decision.get("narration") or [],
+            "objects": decision.get("objects") or [],
             "picture": decision.get("picture"),
             "options": [{k: o.get(k) for k in ("id", "name", "says")}
                         for o in decision.get("options") or [] if isinstance(o, dict)]}
@@ -1490,6 +1491,20 @@ def script_edits(script: dict, edited: dict) -> tuple[list[dict], list[str]]:
                     else:
                         why.append(f"slide {built.id}, the decision's {key}: added or removed; "
                                    f"{SCRIPT_ITEM}")
+            # Its cues: their words are the script's narration, each by its
+            # cue; a cue added, removed or lighting other parts is the script
+            # slide's own change.
+            ours_cues, their_cues = mine["narration"], yours["narration"]
+            if [(c.get("id"), c.get("focus")) for c in ours_cues] != \
+                    [(c.get("id") if isinstance(c, dict) else None,
+                      c.get("focus") if isinstance(c, dict) else None) for c in their_cues]:
+                why.append(f"slide {built.id}, the decision's narration: its cues and what each "
+                           f"lights are the script's; {SCRIPT_ITEM}")
+            else:
+                for n, (a, b) in enumerate(zip(ours_cues, their_cues)):
+                    if a.get("say") != b.get("say"):
+                        change(built, DECISION, ("narration", n, "say"), a.get("say"),
+                               b.get("say"))
             objects(built, mine["objects"], yours["objects"])
         else:
             if theirs.get("title") != ours.get("title"):

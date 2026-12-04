@@ -381,6 +381,18 @@ def _story_of(story: dict | None, decision: str) -> list[dict]:
     return []
 
 
+def _decision_said(story: dict | None, decision) -> list[dict]:
+    """What JARVIS says on a decision's slide, each beat as a cue: its
+    question read, then its narration, its own cues with the parts each
+    lights where it has them (`Decision.narration`, told as the beats after
+    the question), and anything the story adds after them."""
+    beats = _story_of(story, decision.id) or [{"say": decision.say or ""}]
+    cues = [{"id": c.id, "say": c.say, "focus": list(c.focus)} for c in decision.narration]
+    if cues and len(beats) >= 1 + len(cues):
+        return beats[:1] + cues + beats[1 + len(cues):]
+    return beats
+
+
 # -- what the narration does, measured for the deck's reviewers ----------------------
 #
 # Facts, never refusals (Tim 2026-12-03, narration-findings.md "Approved"):
@@ -577,10 +589,10 @@ def layout_data(source, story: dict | None = None) -> list[dict]:
                                         source.document.decisions))],
                         "text_px_range": {k: deck_words_px(rule)
                                     for k, rule in DECISION_WORDS.items()},
-                        "narration": _story_of(story, d.id),
+                        "narration": _decision_said(story, d) if _story_of(story, d.id) else [],
                         "narration_facts": narration_facts(
                             d.short or d.question, [_dumped(o) for o in d.objects],
-                            _story_of(story, d.id) or [{"say": d.say or ""}],
+                            _decision_said(story, d),
                             [d.question, d.context or "", d.reason,
                              *(f"{o.name} {o.says}" for o in d.options)])})
             continue

@@ -2373,8 +2373,12 @@ ids JARVIS gives them as it builds the slide, `script_visuals.TARGET_WORDS`,
 built into presentation/1 cues lighting those parts, `Built.narration`;
 cues are allowed, never required, and the one rule on them is that each
 lights a part the slide has, `script_visuals.cue_problems`; a decision
-slide's cues are said as its one `say`, `narration_text`; Tim 2026-12-03,
-narration-findings.md), the
+slide's cues are its decision's cues, presentation/1 `Decision.narration`
+(in place of its one `say`, never both), each lighting the objects it shows
+or their parts (presentation_source refuses any other target), told one
+beat each after its question (`presentation._deck` gives them to the shared
+deck as `beats`, new_deck.py `story`), their words edited as the script's
+`narration[n].say`; Tim 2026-12-03, narration-findings.md), the
 source path and position of every fact (`facts`), the questions it
 answers and the decision it asks if any. The script describes each slide
 and how it will look, with the information to fill it, for the deck to
@@ -2455,7 +2459,8 @@ slide's decision (`Built.decision_part`: its question and options the
 script's decision's, its `short` (its name in the border's Chapters and on
 the answers slide) the slide's title, its context the slide's text pieces, its `say` the
 slide's narration (which asks in its own words: the story adds JARVIS's own
-request to choose, new_deck.py `ASK`, only to a decision with no `say`), and what else it shows, a visual, a picture, a table, his
+request to choose, new_deck.py `ASK`, only to a decision with no narration
+of its own, no `say` and no cues), and what else it shows, a visual, a picture, a table, his
 words, its `objects`, presentation_schema `Decision.objects`, slot `shown`,
 drawn by the shared deck on the decision slide itself in its context area,
 the band above its options: deck.js `renderShown` through presentation.js,

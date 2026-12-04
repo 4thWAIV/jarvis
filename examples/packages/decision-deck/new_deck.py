@@ -163,8 +163,8 @@ def pages(deck: dict) -> list[dict]:
 
 
 # What JARVIS asks at the end of a decision slide with no narration of its
-# own, before it waits. A decision whose `say` is its narration (a package
-# run's: its script slide's) asks in its own words after its question is
+# own, before it waits. A decision whose `say` or `beats` is its narration
+# (a package run's: its script slide's) asks in its own words after its question is
 # read, so nothing is added to it (package-d30a2ddeb9cb run-4: every
 # reviewer heard the request to choose made twice).
 ASK = {"en": "Which do you choose? Press Choose on one, or tell me.",
@@ -202,13 +202,19 @@ def story(deck: dict) -> dict:
             beats = [
                 {"say": f"Decision {k} of {len(decisions)}: {spoken(d['question'])}",
                  "actions": [go], "targets": [f"#d-{d['id']} .question"]},
+            ]
+            if d.get("beats"):
+                # Its narration in cues, each lighting what it talks about.
+                beats += [{"say": spoken(b["say"]), "targets": list(b.get("targets") or [])}
+                          for b in d["beats"]]
+            else:
                 # What JARVIS says over it lights what the slide shows
                 # beside its words (its objects), else the recommended option.
-                {"say": spoken(d.get("say") or f"I recommend {rec['name']}. {d['reason']}"),
-                 "targets": [f"#d-{d['id']} .shown" if d.get("objects")
-                             else f"#opt-{d['id']}-{rec['id']}"]},
-            ]
-            if not d.get("say"):
+                beats.append({"say": spoken(d.get("say") or
+                                            f"I recommend {rec['name']}. {d['reason']}"),
+                              "targets": [f"#d-{d['id']} .shown" if d.get("objects")
+                                          else f"#opt-{d['id']}-{rec['id']}"]})
+            if not d.get("say") and not d.get("beats"):
                 beats.append({"say": ask, "targets": [f"#d-{d['id']} .options"]})
             slide = {"title": d.get("short") or d["id"], "target": f"#d-{d['id']}",
                      "waits": d["id"], "beats": beats}

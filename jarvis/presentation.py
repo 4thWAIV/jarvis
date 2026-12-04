@@ -142,6 +142,10 @@ def _deck(source: Source, targets: list[dict]) -> dict:
                 option.pop("opens",None)
         if not data.get("needs_words"):
             data.pop("needs_words",None)
+        # Narration in cues: each a beat lighting the objects it names.
+        cues=data.pop("narration",None)
+        if cues:
+            data["beats"]=[{"say":cue["say"],"targets":[selectors[t] for t in cue["focus"]]} for cue in cues]
         decisions.append(data)
     return {"name":doc.id,"title":doc.title,"purpose":doc.purpose,"conclusion":doc.conclusion,
             **({"language":doc.language} if doc.language else {}),"slides":slides,"decisions":decisions}

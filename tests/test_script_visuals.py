@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 
+import pytest
 import yaml
 
 from jarvis import make_package as mp, package_evidence as pe, package_script as script_
@@ -775,14 +776,123 @@ def test_a_script_cue_lighting_a_part_the_slide_lacks_is_refused():
                             ["ready-to-share"]) == []
 
 
-def test_a_decision_slide_s_cues_are_said_as_its_one_say():
+def _decision_in_cues() -> dict:
+    """package-d30a2ddeb9cb run-4's decision slide, made general: a
+    comparison and a hold notice beside the options, its narration three
+    cues, the first two lighting the comparison's row, the last the notice."""
     slide = _slide_saying_more_than_it_shows()
     slide["decision"] = {"id": "ready", "question": "Release it?", "options": [
         {"id": "yes", "name": "Yes", "says": "Release."},
         {"id": "no", "name": "No", "says": "Wait."}]}
     slide["narration"] = [{"say": "Here is the flow.", "focus": ["personal-plan-v1"]},
-                          {"say": "Release it?", "focus": ["personal-plan-v2"]}]
-    assert sv.Built(slide).decision_part()["say"] == "Here is the flow. Release it?"
+                          {"say": "Release it, or say what to change.",
+                           "focus": ["personal-plan-v1-policy", "personal-plan-v1-tools"]},
+                          {"say": "Until you answer, it waits.", "focus": ["personal-plan-v2"]}]
+    return slide
+
+
+def test_a_decision_slide_s_cues_light_what_it_shows_one_by_one():
+    # Owner-approved narration as cues (2026-12-03) extended to decision
+    # slides: each cue is said as its own beat, lighting the objects or the
+    # parts it names, never joined into one say lighting nothing.
+    part = sv.Built(_decision_in_cues()).decision_part()
+    assert "say" not in part
+    assert part["narration"] == [
+        {"id": "personal-plan-say-1", "say": "Here is the flow.", "focus": ["personal-plan-v1"]},
+        {"id": "personal-plan-say-2", "say": "Release it, or say what to change.",
+         "focus": ["personal-plan-v1-policy", "personal-plan-v1-tools"]},
+        {"id": "personal-plan-say-3", "say": "Until you answer, it waits.",
+         "focus": ["personal-plan-v2"]}]
+    # One stretch of words is still the decision's one say.
+    one = _decision_in_cues()
+    one["narration"] = "Here is the flow. Release it?"
+    assert sv.Built(one).decision_part()["say"] == "Here is the flow. Release it?"
+    assert "narration" not in sv.Built(one).decision_part()
+
+
+def test_a_decision_s_cues_are_built_lit_and_told_in_turn(tmp_path):
+    from jarvis import decision_package as dp, package_deck, presentation_proof as pp
+    from jarvis.presentation import compile_deck
+    script = {"version": "script/1", "slides": [_decision_in_cues()]}
+    built = sv.built_slides(script)
+    deck = _deck_with(built)
+    deck["slides"] = [{"id": "personal-plan", "type": "decision", "decision": "ready"}]
+    deck["decisions"] = [{"id": "ready", "question": "?", "recommended": "yes",
+                          "reason": "It is ready.", "text_only": "Two ways of working.",
+                          "options": [{"id": "yes", "name": "-", "says": "-"},
+                                      {"id": "no", "name": "-", "says": "-"}]}]
+    applied = sv.apply(deck, script)
+    decision = applied["decisions"][0]
+    assert "say" not in decision and [c["id"] for c in decision["narration"]] == [
+        "personal-plan-say-1", "personal-plan-say-2", "personal-plan-say-3"]
+    assert package_deck.script_problems(script, applied) == []
+    # An edit of a cue's words is an edit of that cue in the script; one
+    # lighting another part is the script slide's own change.
+    edited = copy.deepcopy(applied)
+    edited["decisions"][0]["narration"][2]["say"] = "Until you answer, nothing goes out."
+    edits, why = sv.script_edits(script, edited)
+    assert why == [] and [(e["field"], e["new"]) for e in edits] == [
+        ("narration[2].say", "Until you answer, nothing goes out.")]
+    relit = copy.deepcopy(applied)
+    relit["decisions"][0]["narration"][2]["focus"] = ["personal-plan-v1"]
+    assert any("the decision's narration" in w for w in sv.script_edits(script, relit)[1])
+    # Built: each cue is a beat after the question, lighting its parts, and
+    # no request to choose is added after them.
+    folder = tmp_path / "deck"
+    folder.mkdir()
+    script_.write(tmp_path / "script.yaml", script)
+    (folder / "presentation.yaml").write_text(yaml.safe_dump(
+        json.loads(json.dumps(applied)), sort_keys=False, allow_unicode=True), encoding="utf-8")
+    made = compile_deck(folder / "presentation.yaml", tmp_path / "out")
+    story = json.loads((made.package_source / "story.json").read_text())
+    [asked] = [s for s in story["slides"] if s.get("waits") == "ready"]
+    assert [b["say"] for b in asked["beats"]] == [
+        "Decision 1 of 1: Release it?", "Here is the flow.",
+        "Release it, or say what to change.", "Until you answer, it waits."]
+    assert [b["targets"] for b in asked["beats"][1:]] == [
+        ["#presentation-main-personal-plan-v1"],
+        ["#presentation-main-personal-plan-v1-policy", "#presentation-main-personal-plan-v1-tools"],
+        ["#presentation-main-personal-plan-v2"]]
+    assert dp.builder().ASK["en"] not in [b["say"] for b in asked["beats"]]
+    # The reviewers see what each cue lights and that nothing is left unlit.
+    proof = json.loads((made.package_source / pp.PROOF_FILE).read_text())
+    [ask] = [s for s in proof["slides"] if s["type"] == "decision"]
+    facts = ask["narration_facts"]
+    assert [[t["id"] for t in c["lights"]] for c in facts["cues"]] == [
+        [], ["personal-plan-v1"], ["personal-plan-v1-policy", "personal-plan-v1-tools"],
+        ["personal-plan-v2"]]
+    assert facts["not_lit"] == []
+    assert [c.get("focus") for c in ask["narration"]][1:] == \
+        [c["focus"] for c in decision["narration"]]
+
+
+def test_a_decision_s_cue_lights_only_what_it_shows(tmp_path):
+    from jarvis.presentation_source import DeckCompileError
+    script = {"version": "script/1", "slides": [_decision_in_cues()]}
+    deck = _deck_with(sv.built_slides(script))
+    deck["slides"] = [{"id": "personal-plan", "type": "decision", "decision": "ready"}]
+    deck["decisions"] = [{"id": "ready", "question": "?", "recommended": "yes",
+                          "reason": "It is ready.", "text_only": "Two ways of working.",
+                          "options": [{"id": "yes", "name": "-", "says": "-"},
+                                      {"id": "no", "name": "-", "says": "-"}]}]
+    applied = sv.apply(deck, script)
+    script_.write(tmp_path / "script.yaml", script)
+
+    def read(change):
+        source = copy.deepcopy(applied)
+        change(source["decisions"][0])
+        folder = tmp_path / f"try-{len(list(tmp_path.iterdir()))}"
+        folder.mkdir()
+        (folder / "presentation.yaml").write_text(yaml.safe_dump(
+            json.loads(json.dumps(source)), sort_keys=False, allow_unicode=True),
+            encoding="utf-8")
+        return read_source(folder / "presentation.yaml")
+
+    read(lambda d: None)
+    with pytest.raises(DeckCompileError, match="not one of the objects this decision shows"):
+        read(lambda d: d["narration"][0].update(focus=["yes"]))
+    with pytest.raises(DeckCompileError, match="never both"):
+        read(lambda d: d.update(say="Choose."))
 
 
 def test_the_reviewers_get_the_facts_of_a_slide_saying_more_than_it_shows():

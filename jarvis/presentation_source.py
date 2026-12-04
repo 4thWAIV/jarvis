@@ -407,6 +407,17 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
                                 f"one's slot is {SHOWN_SLOT!r}.", member=obj.id)
                 visible.add(obj.id)
                 object_semantics(obj, box, visible)
+        if decision.narration and decision.say:
+            source.fail("schema", "A decision's narration is its `say` or its cues "
+                        "(`narration`), never both.", member=decision.id)
+        shown = visible if decision.objects else set()
+        for cue in decision.narration:
+            if len(set(cue.focus)) != len(cue.focus):
+                source.fail("reference", "Cue focus contains duplicate targets.", member=cue.id)
+            for target in cue.focus:
+                if target not in shown:
+                    source.fail("reference", f"Target {target!r} is not one of the objects this "
+                                f"decision shows or their parts.", member=cue.id)
         for field, role in (("picture", "context"), ("compare", "compare")):
             asset = getattr(decision, field)
             if asset is None:

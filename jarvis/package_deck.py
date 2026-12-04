@@ -600,7 +600,9 @@ def script_problems(script: dict, deck: dict) -> list[str]:
         drawn = " ".join(run.get("text", "") for obj in objects or []
                          for para in obj.get("paragraphs") or []
                          for run in para.get("runs") or [] if run.get("emphasis") == HIS_WORDS)
-        said = (decision or {}).get("say") or "" if decision is not None else \
+        said = ((decision or {}).get("say") or
+                " ".join(c.get("say", "") for c in (decision or {}).get("narration") or [])) \
+            if decision is not None else \
             " ".join(c.get("say", "") for c in slide.get("narration") or [])
         words = _words(quote["text"])
         if not _within(words, _words(drawn)):
