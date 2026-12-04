@@ -847,9 +847,9 @@ def test_a_decision_s_cues_are_built_lit_and_told_in_turn(tmp_path):
     story = json.loads((made.package_source / "story.json").read_text())
     [asked] = [s for s in story["slides"] if s.get("waits") == "ready"]
     assert [b["say"] for b in asked["beats"]] == [
-        "Release it?", "Here is the flow.",
+        "Here is the flow.",
         "Release it, or say what to change.", "Until you answer, it waits."]
-    assert [b["targets"] for b in asked["beats"][1:]] == [
+    assert [b["targets"] for b in asked["beats"]] == [
         ["#presentation-main-personal-plan-v1"],
         ["#presentation-main-personal-plan-v1-policy", "#presentation-main-personal-plan-v1-tools"],
         ["#presentation-main-personal-plan-v2"]]
@@ -859,10 +859,10 @@ def test_a_decision_s_cues_are_built_lit_and_told_in_turn(tmp_path):
     [ask] = [s for s in proof["slides"] if s["type"] == "decision"]
     facts = ask["narration_facts"]
     assert [[t["id"] for t in c["lights"]] for c in facts["cues"]] == [
-        [], ["personal-plan-v1"], ["personal-plan-v1-policy", "personal-plan-v1-tools"],
+        ["personal-plan-v1"], ["personal-plan-v1-policy", "personal-plan-v1-tools"],
         ["personal-plan-v2"]]
     assert facts["not_lit"] == []
-    assert [c.get("focus") for c in ask["narration"]][1:] == \
+    assert [c.get("focus") for c in ask["narration"]] == \
         [c["focus"] for c in decision["narration"]]
 
 

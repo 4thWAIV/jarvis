@@ -199,25 +199,26 @@ def story(deck: dict) -> dict:
             d = by_id[s["decision"]]
             k = decisions.index(d) + 1
             rec = next(o for o in d["options"] if o["id"] == d["recommended"])
-            # The count is said only when there are several to count.
-            count = f"Decision {k} of {len(decisions)}: " if len(decisions) > 1 else ""
-            beats = [
-                {"say": f"{count}{spoken(d['question'])}",
-                 "actions": [go], "targets": [f"#d-{d['id']} .question"]},
-            ]
-            if d.get("beats"):
-                # Its narration in cues, each lighting what it talks about.
-                beats += [{"say": spoken(b["say"]), "targets": list(b.get("targets") or [])}
-                          for b in d["beats"]]
+            if d.get("beats") or d.get("say"):
+                # A decision with its own narration asks in it: nothing is
+                # read before it and nothing asked after it.
+                beats = ([{"say": spoken(b["say"]), "targets": list(b.get("targets") or [])}
+                          for b in d["beats"]] if d.get("beats") else
+                         [{"say": spoken(d["say"]),
+                           "targets": [f"#d-{d['id']} .shown" if d.get("objects")
+                                       else f"#opt-{d['id']}-{rec['id']}"]}])
+                beats[0]["actions"] = [go]
             else:
-                # What JARVIS says over it lights what the slide shows
-                # beside its words (its objects), else the recommended option.
-                beats.append({"say": spoken(d.get("say") or
-                                            f"I recommend {rec['name']}. {d['reason']}"),
-                              "targets": [f"#d-{d['id']} .shown" if d.get("objects")
-                                          else f"#opt-{d['id']}-{rec['id']}"]})
-            if not d.get("say") and not d.get("beats"):
-                beats.append({"say": ask, "targets": [f"#d-{d['id']} .options"]})
+                # The count is said only when there are several to count.
+                count = f"Decision {k} of {len(decisions)}: " if len(decisions) > 1 else ""
+                beats = [
+                    {"say": f"{count}{spoken(d['question'])}",
+                     "actions": [go], "targets": [f"#d-{d['id']} .question"]},
+                    {"say": spoken(f"I recommend {rec['name']}. {d['reason']}"),
+                     "targets": [f"#d-{d['id']} .shown" if d.get("objects")
+                                 else f"#opt-{d['id']}-{rec['id']}"]},
+                    {"say": ask, "targets": [f"#d-{d['id']} .options"]},
+                ]
             slide = {"title": d.get("short") or d["id"], "target": f"#d-{d['id']}",
                      "waits": d["id"], "beats": beats}
             if d["id"] in opened:

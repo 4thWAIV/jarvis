@@ -383,13 +383,14 @@ def _story_of(story: dict | None, decision: str) -> list[dict]:
 
 def _decision_said(story: dict | None, decision) -> list[dict]:
     """What JARVIS says on a decision's slide, each beat as a cue: its
-    question read, then its narration, its own cues with the parts each
-    lights where it has them (`Decision.narration`, told as the beats after
-    the question), and anything the story adds after them."""
+    narration, its own cues with the parts each lights where it has them
+    (`Decision.narration`, told as its beats with nothing read before
+    them), else its question read, the recommendation and the request to
+    choose the story adds."""
     beats = _story_of(story, decision.id) or [{"say": decision.say or ""}]
     cues = [{"id": c.id, "say": c.say, "focus": list(c.focus)} for c in decision.narration]
-    if cues and len(beats) >= 1 + len(cues):
-        return beats[:1] + cues + beats[1 + len(cues):]
+    if cues and len(beats) >= len(cues):
+        return cues + beats[len(cues):]
     return beats
 
 

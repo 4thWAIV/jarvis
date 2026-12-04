@@ -380,7 +380,9 @@ def test_a_decision_s_own_narration_asks_without_a_second_request_to_choose():
                                    "I'll book it.")
     told = {s.get("waits"): s for s in builder.story(deck)["slides"] if s.get("waits")}
     said = [b["say"] for b in told["where"]["beats"]]
-    assert said == ["Decision 1 of 2: Where do we eat?", deck["decisions"][0]["say"]]
+    # package-75c47b91ec40 run-3: the question read before a narration that
+    # asks it was heard twice too; nothing is read before it either.
+    assert said == [deck["decisions"][0]["say"]]
     assert builder.ASK["en"] not in said
     plain = [b["say"] for b in told["when"]["beats"]]
     assert plain == ["Decision 2 of 2: What time?",
