@@ -366,3 +366,23 @@ def test_a_signature_covers_every_file_and_names_what_it_vouches_for(tmp_path):
     with zipfile.ZipFile(plain, "w") as z:
         z.writestr("package.json", "{}")
     assert not decision_stamp.is_decision_package(plain), "only decision packages"
+
+
+def test_a_decision_s_own_narration_asks_without_a_second_request_to_choose():
+    # package-d30a2ddeb9cb run-4: after the question and the decision's
+    # narration (its say, the script slide's), JARVIS added "Which do you
+    # choose? Press Choose on one, or tell me.", and every reviewer heard
+    # the request to choose made twice. A decision with narration of its
+    # own asks in it; one with none still gets JARVIS's request.
+    builder = dp.builder()
+    deck = small_deck()
+    deck["decisions"][0]["say"] = ("I'd eat in. If you'd rather go out, say where and "
+                                   "I'll book it.")
+    told = {s.get("waits"): s for s in builder.story(deck)["slides"] if s.get("waits")}
+    said = [b["say"] for b in told["where"]["beats"]]
+    assert said == ["Decision 1 of 2: Where do we eat?", deck["decisions"][0]["say"]]
+    assert builder.ASK["en"] not in said
+    plain = [b["say"] for b in told["when"]["beats"]]
+    assert plain == ["Decision 2 of 2: What time?",
+                     "I recommend Noon. The afternoon stays free.", builder.ASK["en"]]
+    assert told["when"]["beats"][-1]["targets"] == ["#d-when .options"]

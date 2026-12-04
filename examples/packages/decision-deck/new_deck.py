@@ -162,7 +162,11 @@ def pages(deck: dict) -> list[dict]:
     return out
 
 
-# What JARVIS asks at the end of every decision slide, before it waits.
+# What JARVIS asks at the end of a decision slide with no narration of its
+# own, before it waits. A decision whose `say` is its narration (a package
+# run's: its script slide's) asks in its own words after its question is
+# read, so nothing is added to it (package-d30a2ddeb9cb run-4: every
+# reviewer heard the request to choose made twice).
 ASK = {"en": "Which do you choose? Press Choose on one, or tell me.",
        "es": "¿Cuál elige? Pulse el botón de una, o dígamelo."}
 
@@ -179,7 +183,8 @@ def parents(deck: dict) -> dict:
 
 def story(deck: dict) -> dict:
     """The story JARVIS tells over the deck: one decision at a time. Each
-    decision slide is explained, then asks, then waits (`waits`) until
+    decision slide is explained, then asks (in its own narration, else
+    JARVIS's ASK), then waits (`waits`) until
     results/decisions.json has its answer; a child question is asked only
     once its parent has an answer that opens it (`asks_when`). A
     presentation (no decisions) is told straight through."""
@@ -202,8 +207,9 @@ def story(deck: dict) -> dict:
                 {"say": spoken(d.get("say") or f"I recommend {rec['name']}. {d['reason']}"),
                  "targets": [f"#d-{d['id']} .shown" if d.get("objects")
                              else f"#opt-{d['id']}-{rec['id']}"]},
-                {"say": ask, "targets": [f"#d-{d['id']} .options"]},
             ]
+            if not d.get("say"):
+                beats.append({"say": ask, "targets": [f"#d-{d['id']} .options"]})
             slide = {"title": d.get("short") or d["id"], "target": f"#d-{d['id']}",
                      "waits": d["id"], "beats": beats}
             if d["id"] in opened:
