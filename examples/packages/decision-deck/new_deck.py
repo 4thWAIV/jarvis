@@ -199,8 +199,10 @@ def story(deck: dict) -> dict:
             d = by_id[s["decision"]]
             k = decisions.index(d) + 1
             rec = next(o for o in d["options"] if o["id"] == d["recommended"])
+            # The count is said only when there are several to count.
+            count = f"Decision {k} of {len(decisions)}: " if len(decisions) > 1 else ""
             beats = [
-                {"say": f"Decision {k} of {len(decisions)}: {spoken(d['question'])}",
+                {"say": f"{count}{spoken(d['question'])}",
                  "actions": [go], "targets": [f"#d-{d['id']} .question"]},
             ]
             if d.get("beats"):

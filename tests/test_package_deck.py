@@ -206,7 +206,7 @@ def test_the_deck_is_written_built_proven_and_compared_with_the_script(marked, d
     assert layout[-1]["text_px_range"]["question"] == {"smallest": [13.0, 58.7],
                                                         "largest": [18.3, 64.0]}
     assert layout[-1]["text_px_range"]["says"]["smallest"][0] >= 13
-    assert layout[-1]["narration"][0]["say"] == "Decision 1 of 1: Where do we eat on Friday?"
+    assert layout[-1]["narration"][0]["say"] == "Where do we eat on Friday?"
     # The same owners and the editor reviewed it in parallel, each signing
     # off each of the deck's questions; the author never on its own deck.
     after = [m["from"] for m in review["conversation"][review["conversation"].index(turn) + 1:]]

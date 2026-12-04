@@ -847,7 +847,7 @@ def test_a_decision_s_cues_are_built_lit_and_told_in_turn(tmp_path):
     story = json.loads((made.package_source / "story.json").read_text())
     [asked] = [s for s in story["slides"] if s.get("waits") == "ready"]
     assert [b["say"] for b in asked["beats"]] == [
-        "Decision 1 of 1: Release it?", "Here is the flow.",
+        "Release it?", "Here is the flow.",
         "Release it, or say what to change.", "Until you answer, it waits."]
     assert [b["targets"] for b in asked["beats"][1:]] == [
         ["#presentation-main-personal-plan-v1"],
