@@ -1889,10 +1889,24 @@ it for every briefing, which it refuses.
 The Error state (design: deliver `error_state`): a run that cannot go on
 (a sender that does not answer within `SENDER_WAIT_SEC`, 2 hours, swept by
 `package_jobs.overdue`; a step's `Blocked`; a step that fails; a run whose
-process ended; a run queued, by its request or the sender's answer, by a
-server that stopped before starting its process, `queued_by` not this
-server's `records_move.BOOT`) is `error`, with the step, the reason in plain words, what
-was tried and what would fix it (`package_jobs.error`). The server's look
+process keeps ending with no step finished, `RESTARTS_WITHOUT_PROGRESS`
+(3) automatic resumes in a row; a server that stopped while delivering an
+approved package) is `error`, with the step, the reason in plain words, what
+was tried and what would fix it (`package_jobs.error`). Nothing else is an
+Error (Tim 2026-12-03: "Nothing goes to Error that need not; Error only for
+a real error."): a run queued by a server that has since stopped
+(`queued_by` not this server's `records_move.BOOT`, no process) is taken
+over by this one (`package_jobs.take_over`) and starts in its turn, oldest
+first (`start_next`, `RUNS_AT_ONCE`); a run whose process is gone with no
+error recorded by its step (JARVIS restarted, or the process was killed or
+told to exit with it; a step that raises records its Error, a stopped
+process does not) is resumed (`package_jobs.resume_after_restart`): the
+SAME job and run queued again, `resumed` counted, its `done` steps carried
+forward and the step cache reusing every finished unit, timing.json's
+`resumes` entry and the step run again carrying `why` `restart`
+(`run_report.carried`, `run_report.step`), nobody told; `restarts` counts
+the resumes since a step last finished. A run waiting on its sender has no
+process and is left as it is. The server's look
 (`_watch_package_jobs`, every `PACKAGE_JOBS_LOOK_SEC`) tells everyone once
 (`server._package_job_errored`, `told`): the Work item is set to Error
 (`work_store.ERROR_RAISED` naming the run, `package_run`), which is Tim's

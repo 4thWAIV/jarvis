@@ -542,11 +542,12 @@ def test_a_closed_work_item_s_error_is_a_message_to_tim(wired, tmp_path, spawned
     assert pj.get(job)["told"] is True
 
 
-def test_a_run_its_server_never_started_is_in_error(wired, tmp_path, spawned, monkeypatch):
+def test_a_run_queued_by_an_earlier_server_takes_its_turn_and_is_never_in_error(
+        wired, tmp_path, spawned, monkeypatch):
     """Queued with no process, by a server that has since stopped (between
-    taking the request, or the sender's answer, and starting the run):
-    nothing will start it, so it is in Error and everyone is told. One the
-    server running now queued is its own to start, and left alone."""
+    taking the request, or behind another run, and starting the run): the
+    owner's decision of 2026-12-03, it survives the restart and starts in
+    its turn under the new server, never in Error, and nobody is told."""
     server, *_, home = wired
     client = TestClient(server.app)
     agent = Agent(home, PLAN).onboarded()
@@ -557,15 +558,37 @@ def test_a_run_its_server_never_started_is_in_error(wired, tmp_path, spawned, mo
     assert doc["pid"] is None
     assert pj.overdue() == [], "this server queued it; it is about to start it"
     monkeypatch.setattr(pj, "_this_server", lambda: "a later server")
-    [moved] = pj.overdue()
-    assert moved["id"] == doc["id"] and moved["state"] == pj.ERROR
-    assert "before starting the run's process" in moved["error"]["reason"]
+    assert pj.waiting_for_a_turn() == [], "not yet this server's"
+    assert pj.overdue() == [], "never in Error for a restart"
+    after = pj.get(doc["id"])
+    assert (after["state"], after["queued_by"], after["error"]) == (pj.QUEUED, "a later server",
+                                                                    None)
+    monkeypatch.setattr(pj, "SPAWN", lambda d: (spawned.append(d["id"]), 4343)[1])
     server._look_after_package_jobs()
-    assert pj.get(doc["id"])["told"] is True
+    assert spawned == [doc["id"]] and pj.get(doc["id"])["pid"] == 4343, "started in its turn"
+    assert pj.get(doc["id"])["told"] is None, "nobody is told"
 
 
-def test_an_answered_job_its_server_never_started_is_in_error(wired, tmp_path, spawned,
-                                                              monkeypatch):
+def test_runs_queued_by_an_earlier_server_start_oldest_first_one_at_a_time(
+        tmp_path, spawned, monkeypatch):
+    running = {}
+    monkeypatch.setattr(pj, "_alive", lambda pid: pid in running.values())
+    pids = iter(range(7000, 7100))
+    monkeypatch.setattr(pj, "SPAWN", lambda doc: (spawned.append(doc["id"]), running.setdefault(
+        doc["id"], next(pids)))[1])
+    request = pr.check(handoff(tmp_path))
+    docs = [pj.accept(request, session=PLAN, general=True) for _ in range(3)]
+    monkeypatch.setattr(pj, "_this_server", lambda: "a later server")
+    assert pj.overdue() == []
+    assert [d["id"] for d in pj.start_next()] == [docs[0]["id"]], "the oldest first"
+    assert pj.start_next() == [], "one at a time"
+    del running[docs[0]["id"]]
+    pj._change(docs[0]["id"], "delivered", lambda d: d.update(state=pj.DELIVERED, pid=None))
+    assert [d["id"] for d in pj.start_next()] == [docs[1]["id"]]
+
+
+def test_an_answered_job_its_server_never_started_takes_its_turn(wired, tmp_path, spawned,
+                                                                 monkeypatch):
     server, *_, home = wired
     client = TestClient(server.app)
     agent = Agent(home, PLAN).onboarded()
@@ -575,8 +598,24 @@ def test_an_answered_job_its_server_never_started_is_in_error(wired, tmp_path, s
     assert (doc["state"], doc["pid"]) == (pj.QUEUED, None)
     assert pj.overdue() == []
     monkeypatch.setattr(pj, "_this_server", lambda: "a later server")
-    [moved] = pj.overdue()
-    assert moved["id"] == job and moved["state"] == pj.ERROR
+    assert pj.overdue() == []
+    assert [d["id"] for d in pj.waiting_for_a_turn()] == [job]
+
+
+def test_a_job_waiting_on_its_sender_is_left_alone_across_a_restart(wired, tmp_path, spawned,
+                                                                    monkeypatch):
+    server, *_, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    job = ask(client, agent, {"handoff": handoff(tmp_path)}).json()["job"]
+    pj._change(job, "swarm", lambda d: d.update(step="swarm", state=pj.RUNNING))
+    pj.ask(job, [{"id": "which", "question": "Which one?"}])
+    before = pj.get(job)
+    monkeypatch.setattr(pj, "_this_server", lambda: "a later server")
+    monkeypatch.setattr(pj, "_alive", lambda pid: False)
+    assert pj.overdue() == [] and pj.start_next() == []
+    after = pj.get(job)
+    assert after["state"] == pj.WAITING and after.get("resumed") == before.get("resumed")
 
 
 def test_a_sender_that_does_not_answer_in_two_hours_puts_the_job_in_error(wired, tmp_path,
@@ -632,14 +671,100 @@ def test_a_run_whose_process_cannot_start_is_in_error(wired, tmp_path, monkeypat
     assert doc["state"] == pj.ERROR and "no such interpreter" in doc["error"]["reason"]
 
 
-def test_a_run_whose_process_ended_is_in_error(wired, tmp_path, spawned, monkeypatch):
+def test_a_run_whose_process_is_gone_is_resumed_from_its_step_not_put_in_error(
+        wired, tmp_path, spawned, monkeypatch):
+    """JARVIS restarted, or the run's process was killed with it: its step
+    recorded no error, so the SAME job and run is queued again and goes on
+    from the step it was in, its done steps carried forward, counted
+    `resumed`, and timing.json says it resumed after a restart. Nobody is
+    told."""
+    server, _hints, store, _folder, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    job = ask(client, agent, {"handoff": handoff(tmp_path)}).json()["job"]
+    pj._change(job, "killed in mark", lambda d: d.update(
+        state=pj.RUNNING, step="mark", done=["gather"], pid=4242))
+    monkeypatch.setattr(pj, "_alive", lambda pid: False)
+    monkeypatch.setattr(pj, "_this_server", lambda: "a later server")
+    assert pj.overdue() == []
+    doc = pj.get(job)
+    assert (doc["state"], doc["pid"], doc["queued_by"]) == (pj.QUEUED, None, "a later server")
+    assert doc["done"] == ["gather"] and doc["resumed"] == 1 and doc["error"] is None
+    assert doc["resume"]["why"] == pj.RESTART and doc["resume"]["step"] == "mark"
+    assert doc["run"] == "run-1" and len(pj.runs_of(doc["package"])) == 1, "the same run"
+    server._look_after_package_jobs()
+    assert pj.get(job)["told"] is None and store.get("package_job", job) is None
+    ran = []
+    for step in pj.STEPS:
+        monkeypatch.setitem(pj.PRODUCERS, step, f"{__name__}:gather_done")
+    monkeypatch.setattr(pj, "_producer", lambda step: (lambda d, s=step: ran.append(s)))
+    monkeypatch.setattr(pj, "_quality_report", lambda doc: None)
+    pj.run(job)
+    assert ran[0] == "mark" and "gather" not in ran, "done steps are carried forward"
+    assert pj.get(job)["resume"] is None
+    timing = json.loads((Path(doc["folder"]) / "timing.json").read_text())
+    [resume] = timing["resumes"]
+    assert resume["why"] == pj.RESTART and resume["step"] == "mark"
+    assert resume["carried_forward"] == ["gather"]
+    mark = next(s for s in timing["steps"] if s["step"] == "mark")
+    assert mark["resumed"] is True and mark["why"] == pj.RESTART
+
+
+def test_a_step_that_failed_is_still_in_error_and_never_resumed(wired, tmp_path, spawned,
+                                                                monkeypatch):
+    server, *_, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    job = ask(client, agent, {"handoff": handoff(tmp_path)}).json()["job"]
+    monkeypatch.setitem(pj.PRODUCERS, "gather", f"{__name__}:gather_failing")
+    assert pj.run(job) == 1
+    monkeypatch.setattr(pj, "_alive", lambda pid: False)
+    assert pj.overdue() == []
+    doc = pj.get(job)
+    assert doc["state"] == pj.ERROR and "the manifest had no rows" in doc["error"]["reason"]
+    assert not doc.get("resumed")
+
+
+def test_a_run_that_keeps_dying_with_no_step_finished_ends_in_error(wired, tmp_path, spawned,
+                                                                    monkeypatch):
     server, *_, home = wired
     client = TestClient(server.app)
     agent = Agent(home, PLAN).onboarded()
     job = ask(client, agent, {"handoff": handoff(tmp_path)}).json()["job"]
     monkeypatch.setattr(pj, "_alive", lambda pid: False)
-    [moved] = pj.overdue()
-    assert moved["id"] == job and "ended without finishing" in moved["error"]["reason"]
+
+    def dies(done=("gather",)):
+        pj._change(job, "started and died", lambda d: d.update(
+            state=pj.RUNNING, step="mark", done=list(done), pid=4242))
+        return pj.overdue()
+    assert pj.RESTARTS_WITHOUT_PROGRESS == 3
+    for n in range(1, pj.RESTARTS_WITHOUT_PROGRESS + 1):
+        assert dies() == [] and pj.get(job)["restarts"]["count"] == n
+    # A step finished since: progress, so it counts from one again.
+    assert dies(("gather", "mark")) == [] and pj.get(job)["restarts"]["count"] == 1
+    for n in range(2, pj.RESTARTS_WITHOUT_PROGRESS + 1):
+        assert dies(("gather", "mark")) == []
+    [moved] = dies(("gather", "mark"))
+    assert moved["id"] == job and moved["state"] == pj.ERROR
+    assert "without finishing a step" in moved["error"]["reason"]
+    assert moved["resumed"] == 2 * pj.RESTARTS_WITHOUT_PROGRESS
+
+
+def test_a_run_process_stopped_by_an_exit_records_no_error(wired, tmp_path, spawned,
+                                                           monkeypatch):
+    """The process told to exit is not the step failing: no Error is
+    recorded, and the look resumes it."""
+    server, *_, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    job = ask(client, agent, {"handoff": handoff(tmp_path)}).json()["job"]
+    monkeypatch.setattr(pj, "_producer", lambda step: (lambda d: (_ for _ in ()).throw(
+        SystemExit(0))))
+    with pytest.raises(SystemExit):
+        pj.run(job)
+    assert pj.get(job)["state"] == pj.RUNNING and pj.get(job)["error"] is None
+    monkeypatch.setattr(pj, "_alive", lambda pid: False)
+    assert pj.overdue() == [] and pj.get(job)["state"] == pj.QUEUED
 
 
 # -- the sender's side ------------------------------------------------------------------

@@ -320,9 +320,11 @@ def _stages(folder: Path) -> list[dict]:
 
 
 @contextlib.contextmanager
-def step(doc: dict, name: str) -> Iterator[None]:
+def step(doc: dict, name: str, why: str = "") -> Iterator[None]:
     """A step of the run, timed, every call made meanwhile kept with it;
-    written into the run's timing.json when it ends, however it ends."""
+    written into the run's timing.json when it ends, however it ends. `why`
+    says the step is run again after the run's process was gone (`restart`,
+    package_jobs.resume_after_restart): the entry is `resumed`, with it."""
     global _current
     folder = Path(doc["folder"])
     entry = _Step(name, doc)
@@ -342,10 +344,13 @@ def step(doc: dict, name: str) -> Iterator[None]:
             body = _read(path) or {"job": doc.get("id"), "package": doc.get("package"),
                                    "run": doc.get("run"), "work": doc.get("work"),
                                    "steps": []}
-            resumed = any(s.get("step") == name for s in body["steps"])
+            resumed = bool(why) or any(s.get("step") == name for s in body["steps"])
             ended = time.time()
-            body["steps"].append(step_entry(entry, ended, outcome, resumed,
-                                            _searches(folder, entry.began, ended)))
+            got = step_entry(entry, ended, outcome, resumed,
+                             _searches(folder, entry.began, ended))
+            if why:
+                got["why"] = why
+            body["steps"].append(got)
             body["stages"] = _stages(folder)
             body["sender"] = sender_waits(doc)
             body["totals"] = totals(body["steps"])
@@ -354,19 +359,27 @@ def step(doc: dict, name: str) -> Iterator[None]:
             log.warning("run_report: could not write the timing of %s", name, exc_info=True)
 
 
-def carried(doc: dict, steps: list[str]) -> None:
+def carried(doc: dict, steps: list[str], why: str = "", step: str = "") -> None:
     """The run goes on in a new process with these steps already done
     (the sender's change, its answers to findings or a correction took the
-    SAME run on from a later step): written into its timing.json as one
+    SAME run on from a later step; or, `why` `restart`, its process was
+    gone and JARVIS put it back to go on from `step`,
+    package_jobs.resume_after_restart): written into its timing.json as one
     `resumes` entry, so the report says which steps were carried forward,
-    never run again. The steps run now follow as entries of their own
-    (`resumed`, each with its units reused or computed)."""
+    never run again, and why. The steps run now follow as entries of their
+    own (`resumed`, each with its units reused or computed)."""
     try:
         path = Path(doc["folder"]) / TIMING
         body = _read(path)
         if not body:
-            return
-        body.setdefault("resumes", []).append({"at": time.time(), "carried_forward": steps})
+            if not why:
+                return
+            body = {"job": doc.get("id"), "package": doc.get("package"), "run": doc.get("run"),
+                    "work": doc.get("work"), "steps": []}
+        entry = {"at": time.time(), "carried_forward": steps}
+        if why:
+            entry.update(why=why, step=step)
+        body.setdefault("resumes", []).append(entry)
         _write(path, body)
     except Exception:  # noqa: BLE001 - the report never stops the run
         log.warning("run_report: could not note the steps carried forward", exc_info=True)

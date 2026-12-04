@@ -63,10 +63,16 @@ asked again after an Error adds none, so it reuses everything up to the
 step that stopped. A sender
 that does not answer within
 SENDER_WAIT_SEC, a step that cannot go on (Blocked), a step that fails
-unexpectedly, and a run whose process ended without finishing it, each put
-the job in ERROR with the step, the reason in plain words, what was tried
-and what would fix it (`error`). The server then tells everyone
-(server._package_job_errored): the Work item goes to Error, else Tim gets a
+unexpectedly, and a run whose process keeps ending with no step finished
+(RESTARTS_WITHOUT_PROGRESS), each put the job in ERROR with the step, the
+reason in plain words, what was tried and what would fix it (`error`).
+Nothing else is an Error (the owner, 2026-12-03: "Error only for a real
+error"): a run queued by a server that has since stopped takes its turn
+under this one, and a run whose process is gone with no error recorded by
+its step (JARVIS restarted, or the process was killed with it) is queued
+again and goes on from the step it was in, its done steps carried forward
+and the step cache reusing every finished unit (`resume_after_restart`).
+The server then tells everyone (server._package_job_errored): the Work item goes to Error, else Tim gets a
 message; JARVIS has an update; the asking agent gets a message from JARVIS
 in its session saying it all, and reads the same on its job (`status`).
 """
@@ -810,11 +816,78 @@ def _alive(pid) -> bool:
     return True
 
 
+RESTARTS_WITHOUT_PROGRESS = 3
+"""How many times in a row a run whose process is gone is resumed by itself
+with no step finished since the resume before. Its process ending once more
+after that is an Error saying so, so a run that dies again and again in the
+same step never goes round for ever."""
+
+RESTART = "restart"
+"""Why a run went on in a new process when JARVIS put it back by itself: its
+process was gone (JARVIS restarted, or the process was killed with it)."""
+
+
+def take_over(doc: dict) -> dict:
+    """A run queued by a server that has since stopped, with no process yet:
+    this server takes it as its own, so it starts in its turn
+    (`start_next`, RUNS_AT_ONCE, oldest first) exactly as a run it queued
+    itself. Never an Error (the owner, 2026-12-03)."""
+    before = doc.get("queued_by")
+
+    def write(d):
+        if d["state"] != QUEUED or d.get("pid") or d.get("queued_by") == _this_server():
+            return False
+        d["queued_by"] = _this_server()
+    after = _change(doc["id"], "queued again", write)
+    log.info("package_jobs: job %s, queued by an earlier server (%s), takes its turn under "
+             "this one", doc["id"], before)
+    return after
+
+
+def resume_after_restart(doc: dict) -> dict:
+    """A run whose process is gone though its step recorded no error (JARVIS
+    restarted, or the run's process was killed with it): queued again by
+    this server, the SAME job and run, to go on from the step it was in.
+    Its done steps are carried forward (`run` skips them) and the step
+    cache reuses every unit already finished, as `carry_on` does; `resumed`
+    counts it, and `resume` tells the next process why, for its timing.json.
+    Nobody is told: it is no Error. RESTARTS_WITHOUT_PROGRESS times in a row
+    with no step finished in between, and the next time is an Error."""
+    step = doc.get("step") or STEPS[0]
+    before = doc.get("restarts") or {}
+    progressed = not before or bool(set(doc["done"]) - set(before.get("done") or []))
+    count = 1 if progressed else int(before.get("count") or 0) + 1
+    if count > RESTARTS_WITHOUT_PROGRESS:
+        return error(
+            doc["id"], step,
+            f"The run's process ended {count} times in a row in the {step} step without "
+            f"finishing a step, so JARVIS stopped putting it back.",
+            f"JARVIS resumed the run from the {step} step {count - 1} time(s) by itself "
+            f"(log: {doc['log']}).",
+            "Read the run's log for what ends the process; once it is fixed, a new run.")
+
+    def write(d):
+        if d["state"] not in GOING or not d.get("pid") or _alive(d["pid"]) or d.get("error"):
+            return False
+        d.update(state=QUEUED, pid=None, queued_by=_this_server(),
+                 resumed=int(d.get("resumed") or 0) + 1,
+                 restarts={"count": count, "done": list(d["done"]), "step": step,
+                           "at": time.time()},
+                 resume={"why": RESTART, "step": step, "at": time.time()})
+    after = _change(doc["id"], "resumed", write)
+    log.info("package_jobs: job %s's process %s is gone in the %s step; resumed from there "
+             "(%d in a row with no step finished)", doc["id"], doc.get("pid"), step, count)
+    return after
+
+
 def overdue(now: Optional[float] = None) -> list[dict]:
-    """Put in Error each job that cannot go on any more: its process ended
-    without finishing it, it was queued by a server that stopped before
-    starting its process (so nothing ever will), or its sender has not
-    answered within SENDER_WAIT_SEC. The jobs it put in Error."""
+    """Put in Error each job that cannot go on any more: its sender has not
+    answered within SENDER_WAIT_SEC, its process keeps ending with no step
+    finished (`resume_after_restart`), or the server stopped while
+    delivering it. A run queued by a server that has since stopped is
+    taken over (`take_over`) and a run whose process is gone with no error
+    recorded is resumed (`resume_after_restart`), never put in Error. The
+    jobs it put in Error."""
     now = time.time() if now is None else now
     moved = []
     for doc in _jobs([["state", "in", [QUEUED, RUNNING, WAITING]]]):
@@ -845,18 +918,12 @@ def overdue(now: Optional[float] = None) -> list[dict]:
                     "JARVIS was delivering the approved package to Tim's Inbox.",
                     "A new run of the package; JARVIS starts it."))
         elif not doc.get("pid"):
-            if doc.get("queued_by") != _this_server():
-                moved.append(error(
-                    doc["id"], step,
-                    "JARVIS stopped after taking the request and before starting the run's "
-                    "process, so nothing was running it.",
-                    f"JARVIS queued the run (job {doc['id']}) to start in its own process.",
-                    "A new run of the package; JARVIS starts it."))
+            if doc["state"] == QUEUED and doc.get("queued_by") != _this_server():
+                take_over(doc)
         elif not _alive(doc["pid"]):
-            moved.append(error(
-                doc["id"], step, "The run's process ended without finishing it.",
-                f"JARVIS ran the {step} step in its own process (log: {doc['log']}).",
-                "Read the run's log for the cause; once it is fixed, a new run."))
+            after = resume_after_restart(doc)
+            if after["state"] == ERROR:
+                moved.append(after)
     return moved
 
 
@@ -1052,12 +1119,14 @@ def run(job_id: str) -> int:
     if doc["state"] != QUEUED:
         print(f"Job {job_id} is {doc['state']}; nothing to run.")
         return 1
-    _change(job_id, RUNNING, lambda d: d.update(state=RUNNING, pid=os.getpid()))
+    resume = doc.get("resume") or {}
+    _change(job_id, RUNNING, lambda d: d.update(state=RUNNING, pid=os.getpid(), resume=None))
     step = doc.get("step") or STEPS[0]
     from jarvis import run_report
     _map_his_words(doc)
-    if doc["done"]:
-        run_report.carried(doc, list(doc["done"]))
+    if doc["done"] or resume:
+        run_report.carried(doc, list(doc["done"]), why=resume.get("why", ""),
+                           step=resume.get("step", ""))
     try:
         again = True
         while again:
@@ -1074,7 +1143,8 @@ def run(job_id: str) -> int:
                                   f"This JARVIS needs the {step} step; until then no package "
                                   f"can be made.")
                 try:
-                    with run_report.step(doc, step):
+                    with run_report.step(doc, step, why=(
+                            resume.get("why", "") if step == resume.get("step") else "")):
                         said = producer(get(job_id))
                 finally:
                     if step in REPORTED_AFTER:
@@ -1095,14 +1165,20 @@ def run(job_id: str) -> int:
                   exc_info=blocked)
         error(job_id, blocked.step, blocked.reason, blocked.tried, blocked.fix)
         return 1
-    except BaseException as failed:    # noqa: BLE001 - the job must end, whatever ended it
+    except Exception as failed:    # noqa: BLE001 - the job must end, whatever ended it
         log.error("the %s step failed", step, exc_info=failed)
         with contextlib.suppress(Exception):
             error(job_id, step, f"The {step} step failed: {type(failed).__name__}: {failed}",
                   f"JARVIS ran the {step} step (log: {doc['log']}).",
                   "Read the run's log for the cause; once it is fixed, a new run.")
-        if isinstance(failed, Exception):
-            return 1
+        return 1
+    except BaseException as stopped:
+        # The process itself was stopped (interrupted, or told to exit), not
+        # the step failing: no Error is recorded, so the server's look finds
+        # its process gone and resumes it from this step
+        # (`resume_after_restart`).
+        log.warning("the run's process was stopped in the %s step: %s", step,
+                    type(stopped).__name__)
         raise
 
 
