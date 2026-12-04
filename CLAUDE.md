@@ -2378,8 +2378,16 @@ slide's cues are its decision's cues, presentation/1 `Decision.narration`
 or their parts (presentation_source refuses any other target), told one
 beat each after its question (`presentation._deck` gives them to the shared
 deck as `beats`, new_deck.py `story`), their words edited as the script's
-`narration[n].say`; Tim 2026-12-03, narration-findings.md), the
-source path and position of every fact (`facts`), the questions it
+`narration[n].say`; Tim 2026-12-03, narration-findings.md; an SVG
+picture's drawn element with an id of lowercase letters, digits and hyphens
+is a part too, `<object>-<element id>` (`picture_proof.Picture.parts`, never
+a definition; a raster picture has none), the cue refused naming an id the
+file lacks (`cue_problems` through the script's `Sources`,
+`presentation_source._no_part`), and such an SVG drawn inline with its ids
+made its object's, `presentation-main-<object>-<id>`
+(`picture_proof.inline_svg`, `presentation._inline_pictures`, the proof's
+static checks kept), so the story helper rings the element's own box; Tim
+2026-12-04), the source path and position of every fact (`facts`), the questions it
 answers and the decision it asks if any. The script describes each slide
 and how it will look, with the information to fill it, for the deck to
 build later (construction-drafts.md "The script describes each slide's
@@ -2527,7 +2535,11 @@ pre-approved, owner-prompts.md; is every word readable at its size,
 `deck-readable`, is the program's, `PROGRAM_QUESTIONS`, answered by the
 build, every slot within its capacity, `package_deck.readable`, the
 review's `program`, never a reviewer's concern, finding or a question for
-the sender, Tim 2026-11-22). The deck review is run by
+the sender, Tim 2026-11-22). The reviewers are told plainly that the layout
+data and narration facts are the slide as drawn and played and what they
+review: no playback or screenshot comes, and asking to watch, play or see
+the deck is not a finding (`package_deck.REVIEWED_AS_DATA`, Tim
+2026-12-04). The deck review is run by
 the same owners, the same way (`package_swarm.fix_passes` with the `deck-`
 stages): Tim's reader, the context owner, the structure and decision owner
 and the editor, in parallel, each edit the deck source (`DeckSource`: each

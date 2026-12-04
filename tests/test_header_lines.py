@@ -662,6 +662,11 @@ EXEMPT = {
     "script_visuals.narration": (
         "a built slide's one narration cue, the script's own narration as data in the deck "
         "source; it prints nothing. Driven by tests/test_script_visuals.py"),
+    "script_visuals.cue_problems": (
+        "it names each script cue lighting a part its slide lacks (an SVG picture's element "
+        "by the path and id it names), each value quoted; said into the package swarm's own "
+        "conversation as the program's turn to the author, never a brain header, never said. "
+        "Driven by tests/test_script_visuals.py"),
     "script_visuals.plan_problems": (
         "it names each script slide whose visual is not the one its outline slide names, said "
         "into the package swarm's own conversation as the program's turn to the author, never a "

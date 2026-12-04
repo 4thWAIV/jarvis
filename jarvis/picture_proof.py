@@ -21,7 +21,11 @@ deck is proven against is the size the browser will see:
   here, no script, link, style or outside reference, a root width and
   height in pixels, a viewBox (when given) of the same shape, and every
   label's font size known, with no transform on a label but a translate or
-  a uniform scale.
+  a uniform scale. Its elements whose `id` is lowercase letters, digits and
+  hyphens are its parts (`Picture.parts`; what is drawn, never a
+  definition), each a target narration may
+  light; such an SVG is drawn inline (`inline_svg`), its ids made its
+  object's, so the story helper rings the element's own box.
 
 How large a picture is drawn is a formula (`drawn`): the box it is given
 times min(box width / picture width, box height / picture height, 2), so a
@@ -50,6 +54,10 @@ SVG_ELEMENTS = frozenset({"svg", "g", "path", "rect", "circle", "ellipse", "line
                           "polygon", "text", "tspan", "title", "desc", "defs", "linearGradient",
                           "radialGradient", "stop", "clipPath", "mask"})
 SVG_DEFAULT_FONT_PX = 16.0      # a label with no font-size anywhere above it
+SVG_NS = "http://www.w3.org/2000/svg"
+# An SVG element's id that names a part narration may light: with its
+# object's id before it (`<object>-<id>`), it is a presentation/1 id.
+PART_ID = re.compile(r"[a-z][a-z0-9-]*")
 
 
 class PictureProblem(ValueError):
@@ -59,11 +67,14 @@ class PictureProblem(ValueError):
 @dataclass(frozen=True)
 class Picture:
     """A proven picture: its kind, its size in pixels and, for an SVG with
-    labels, the smallest label's size at the SVG's own size."""
+    labels, the smallest label's size at the SVG's own size, and its parts
+    (the ids of its elements narration may light, `PART_ID`, in document
+    order); a raster picture has none."""
     kind: str
     width: int | float
     height: int | float
     label_px: float | None = None
+    parts: tuple[str, ...] = ()
 
     @property
     def mime(self) -> str:
@@ -450,7 +461,52 @@ def _svg(raw: bytes) -> Picture:
         if abs(view_w / view_h - width / height) > 0.01 * width / height:
             raise PictureProblem("its viewBox has a different shape from its width and height")
         unit = width / view_w
-    return Picture("svg", width, height, _labels(root, unit))
+    return Picture("svg", width, height, _labels(root, unit), _parts(root))
+
+
+# Elements that are not drawn where they stand (a definition, a gradient's
+# stop, a clip or mask, a title): never a part, nor anything inside them.
+NOT_DRAWN = frozenset({"defs", "linearGradient", "radialGradient", "stop", "clipPath", "mask",
+                       "title", "desc"})
+
+
+def _parts(root: ET.Element) -> tuple[str, ...]:
+    """The ids of the SVG's drawn elements (below its root, outside
+    NOT_DRAWN) narration may light, once each, in document order."""
+    out: dict[str, None] = {}
+
+    def walk(element):
+        for child in element:
+            if child.tag.split("}")[-1] in NOT_DRAWN:
+                continue
+            if PART_ID.fullmatch(child.attrib.get("id", "")):
+                out[child.attrib["id"]] = None
+            walk(child)
+    walk(root)
+    return tuple(out)
+
+
+def inline_svg(raw: bytes, prefix: str) -> str:
+    """A proven SVG's markup to draw inline (presentation.js), so each of
+    its parts is an element of the page: every id given `prefix` and every
+    local `url(#id)` reference with it, its size left to its slot (the
+    viewBox kept, made from its width and height when it has none). The
+    bytes must already be proven (`prove_bytes`): only static elements, no
+    script, link, style or outside reference, which this keeps so."""
+    picture = _svg(raw)
+    root = ET.fromstring(raw)
+    for element in root.iter():
+        for key, value in list(element.attrib.items()):
+            if key == "id":
+                element.set(key, prefix + value)
+            elif "url(#" in value:
+                element.set(key, re.sub(r"url\(#([^)]*)\)", lambda m: f"url(#{prefix}{m[1]})", value))
+    if "viewBox" not in root.attrib:
+        root.set("viewBox", f"0 0 {picture.width:g} {picture.height:g}")
+    root.attrib.pop("width", None)
+    root.attrib.pop("height", None)
+    ET.register_namespace("", SVG_NS)
+    return ET.tostring(root, encoding="unicode")
 
 
 def _labels(root: ET.Element, unit: float) -> float | None:

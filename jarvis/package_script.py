@@ -275,7 +275,7 @@ def problems(script, question_ids: list[str], sources: Optional[visuals.Sources]
         out += visuals.value_problems(slide, at, sources)
         out += visuals.picture_problems(slide, at, sources)
         out += visuals.fit_problems(slide, at, script, deck)
-        out += visuals.cue_problems(slide, at)
+        out += visuals.cue_problems(slide, at, sources)
     return out + visuals.plan_problems(script, outline)
 
 

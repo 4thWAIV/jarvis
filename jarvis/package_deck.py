@@ -863,6 +863,16 @@ def build_and_prove(run: ps.Run, round_no: int) -> tuple[Optional[Built], list[s
 
 # ── the review ────────────────────────────────────────────────────────────
 
+# What the deck's reviewers get, said plainly (2026-12-04, playback-review):
+# the slide as drawn and played is its layout data and its narration facts;
+# nothing is played or shown to them.
+REVIEWED_AS_DATA = (
+    "This is what you review: each slide laid out as its layout data and its narration facts "
+    "below, which are the slide as JARVIS draws it and plays it. There is no playback to watch "
+    "and no screenshot: review the layout data and the narration facts. Asking to watch, play "
+    "or see the deck is not a finding.")
+
+
 def review_turn(run: ps.Run, built: Built, only: Optional[list[str]] = None) -> str:
     """The program's own turn in the conversation: slide by slide, each
     slide of the passed script beside the layout data of its deck slide,
@@ -892,7 +902,8 @@ def review_turn(run: ps.Run, built: Built, only: Optional[list[str]] = None) -> 
         "Where the narration says what the slide does not show, or lights a part only once for "
         "everything it says, split it into cues that each light the part they talk about, or "
         "move the point onto the slide. "
-        "No screenshots. Compare each slide with the script, and see that what can be shown "
+        + REVIEWED_AS_DATA + " "
+        "Compare each slide with the script, and see that what can be shown "
         "is shown (steps, a chart or key figures, a comparison or a table, a callout), not a "
         "long paragraph. A decision slide shows its objects in its context area, above its "
         "options. Where a slide needs more than its words changed (another step, a node, a "

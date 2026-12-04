@@ -848,34 +848,50 @@ TARGET_WORDS = (
     "pieces are the decision's words and not counted); a paragraph of words <object>-p<k>; a "
     "diagram's node <object>-<node id>, its group <object>-<group id> and its link "
     "<object>-l<k>; a step <object>-s<k>; a figure <object>-f<k>; a table's row <object>-r<k> "
-    "(its heading row not counted); a chart by its object's id; the slide's title "
+    "(its heading row not counted); a chart by its object's id; an element of an SVG picture "
+    "that has an id of lowercase letters, digits and hyphens <object>-<element id> (JARVIS "
+    "checks the SVG has it; a PNG, JPEG, GIF or WebP picture has no parts); the slide's title "
     "<slide id>-title; k counts from 1.")
 
 
-def cue_targets(slide: dict) -> set[str]:
+def cue_targets(slide: dict, sources: Optional[Sources] = None) -> set[str]:
     """Every id a script cue of this slide may light: each part JARVIS
-    builds for it (`_targets`), and a content slide's title."""
+    builds for it (`_targets`, an SVG picture's parts read through
+    `sources`), and a content slide's title."""
     built = Built(slide)
-    out = _targets(built)
+    out = _targets(built, sources)
     if not built.decision:
         out.add(f"{built.id}-title")
     return out
 
 
-def cue_problems(slide: dict, at: str) -> list[str]:
+def cue_problems(slide: dict, at: str, sources: Optional[Sources] = None) -> list[str]:
     """The one rule on a script slide's cues: each lights only parts the
     slide has (presentation/1 refuses a cue naming a target the slide does
-    not show, presentation_source). Nothing else about cues is refused."""
+    not show, presentation_source), an SVG picture's elements by the ids its
+    file has (read through `sources`). Nothing else about cues is refused."""
     cues = slide.get("narration")
     if not isinstance(cues, list):
         return []
     try:
-        targets = cue_targets(slide)
+        built = Built(slide)
+        targets = cue_targets(slide, sources)
     except (KeyError, TypeError, ValueError, AttributeError):
         return []
+    pictures = {o["id"]: a["from"] for o in built.objects if o["type"] == "image"
+                for a in built.assets if a["id"] == o["asset"]}
     out = []
     for n, cue in enumerate(cues):
         missing = [f for f in cue.get("focus") or [] if f not in targets]
+        for f in list(missing):
+            pictured = next((o for o in pictures if f.startswith(o + "-")), None)
+            if pictured is not None:
+                missing.remove(f)
+                out.append(f"{at} narration[{n}] lights {f!r}, element "
+                           f"{f[len(pictured) + 1:]!r} of the picture {pictures[pictured]!r}, "
+                           f"which has no drawn element with that id. Only an SVG picture's "
+                           f"elements with an id of lowercase letters, digits and hyphens are "
+                           f"parts: {', '.join(sorted(t for t in targets if t.startswith(pictured + '-'))) or 'it has none'}.")
         if missing:
             out.append(f"{at} narration[{n}] lights {', '.join(repr(f) for f in missing)}, "
                        f"which the slide does not have. A cue lights parts of its own slide, "
@@ -1176,7 +1192,7 @@ def apply(source: dict, script: dict, deck_folder: Optional[Path] = None,
                 layout, slots = arranged or next(candidates(built), (ORDER[0], None))
                 if slots is None:
                     continue
-            narration = _kept_cues(slide.get("narration"), built)
+            narration = _kept_cues(slide.get("narration"), built, sources)
             slide.clear()
             slide.update(built.slide_of(layout, slots, narration))
         for dataset in built.datasets:
@@ -1210,9 +1226,10 @@ def _put(items: list[dict], item: dict) -> None:
     items.append(item)
 
 
-def _targets(built: Built) -> set[str]:
+def _targets(built: Built, sources: Optional[Sources] = None) -> set[str]:
     """Every id a cue may light on the built slide: each object, paragraph,
-    run, item and table row, and each bar or point of a chart."""
+    run, item and table row, each bar or point of a chart, and each part of
+    an SVG picture read through `sources` (`picture_parts`)."""
     out: set[str] = set()
 
     def walk(value):
@@ -1232,16 +1249,32 @@ def _targets(built: Built) -> set[str]:
                 out.update(f"{obj['id']}-{row['id']}-{y}" for y in obj["y"])
         elif obj["type"] == "table":
             out.update(r["id"] for r in obj.get("rows") or [])
+        elif obj["type"] == "image":
+            path = next((a["from"] for a in built.assets if a["id"] == obj["asset"]), None)
+            out.update(f"{obj['id']}-{part}" for part in picture_parts(path, sources))
     return out
 
 
-def _kept_cues(cues, built: Built) -> Optional[list[dict]]:
+def picture_parts(path, sources: Optional[Sources]) -> tuple[str, ...]:
+    """A picture piece's parts (picture_proof.Picture.parts: an SVG's drawn
+    elements with an id), read through `sources`; none when it cannot be
+    read or proven (picture_problems says why) or is a raster picture."""
+    found = sources.file(str(path or "")) if sources is not None else None
+    if found is None:
+        return ()
+    try:
+        return picture_proof.prove(found).parts
+    except (picture_proof.PictureProblem, OSError):
+        return ()
+
+
+def _kept_cues(cues, built: Built, sources: Optional[Sources] = None) -> Optional[list[dict]]:
     """The author's narration cues, each lighting only what the built slide
     shows (a target it no longer has dropped, a cue left lighting nothing
     lights the first object); None when the author wrote none."""
     if not isinstance(cues, list) or not cues:
         return None
-    targets, out = _targets(built) | {f"{built.id}-title"}, []
+    targets, out = _targets(built, sources) | {f"{built.id}-title"}, []
     for cue in cues:
         if not isinstance(cue, dict):
             continue

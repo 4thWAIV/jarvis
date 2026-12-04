@@ -285,6 +285,10 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
             if obj.asset not in assets:
                 source.fail("reference", "Unknown image asset.", member=obj.id)
             _drawn(source, pictures[obj.asset], layout_spec.slot_px(box), obj.id)
+            # An SVG's parts (its elements with an id): each a target,
+            # <object id>-<element id> (picture_proof.Picture.parts).
+            for part in pictures[obj.asset].parts:
+                _drawn_id(source, f"{obj.id}-{part}", obj.id, visible)
         elif isinstance(obj, TableObject):
             _data(source, presentation_data.expand_table, obj, datasets, source.language)
             width = len(obj.head) if obj.head else len(obj.rows[0].cells)
@@ -377,7 +381,8 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
                 source.fail("reference", "Cue focus contains duplicate targets.", member=cue.id)
             for target in cue.focus:
                 if target not in visible:
-                    source.fail("reference", f"Target {target!r} is not visible on this slide.", member=cue.id)
+                    source.fail("reference", _no_part(source, slide.objects, target)
+                                or f"Target {target!r} is not visible on this slide.", member=cue.id)
     if sorted(placed) != sorted(decisions):
         source.fail("reference", "Every decision must appear exactly once in the sequence.", ("slides",))
     for decision in doc.decisions:
@@ -416,7 +421,8 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
                 source.fail("reference", "Cue focus contains duplicate targets.", member=cue.id)
             for target in cue.focus:
                 if target not in shown:
-                    source.fail("reference", f"Target {target!r} is not one of the objects this "
+                    source.fail("reference", _no_part(source, decision.objects, target)
+                                or f"Target {target!r} is not one of the objects this "
                                 f"decision shows or their parts.", member=cue.id)
         for field, role in (("picture", "context"), ("compare", "compare")):
             asset = getattr(decision, field)
@@ -425,6 +431,22 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
             if asset not in assets:
                 source.fail("reference", f"The decision's {field} names an unknown asset.", member=decision.id)
             _drawn(source, pictures[asset], layout_spec.picture_box(role), decision.id)
+
+
+def _no_part(source: Source, objects, target: str) -> str | None:
+    """Why a cue's target naming an element of one of `objects`' pictures
+    is refused: that picture has no drawn element with that id (only an
+    SVG's elements with an id are parts, picture_proof.Picture.parts)."""
+    assets = {asset.id: asset for asset in source.document.assets}
+    for obj in objects:
+        if isinstance(obj, ImageObject) and target.startswith(obj.id + "-") and obj.asset in assets:
+            ident, picture = target[len(obj.id) + 1:], source.pictures.get(obj.asset)
+            parts = picture.parts if picture is not None else ()
+            return (f"Target {target!r} names element {ident!r} of the picture "
+                    f"{assets[obj.asset].path}, which has no drawn element with that id"
+                    + (f"; its parts are {', '.join(parts)}." if parts else
+                       "; only an SVG's drawn elements with an id are parts, and it has none."))
+    return None
 
 
 def _data(source: Source, work, *args):

@@ -194,6 +194,11 @@ def test_the_deck_is_written_built_proven_and_compared_with_the_script(marked, d
     assert facts["spoken_seconds"] > 0 and facts["cues"][0]["lights"]
     assert {"not_lit", "said_not_shown", "words"} <= set(facts)
     assert presentation_proof.NARRATION_FACTS_HOW in turn["text"]
+    # They are told the layout data and narration facts are what they
+    # review: no playback to watch, and asking for one is not a finding.
+    assert pd.REVIEWED_AS_DATA in turn["text"]
+    assert "There is no playback to watch" in pd.REVIEWED_AS_DATA
+    assert "Asking to watch, play or see the deck is not a finding." in pd.REVIEWED_AS_DATA
     assert dict(pd.DECK_QUESTIONS)["deck-narration"] == (
         "Does the narration go with what's on screen, pointing at each part as it talks "
         "about it?")

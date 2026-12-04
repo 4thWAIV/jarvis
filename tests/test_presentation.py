@@ -471,3 +471,18 @@ def test_the_shared_deck_fits_words_within_the_layout_spec_s_bounds():
     for style in spec["styles"]:
         low, high = layout_spec.style_range(style, layout_spec.unit((662, 489)))
         assert low == spec["styles"][style]["min_px"] >= spec["text"]["min_px"] and high > low
+
+
+def test_a_cue_lights_an_svg_picture_s_element_only_by_an_id_it_has(source):
+    import hashlib
+    change(source, lambda d: d["slides"][1]["narration"][0].update(focus=["street-art-bed"]))
+    with pytest.raises(DeckCompileError, match="element 'bed' of the picture planted.svg, "
+                       "which has no drawn element with that id; only an SVG"):
+        read_source(source)
+    image = source.parent / "planted.svg"
+    image.write_text(image.read_text().replace('<rect x="24"', '<rect id="bed" x="24"', 1))
+    change(source, lambda d: d["assets"][0].update(sha256=hashlib.sha256(image.read_bytes()).hexdigest()))
+    assert "street-art-bed" in read_source(source).nodes
+    change(source, lambda d: d["slides"][1]["narration"][0].update(focus=["street-art-roof"]))
+    with pytest.raises(DeckCompileError, match="no drawn element with that id; its parts are bed"):
+        read_source(source)

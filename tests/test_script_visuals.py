@@ -936,3 +936,75 @@ def test_the_author_is_told_to_talk_through_the_slide():
     assert sentence in role_prompts.PROMPTS["author"].system
     assert role_prompts.AUTHOR_VISUALS.endswith(sentence)
     assert package_deck.TALK_THROUGH == sentence
+
+
+# ── an SVG picture's parts (2026-12-04, picture-parts option A) ───────────
+
+KITCHEN_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">'
+    '<defs><linearGradient id="shade"><stop offset="0" stop-color="#ddd"/></linearGradient></defs>'
+    '<rect id="counter" x="20" y="200" width="300" height="120" fill="url(#shade)"/>'
+    '<g id="Layer_1"><circle id="kettle" cx="400" cy="120" r="40" fill="#333"/></g></svg>')
+
+
+def _script_with_kitchen(tmp_path, focus):
+    held = sources(tmp_path)
+    (tmp_path / "files" / "kitchen.svg").write_text(KITCHEN_SVG, encoding="utf-8")
+    script = a_script()
+    picture = {"kind": "picture", "text": "The office kitchen", "source": "", "position": "",
+               "path": "files/kitchen.svg", "rows": []}
+    how = script["slides"][1]
+    how["on_screen"] = [how["on_screen"][0], picture]
+    how["narration"] = [{"say": "Order by Thursday noon.", "focus": ["how-v1"]},
+                        {"say": "The kettle is by the window.", "focus": focus}]
+    return script, held
+
+
+def test_a_cue_lights_an_element_of_an_svg_picture_by_its_id(tmp_path):
+    from jarvis import picture_proof
+    from jarvis.presentation import compile_deck
+    script, held = _script_with_kitchen(tmp_path, ["how-v2-kettle"])
+    # Its parts are its drawn elements with an id of lowercase letters,
+    # digits and hyphens: never a definition, never another spelling.
+    assert picture_proof.prove(tmp_path / "files" / "kitchen.svg").parts == ("counter", "kettle")
+    assert script_.problems(script, ["lunch"], held) == []
+    # Built into the deck, the cue is kept and lights that element.
+    folder = tmp_path / "deck"
+    folder.mkdir()
+    (tmp_path / "script.yaml").write_text(script_.dump(script), encoding="utf-8")
+    source = sv.apply(_deck_with(sv.built_slides(script)), script, folder, held)
+    how = next(s for s in source["slides"] if s["id"] == "how")
+    assert how["narration"][1]["focus"] == ["how-v2-kettle"]
+    (folder / "presentation.yaml").write_text(
+        yaml.safe_dump(json.loads(json.dumps(source)), sort_keys=False, allow_unicode=True),
+        encoding="utf-8")
+    mp.fill_assets(folder / "presentation.yaml")
+    made = compile_deck(folder / "presentation.yaml", tmp_path / "compiled")
+    targets = json.loads(made.target_index.read_text())
+    kettle = next(t for t in targets if t["member"] == "how-v2-kettle")
+    assert kettle["kind"] == "part" and kettle["dom_id"] == "presentation-main-how-v2-kettle"
+    data = (made.package_source / "presentation-data.js").read_text()
+    model = json.loads(data[len("window.PRESENTATION = "):].rstrip().rstrip(";"))
+    # Drawn inline, its ids made the object's, its references with them.
+    markup = model["pictures"]["how-v2"]
+    assert 'id="presentation-main-how-v2-kettle"' in markup
+    assert 'fill="url(#presentation-main-how-v2-shade)"' in markup
+    assert "<script" not in markup and "href" not in markup
+    story = json.loads((made.package_source / "story.json").read_text())
+    assert any("#presentation-main-how-v2-kettle" in beat["targets"]
+               for slide in story["slides"] for beat in slide["beats"])
+
+
+def test_a_cue_naming_an_id_the_svg_does_not_have_is_refused(tmp_path):
+    script, held = _script_with_kitchen(tmp_path, ["how-v2-toaster"])
+    [problem] = script_.problems(script, ["lunch"], held)
+    assert "narration[1] lights 'how-v2-toaster', element 'toaster' of the picture " \
+           "'files/kitchen.svg', which has no drawn element with that id" in problem
+    assert "how-v2-counter, how-v2-kettle" in problem
+    # A raster picture has no parts.
+    (tmp_path / "files" / "kitchen.png").write_bytes(_png())
+    script["slides"][1]["on_screen"][1]["path"] = "files/kitchen.png"
+    script["slides"][1]["narration"][1]["focus"] = ["how-v2-kettle"]
+    [problem] = script_.problems(script, ["lunch"], held)
+    assert "element 'kettle' of the picture 'files/kitchen.png'" in problem
+    assert problem.endswith("parts: it has none.")

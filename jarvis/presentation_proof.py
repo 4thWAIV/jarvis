@@ -501,6 +501,9 @@ def _named(objects: list[dict], ident: str, title: str) -> dict:
         for part, kind, said in _parts(obj):
             if part.get("id") == ident:
                 return {"id": ident, "kind": kind, "words": said}
+        if obj.get("type") == "image" and ident.startswith(f"{obj.get('id')}-"):
+            # An element of an SVG picture, by its id (picture_proof parts).
+            return {"id": ident, "kind": "picture part", "words": str(obj.get("alt") or "")}
     if ident.endswith("-title"):
         return {"id": ident, "kind": "title", "words": title}
     return {"id": ident, "kind": "part", "words": ""}
