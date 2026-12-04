@@ -379,3 +379,62 @@ def test_three_decisions_whose_names_wrap_inside_their_buttons_are_each_named(tm
     for n in range(1, 4):
         assert f"pick-{n}'s name there" in said
     assert "The tallest row" not in said
+
+
+def test_each_option_of_a_decision_has_its_box_on_its_slide(tmp_path):
+    # A real run's reviewers read a decision slide's options with no box to
+    # read them by. Each option's card is laid out by the same program that
+    # sizes the slide: in the grid below the band of what the slide shows,
+    # side by side in a row, none over another or past the slide, at the
+    # smallest and the largest frame.
+    source = read_source(_write(tmp_path / "a", _with_decisions(
+        [_decision(objects=_comparison_and_hold_notice())])))
+    decisions = source.document.decisions
+    d = decisions[0]
+    arranged, cards = deck_capacity.option_boxes(d, 0, decisions)
+    assert list(cards) == [o.id for o in d.options] and "below the band" in arranged
+    [band] = {b[1] + b[3] for b in deck_capacity.shown_boxes(d, 0, decisions)}
+    boxes = list(cards.values())
+    assert all(b[1] >= band for b in boxes)
+    for frame in presentation_proof.sizes().values():
+        drawn = [presentation_proof._inner_px(b, frame) for b in boxes]
+        for i, a in enumerate(drawn):
+            assert a[0] > 0 and a[2] <= frame[0] and a[3] <= frame[1], frame
+            for b in drawn[i + 1:]:
+                assert not (a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3])
+    # Laid out as the slide is sized: its card's least height at the floor.
+    at: dict = {}
+    deck_capacity._decision_parts(deck_capacity._Deck(), d, 0, decisions,
+                                  deck_capacity._parents(decisions), options_at=at)
+    small = presentation_proof.sizes()["smallest"]
+    assert layout_spec.frame_box(boxes[0], small)[1] == pytest.approx(max(at["cards"]), abs=0.01)
+    [ask] = [s for s in presentation_proof.layout_data(source) if s["type"] == "decision"]
+    for option in ask["options"]:
+        assert tuple(option["box"]) == cards[option["id"]]
+        assert set(option["size_px"]) == set(presentation_proof.sizes())
+    assert ask["options_arranged"] == arranged
+
+
+def test_a_decision_s_layout_data_says_which_words_are_drawn_and_where(tmp_path):
+    # The reason is drawn: on the recommends line, after "Recommended:
+    # <name>." (deck.js decisionSlide). Each listed field says whether the
+    # deck draws it and where, so a reviewer never guesses.
+    source = read_source(_write(tmp_path / "a", _with_decisions(
+        [_decision(context="Lunch is at noon.")])))
+    [ask] = [s for s in presentation_proof.layout_data(source) if s["type"] == "decision"]
+    d = source.document.decisions[0]
+    rec = next(o for o in d.options if o.id == d.recommended)
+    drawn = ask["drawn"]
+    assert drawn["reason"] == {"drawn": True, "where": (
+        f"on the recommends line, below the question, after 'Recommended: {rec.name}.', "
+        f"in body size")}
+    assert drawn["context"]["drawn"] and "below the recommends line" in drawn["context"]["where"]
+    assert drawn["say"]["drawn"] is False and drawn["objects"]["drawn"] is False
+    assert drawn["question"]["drawn"] and drawn["options"]["drawn"]
+    assert set(ask["text_px_range"]) - {"option_name", "says"} <= set(drawn)
+    # No context is said to be not drawn; with a picture of its own, it is
+    # drawn in the picture's column.
+    plain = presentation_proof.decision_drawn(d.model_copy(update={"context": None}))
+    assert plain["context"] == {"drawn": False, "why": "this decision has no context"}
+    pictured = presentation_proof.decision_drawn(d.model_copy(update={"picture": "plate"}))
+    assert "the decision's own picture" in pictured["context"]["where"]

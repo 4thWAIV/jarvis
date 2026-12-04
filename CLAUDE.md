@@ -2515,7 +2515,14 @@ box and size in px at the smallest and largest frame, `sizes`, each word
 with its style and the range its slide's fit may draw it at
 (`text_px_range`, `layout_spec.style_range`), each picture's drawn size,
 the narration; a decision slide's question, context, options, reason and
-`say`, each word's range as the shared deck may draw it,
+`say`, each option's card with its box and size at both frames as the
+program lays it out when it sizes the slide (`deck_capacity.option_boxes`,
+in the grid below the band of its objects, every word at its floor; with
+the arrangement counted, `options_arranged`), which of those words the
+deck draws and where (`drawn`, `presentation_proof.decision_drawn`, as
+deck.js decisionSlide draws them: the reason on the recommends line after
+"Recommended: <name>.", the context above the options or in the column of
+the decision's own picture, `say` never), each word's range as the shared deck may draw it,
 `presentation_proof.deck_words_px` read from its deck.css, and what JARVIS
 says on it from the story; each object's `capacity`, the lines its slot
 holds at the floor and the lines it needs; and what each slide's narration

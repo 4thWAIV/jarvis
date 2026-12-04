@@ -372,6 +372,38 @@ def deck_words_px(rule: str) -> dict[str, list[float]]:
             for name, frame in sizes().items()}
 
 
+def decision_drawn(d) -> dict[str, dict]:
+    """Which of a decision's words the shared deck draws on its slide and
+    where (deck.js decisionSlide), each field of its layout data by name:
+    `drawn` and, where it is, `where`; where not, `why`."""
+    rec = next((o for o in d.options if o.id == d.recommended), None)
+    return {
+        "question": {"drawn": True, "where": "the slide's heading, below its first line "
+                     "(the decision's id, after its count when the deck asks several)"},
+        "recommended": ({"drawn": True, "where": f"on the recommends line, below the question: "
+                         f"'Recommended: {rec.name}.', the name in bold; and a 'Recommended' "
+                         f"badge after option {rec.id}'s name on its card"} if rec else
+                        {"drawn": False, "why": "it names no option of this decision"}),
+        "reason": {"drawn": True, "where": (
+            f"on the recommends line, below the question, after 'Recommended: {rec.name}.', "
+            f"in body size" if rec else
+            "on the recommends line, below the question, alone, in body size")},
+        "context": ({"drawn": False, "why": "this decision has no context"} if not d.context else
+                    {"drawn": True, "where": "in the column with the decision's own picture, "
+                     "below the picture (beside or above the options)"} if d.picture else
+                    {"drawn": True, "where": "below the recommends line, above the options "
+                     "(and above the band of what it shows), muted, its line breaks kept"}),
+        "objects": ({"drawn": True, "where": "in the band above the options, each in its own "
+                     "column, at its box"} if d.objects else
+                    {"drawn": False, "why": "this decision shows no objects"}),
+        "options": {"drawn": True, "where": "each option a card in the grid of options, at "
+                    "its box: '<letter>. <name>' as its heading, its says below it, any "
+                    "'Then asks: ...' it opens, and its Choose button; its picture, if any, "
+                    "in the card with its words"},
+        "say": {"drawn": False, "why": "spoken by JARVIS on this slide, never shown"},
+    }
+
+
 def _story_of(story: dict | None, decision: str) -> list[dict]:
     """What JARVIS says on a decision's slide: the story's beats on the
     slide that waits for it."""
@@ -572,18 +604,26 @@ def layout_data(source, story: dict | None = None) -> list[dict]:
     with their style and the range of their size; a picture's own and drawn size; a table's
     cells; a bar's values), its narration and what the narration does
     (`narration_facts`); a decision's question,
-    options and recommendation, the range of sizes the shared deck may draw
-    each of its words at (`deck_words_px`) and, given the deck's `story`, what
-    JARVIS says on its slide."""
+    options (each card's box in deck units and its size in px at both
+    sizes, `deck_capacity.option_boxes`) and recommendation, which of its
+    words the deck draws and where (`decision_drawn`), the range of sizes
+    the shared deck may draw each of its words at (`deck_words_px`) and,
+    given the deck's `story`, what JARVIS says on its slide."""
     decisions = {d.id: d for d in source.document.decisions}
     out = []
     for n, slide in enumerate(source.document.slides, 1):
         if not isinstance(slide, ContentSlide):
             d = decisions[slide.decision]
+            arranged, cards = deck_capacity.option_boxes(
+                d, source.document.decisions.index(d), source.document.decisions)
             out.append({"slide": n, "id": slide.id, "type": "decision", "decision": d.id,
                         "question": d.question, "context": d.context,
+                        # Each option's card, laid out as the program
+                        # sizes the slide (deck_capacity.option_boxes).
+                        "options_arranged": arranged,
                         "options": [{"id": o.id, "name": o.name, "says": o.says,
-                                     "picture": o.picture} for o in d.options],
+                                     "picture": o.picture, "box": list(cards[o.id]),
+                                     "size_px": _box_px(cards[o.id])} for o in d.options],
                         "recommended": d.recommended, "reason": d.reason, "say": d.say,
                         # What it shows beside its words, each object in
                         # its own column of the band above the options.
@@ -593,6 +633,8 @@ def layout_data(source, story: dict | None = None) -> list[dict]:
                                         source.document.decisions))],
                         "text_px_range": {k: deck_words_px(rule)
                                     for k, rule in DECISION_WORDS.items()},
+                        # Which of its words the deck draws, and where.
+                        "drawn": decision_drawn(d),
                         "narration": _decision_said(story, d) if _story_of(story, d.id) else [],
                         "narration_facts": narration_facts(
                             d.short or d.question, [_dumped(o) for o in d.objects],
