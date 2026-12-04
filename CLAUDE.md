@@ -2466,9 +2466,10 @@ its dataset, laid out in the first layout that fits), and each decision
 slide's decision (`Built.decision_part`: its question and options the
 script's decision's, its `short` (its name in the border's Chapters and on
 the answers slide) the slide's title, its context the slide's text pieces, its `say` the
-slide's narration (which asks in its own words: the story reads the question before it and
-adds JARVIS's own request to choose, new_deck.py `ASK`, only to a decision
-with no narration of its own, no `say` and no cues), and what else it shows, a visual, a picture, a table, his
+slide's narration (the question said exactly once: read before it unless it says the
+question word for word, new_deck.py `says`; JARVIS's own request to choose,
+new_deck.py `ASK`, added only to a decision with no narration of its own,
+no `say` and no cues; its short name drawn above its question), and what else it shows, a visual, a picture, a table, his
 words, its `objects`, presentation_schema `Decision.objects`, slot `shown`,
 drawn by the shared deck on the decision slide itself in its context area,
 the band above its options: deck.js `renderShown` through presentation.js,

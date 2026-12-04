@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import unicodedata
 import sys
 from pathlib import Path
 
@@ -132,6 +133,21 @@ def spoken(text: str) -> str:
     return re.sub(r"\*\*|`", "", str(text or "")).strip()
 
 
+def _words(text: str) -> list[str]:
+    """Its words, lower case with accents taken off, for comparing."""
+    plain = unicodedata.normalize("NFKD", spoken(text).lower())
+    return re.findall(r"\w+", "".join(c for c in plain if not unicodedata.combining(c)))
+
+
+def says(beats: list[dict], question: str) -> bool:
+    """Whether a decision's own narration says its question, word for word
+    (case, accents and punctuation aside), so it is not read twice."""
+    asked = _words(question)
+    said = _words(" ".join(b["say"] for b in beats))
+    return bool(asked) and any(said[i:i + len(asked)] == asked
+                               for i in range(len(said) - len(asked) + 1))
+
+
 def order(deck: dict) -> list[dict]:
     """The slides in the order deck.js draws them: content and placed
     decisions, then every decision not placed, then the answers slide."""
@@ -199,26 +215,28 @@ def story(deck: dict) -> dict:
             d = by_id[s["decision"]]
             k = decisions.index(d) + 1
             rec = next(o for o in d["options"] if o["id"] == d["recommended"])
+            # The count is said only when there are several to count.
+            count = f"Decision {k} of {len(decisions)}: " if len(decisions) > 1 else ""
+            question = {"say": f"{count}{spoken(d['question'])}",
+                        "targets": [f"#d-{d['id']} .question"]}
             if d.get("beats") or d.get("say"):
-                # A decision with its own narration asks in it: nothing is
-                # read before it and nothing asked after it.
-                beats = ([{"say": spoken(b["say"]), "targets": list(b.get("targets") or [])}
-                          for b in d["beats"]] if d.get("beats") else
-                         [{"say": spoken(d["say"]),
-                           "targets": [f"#d-{d['id']} .shown" if d.get("objects")
-                                       else f"#opt-{d['id']}-{rec['id']}"]}])
-                beats[0]["actions"] = [go]
+                # Its own narration, and the question said exactly once: read
+                # first only when the narration does not say it itself.
+                own = ([{"say": spoken(b["say"]), "targets": list(b.get("targets") or [])}
+                        for b in d["beats"]] if d.get("beats") else
+                       [{"say": spoken(d["say"]),
+                         "targets": [f"#d-{d['id']} .shown" if d.get("objects")
+                                     else f"#opt-{d['id']}-{rec['id']}"]}])
+                beats = own if says(own, d["question"]) else [question] + own
             else:
-                # The count is said only when there are several to count.
-                count = f"Decision {k} of {len(decisions)}: " if len(decisions) > 1 else ""
                 beats = [
-                    {"say": f"{count}{spoken(d['question'])}",
-                     "actions": [go], "targets": [f"#d-{d['id']} .question"]},
+                    question,
                     {"say": spoken(f"I recommend {rec['name']}. {d['reason']}"),
                      "targets": [f"#d-{d['id']} .shown" if d.get("objects")
                                  else f"#opt-{d['id']}-{rec['id']}"]},
                     {"say": ask, "targets": [f"#d-{d['id']} .options"]},
                 ]
+            beats[0]["actions"] = [go]
             slide = {"title": d.get("short") or d["id"], "target": f"#d-{d['id']}",
                      "waits": d["id"], "beats": beats}
             if d["id"] in opened:

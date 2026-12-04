@@ -337,7 +337,8 @@
     var section = el("section", "slide decision");
     section.id = "d-" + d.id;
     // The count shows only when there are several decisions to count.
-    var kicker = (DECISIONS.length > 1 ? "Decision " + (index + 1) + " of " + DECISIONS.length + " · " : "") + d.id;
+    // Its short name (its slide's title) above its question, never its id.
+    var kicker = (DECISIONS.length > 1 ? "Decision " + (index + 1) + " of " + DECISIONS.length + " · " : "") + (d.short || d.id);
     if (PARENT[d.id]) kicker += " · asked when " + opensText(d);
     head(section, kicker, d.question, "question");
     section.querySelector(".kicker").appendChild(el("span", "tally-here"));
