@@ -293,6 +293,57 @@ def test_a_decision_s_objects_are_held_with_its_slide_in_the_band_above_its_opti
             objects=[{**steps(1), "slot": "body"}])])))
 
 
+def _comparison_and_hold_notice():
+    """package-d30a2ddeb9cb run-4's decision slide: a comparison table of
+    its two options and a callout saying the work waits on him, shown side
+    by side above the options."""
+    return [{"id": "send-v1", "type": "table", "slot": "shown",
+             "source": {"reference": "lunch-plan"}, "head": ["Ready", "Change it"],
+             "rows": [{"id": "send-v1-r1", "cells": [
+                 "Share now. Your friend can call the published number and check the "
+                 "conflicting listings later.",
+                 "Hold for a revision. Name what to change or check."]}],
+             "alt": "Ready or change it"},
+            {"id": "send-v2", "type": "callout", "slot": "shown",
+             "source": {"reference": "lunch-plan"},
+             "says": "Without your approval, the presentation stays on hold."}]
+
+
+def test_a_decision_s_objects_each_have_their_own_place_on_its_slide(tmp_path):
+    # package-d30a2ddeb9cb run-4: the layout proof gave the comparison and
+    # the hold notice the same box (each its column's size at the canvas's
+    # origin), so every reviewer read them as drawn over each other. Each
+    # object is in its own column of the band above the options, at the
+    # smallest and the largest frame, and the proof says so.
+    source = read_source(_write(tmp_path / "a", _with_decisions(
+        [_decision(objects=_comparison_and_hold_notice())])))
+    decisions = source.document.decisions
+    table, notice = deck_capacity.shown_boxes(decisions[0], 0, decisions)
+    size = deck_capacity.shown_box(decisions[0], 0, decisions)
+    assert table[2:] == notice[2:] == size[2:]
+    assert table[0] + table[2] < notice[0] and table[1] == notice[1] > 0
+    for frame in presentation_proof.sizes().values():
+        a = presentation_proof._inner_px(table, frame)
+        b = presentation_proof._inner_px(notice, frame)
+        assert a[2] < b[0] and b[2] <= frame[0], frame
+        assert a[3] < frame[1] and a[1] > 0
+    assert presentation_proof.prove_decision_bands(source) == []
+    [ask] = [s for s in presentation_proof.layout_data(source) if s["type"] == "decision"]
+    boxes = [tuple(o["box"]) for o in ask["objects"]]
+    assert boxes == [table, notice] and len(set(boxes)) == 2
+
+
+def test_the_proof_refuses_a_decision_s_objects_drawn_over_each_other(tmp_path, monkeypatch):
+    source = read_source(_write(tmp_path / "a", _with_decisions(
+        [_decision(objects=_comparison_and_hold_notice())])))
+    same = deck_capacity.shown_box(source.document.decisions[0], 0, source.document.decisions)
+    monkeypatch.setattr(deck_capacity, "shown_boxes", lambda d, i, ds: [same] * len(d.objects))
+    failures = presentation_proof.prove_decision_bands(source)
+    assert {f.frame for f in failures} == set(presentation_proof.sizes().values())
+    assert "The table send-v1 and the callout send-v2 on decision where-to-eat's slide " \
+           "overlap at 662 x 489." in [f.message for f in failures]
+
+
 def test_each_decision_name_over_its_share_of_the_answers_slide_is_named(tmp_path):
     # Five decisions whose names (their slides' titles) take six lines each
     # in the answers list's narrow first column: each is named, with its

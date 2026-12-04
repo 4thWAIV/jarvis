@@ -121,7 +121,7 @@ def frames() -> list[tuple[int, int]]:
 
 
 def _measure_now(folder: Path, sizes: list[tuple[int, int]],
-                 only: Optional[list[str]] = None) -> list[dict]:
+                 only: Optional[list[str]] = None, script: str = _MEASURE) -> list[dict]:
     try:
         from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import sync_playwright
@@ -150,12 +150,66 @@ def _measure_now(folder: Path, sizes: list[tuple[int, int]],
                         page.set_viewport_size({"width": w, "height": h})
                         deck.evaluate(_SETTLED)
                         deck.evaluate(_SETTLED)
-                        seen.append({"frame": [w, h], "slides": deck.evaluate(_MEASURE, only)})
+                        seen.append({"frame": [w, h], "slides": deck.evaluate(script, only)})
                     return seen
                 finally:
                     browser.close()
         except (PlaywrightError, StopIteration) as e:
             raise Unavailable(f"Chromium could not draw the deck: {e}") from None
+
+
+# Where a decision's objects are drawn on its slide (deck.js decisionSlide,
+# presentation.js renderShown): each object's slot, and the box everything
+# drawn inside it reaches, with the options' box, in px on the slide.
+_SHOWN = r"""async (only) => {
+  const r = e => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; };
+  const settled = () => new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  const out = [];
+  const all = [...document.querySelectorAll(".slide")];
+  for (const [i, s] of all.entries()) {
+    if (!s.classList.contains("decision")) continue;
+    if (only && !only.includes(s.dataset.sourceSlide || s.id)) continue;
+    const opener = document.getElementById("go-" + (i + 1));
+    if (opener) opener.click();
+    await settled();
+    const slots = [...s.querySelectorAll(".shown > .presentation-slot")].map(slot => {
+      let reach = r(slot);
+      slot.querySelectorAll("*").forEach(e => {
+        if (!e.getClientRects().length) return;
+        const b = r(e);
+        reach = [Math.min(reach[0], b[0]), Math.min(reach[1], b[1]),
+                 Math.max(reach[2], b[2]), Math.max(reach[3], b[3])];
+      });
+      return {id: slot.dataset.object, slot: r(slot), reach};
+    });
+    const options = s.querySelector(".options");
+    out.push({id: s.id, current: s.classList.contains("current"), slots,
+              options: options ? r(options) : null});
+  }
+  return out;
+}"""
+
+
+def shown(folder: Path, sizes: list[tuple[int, int]],
+          only: Optional[list[str]] = None) -> list[dict]:
+    """Where every decision slide's objects are drawn, at each frame:
+    [{frame, slides: [{id, slots: [{id, slot, reach}], options}]}], each a
+    [left, top, right, bottom] box in px (`reach`, what is drawn in the
+    slot). Raises Unavailable."""
+    got: dict = {}
+
+    def go():
+        try:
+            got["seen"] = _measure_now(Path(folder), list(sizes), only, _SHOWN)
+        except BaseException as e:      # noqa: BLE001 - handed back to the caller
+            got["error"] = e
+    worker = threading.Thread(target=go, name="deck-shown", daemon=True)
+    worker.start()
+    worker.join()
+    if "error" in got:
+        raise got["error"] if isinstance(got["error"], Unavailable) else Unavailable(
+            f"{type(got['error']).__name__}: {got['error']}")
+    return got["seen"]
 
 
 def measure(folder: Path, sizes: Optional[list[tuple[int, int]]] = None,

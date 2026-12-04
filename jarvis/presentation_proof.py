@@ -15,6 +15,10 @@ what can be computed is proven here:
   layout_spec.frames gives: each node's words within its box, each
   connector's, group's and when's words within their places, at that
   frame's sizes (`prove_diagrams`).
+- A decision's objects. Each in its own column of the band above the
+  options (deck_capacity.shown_boxes), no two overlapping and none past
+  the slide's edge at the smallest and the largest frame
+  (`prove_decision_bands`); the layout data gives each its own box there.
 - Words' size. Every text style a deck draws in (layout_spec styles) is
   at least the text floor at the smallest and the largest frame, at the
   least the slide's fit may scale it to.
@@ -80,7 +84,7 @@ def ordered_objects(slide: ContentSlide):
 def placed_objects(source):
     """Every object the deck draws with the box it is laid out in: each
     content slide's in its slot, and each decision's in its place in the
-    band above its options (deck_capacity.shown_box)."""
+    band above its options, its own column (deck_capacity.shown_boxes)."""
     for slide in source.document.slides:
         if isinstance(slide, ContentSlide):
             boxes = layout_spec.boxes(slide.layout, {obj.slot for obj in slide.objects})
@@ -89,9 +93,42 @@ def placed_objects(source):
     decisions = source.document.decisions
     for n, decision in enumerate(decisions):
         if decision.objects:
-            box = deck_capacity.shown_box(decision, n, decisions)
-            for obj in decision.objects:
-                yield obj, box
+            yield from zip(decision.objects, deck_capacity.shown_boxes(decision, n, decisions))
+
+
+def _inner_px(box, frame: tuple[float, float]) -> tuple[float, float, float, float]:
+    """A box on the canvas as drawn at `frame`, its padding off, in px:
+    (left, top, right, bottom)."""
+    rule = layout_spec.spec()["unit"]
+    pad = layout_spec.spec()["slot_padding"] * layout_spec.unit(frame)
+    x, y = box[0] / rule["width"] * frame[0], box[1] / rule["height"] * frame[1]
+    w, h = layout_spec.frame_box(box, frame)
+    return x + pad, y + pad, x + pad + w, y + pad + h
+
+
+def prove_decision_bands(source) -> list[Failure]:
+    """No two of a decision's objects share a place on its slide: each is in
+    its own column of the band above its options, at both sizes the deck is
+    drawn at (the smallest frame, every word at its floor, and the largest),
+    and within the slide's width."""
+    failures: list[Failure] = []
+    decisions = source.document.decisions
+    for n, decision in enumerate(decisions):
+        boxes = list(zip(decision.objects, deck_capacity.shown_boxes(decision, n, decisions)))
+        for frame in sizes().values():
+            drawn = [(obj, _inner_px(box, frame)) for obj, box in boxes]
+            for i, (a, ra) in enumerate(drawn):
+                if ra[0] < 0 or ra[2] > frame[0] + 0.5:
+                    failures.append(Failure(a.id, frame, f"The {a.type} {a.id} on decision "
+                                            f"{decision.id}'s slide runs past its edge at "
+                                            f"{frame[0]:g} x {frame[1]:g}."))
+                for b, rb in drawn[i + 1:]:
+                    if ra[0] < rb[2] and rb[0] < ra[2] and ra[1] < rb[3] and rb[1] < ra[3]:
+                        failures.append(Failure(a.id, frame, f"The {a.type} {a.id} and the "
+                                                f"{b.type} {b.id} on decision {decision.id}'s "
+                                                f"slide overlap at {frame[0]:g} x "
+                                                f"{frame[1]:g}."))
+    return failures
 
 
 def sizes() -> dict[str, tuple[float, float]]:
@@ -533,10 +570,11 @@ def layout_data(source, story: dict | None = None) -> list[dict]:
                                      "picture": o.picture} for o in d.options],
                         "recommended": d.recommended, "reason": d.reason, "say": d.say,
                         # What it shows beside its words, each object in
-                        # its place in the band above the options.
-                        "objects": [_object_layout(obj, deck_capacity.shown_box(
-                            d, source.document.decisions.index(d), source.document.decisions),
-                            source.pictures) for obj in d.objects],
+                        # its own column of the band above the options.
+                        "objects": [_object_layout(obj, box, source.pictures)
+                                    for obj, box in zip(d.objects, deck_capacity.shown_boxes(
+                                        d, source.document.decisions.index(d),
+                                        source.document.decisions))],
                         "text_px_range": {k: deck_words_px(rule)
                                     for k, rule in DECISION_WORDS.items()},
                         "narration": _story_of(story, d.id),
@@ -601,5 +639,6 @@ def reprove(folder: Path) -> list[str]:
     if recorded.get("source_sha256") != source.digest:
         return ["Its layout proof is for another source than the one it carries."]
     failures = prove_pictures(source, source.pictures) + prove_text() + prove_diagrams(source)
+    failures += prove_decision_bands(source)
     failures += prove_targets(story, targets, deck) + prove_templates(folder)
     return [failure.message for failure in failures]

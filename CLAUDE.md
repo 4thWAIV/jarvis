@@ -2459,7 +2459,12 @@ words, its `objects`, presentation_schema `Decision.objects`, slot `shown`,
 drawn by the shared deck on the decision slide itself in its context area,
 the band above its options: deck.js `renderShown` through presentation.js,
 deck.css `.shown`, sized with the slide by `deck_capacity.decision_problems`
-in `shown_box`, laid out, proved and each a target narration lights); given
+in `shown_box`, each in its own column of the band, side by side, its place
+on the slide `shown_boxes` (the layout proof's box for it, and
+`presentation_proof.prove_decision_bands` holds no two overlapping at
+662 x 489 and 1600 x 900: package-d30a2ddeb9cb's proof gave a comparison
+and a hold notice one box and every reviewer read them as drawn over each
+other), laid out, proved and each a target narration lights); given
 to the author with `BUILT_NOTE`, and before every build put back on each
 slide (`package_deck.from_script`, `script_visuals.apply`: on a content
 slide the author's layout and slots kept where it gave every object one,
@@ -4713,7 +4718,8 @@ No new npm or Python dependencies. When rendering arbitrary LLM and file content
   output, pruning, and the run's timing.json units (see "Package requests")
 - `deck_capacity.py` — How much each layout slot holds at 662 x 489 with
   every word at its floor, for every object type, a decision's slide with
-  its objects in the band above its options (`shown_box`) and the answers
+  its objects in the band above its options (`shown_box`, each one's place
+  `shown_boxes`) and the answers
   slide, and what a deck over it is refused for (see "Work packages"); `presentation_data.py` — datasets,
   their views, and tables and charts drawn from them; `diagram_layout.py` —
   a diagram's kind rules, its layout by program, what a slot holds of each

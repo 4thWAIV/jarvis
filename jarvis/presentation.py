@@ -154,6 +154,7 @@ def _prove(parsed: Source, folder: Path, deck: dict, targets: list[dict], story:
     failures = presentation_proof.prove_pictures(parsed, parsed.pictures)
     failures += presentation_proof.prove_text()
     failures += presentation_proof.prove_diagrams(parsed)
+    failures += presentation_proof.prove_decision_bands(parsed)
     failures += presentation_proof.prove_targets(story, targets, deck)
     failures += presentation_proof.prove_templates(folder)
     if failures:

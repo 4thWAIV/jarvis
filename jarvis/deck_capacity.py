@@ -537,6 +537,26 @@ class Part:
     chars: int
 
 
+def _head(deck: _Deck, d, index: int, total: int, parents, part) -> list[float]:
+    """The heights of what a decision's slide draws above its body (deck.js
+    decisionSlide): the kicker, the question, the recommendation and its
+    reason, and its context in words; each field's lines through `part`."""
+    kicker = f"Decision {index + 1} of {total} · {d.id}"
+    if d.id in parents:
+        kicker += " · asked when " + _opens_text(parents, d)
+    kicker += f" · {total} of {total} answered"
+    heights = [deck.lines(kicker, deck.width) * deck.body_line,
+               part("question", "the question", d.question, deck.width, deck.question_line)]
+    rec = next((o for o in d.options if o.id == d.recommended), None)
+    recommends = (f"Recommended: {rec.name}. " if rec else "") + d.reason
+    heights.append(part("reason", "the recommendation and its reason", recommends, deck.width,
+                        deck.body_line))
+    if d.context and not d.picture:
+        heights.append(part("context", "the context", d.context, deck.width, deck.body_line,
+                            kept=True))
+    return heights
+
+
 def _decision_parts(deck: _Deck, decision, index: int, decisions, parents,
                     problems: list[str] | None = None) -> tuple[float, list[Part]]:
     """The height of a decision's slide (deck.js decisionSlide in deck.css's
@@ -553,19 +573,7 @@ def _decision_parts(deck: _Deck, decision, index: int, decisions, parents,
         parts.append(Part(field, said, n, n * line, width, len(text or "")))
         return n * line
 
-    kicker = f"Decision {index + 1} of {total} · {d.id}"
-    if d.id in parents:
-        kicker += " · asked when " + _opens_text(parents, d)
-    kicker += f" · {total} of {total} answered"
-    heights = [deck.lines(kicker, deck.width) * deck.body_line,
-               part("question", "the question", d.question, deck.width, deck.question_line)]
-    rec = next((o for o in d.options if o.id == d.recommended), None)
-    recommends = (f"Recommended: {rec.name}. " if rec else "") + d.reason
-    heights.append(part("reason", "the recommendation and its reason", recommends, deck.width,
-                        deck.body_line))
-    if d.context and not d.picture:
-        heights.append(part("context", "the context", d.context, deck.width, deck.body_line,
-                            kept=True))
+    heights = _head(deck, d, index, total, parents, part)
     # The options, a grid of cards (deck.js picks the columns).
     n = len(d.options)
     pictured = any(o.picture for o in d.options)
@@ -698,21 +706,65 @@ def canvas_box(width_px: float, height_px: float) -> tuple[float, float, float, 
     return (0.0, 0.0, (width_px + pad) * rule["width"] / w, (height_px + pad) * rule["height"] / h)
 
 
+@dataclass(frozen=True)
+class _Band:
+    """The band above a decision's options (deck.css .shown) at the smallest
+    frame, every word at its floor, in px: its top left corner on the slide,
+    each column's width, the gap between columns, its height and its
+    columns, one an object, side by side in reading order."""
+    left: float
+    top: float
+    column: float
+    gap: float
+    height: float
+    columns: int
+
+
+def _band_of(decision, index: int, decisions) -> _Band:
+    """The band a decision's objects are drawn in: its columns' width and
+    the height the rest of the slide leaves (at least BAND_MIN_LINES lines),
+    below what the slide draws above its body (`_head`)."""
+    deck = _Deck()
+    parents = _parents(decisions)
+    bare = decision.model_copy(update={"objects": []})
+    rest, _ = _decision_parts(deck, bare, index, decisions, parents)
+    decide_gap = css_units(".slide.decision.fill .decide", "gap")[0] * deck.u
+    k = max(1, len(decision.objects))
+    gap = css_units(".shown", "gap")[0] * deck.u
+    pad = css_units(".slide.tight", "padding")
+    above = _head(deck, decision, index, len(decisions), parents,
+                  lambda _f, _s, text, width, line, kept=False:
+                  ((deck.lines_kept if kept else deck.lines)(text, width) if text else 0) * line)
+    return _Band(left=pad[1] * deck.u, top=pad[0] * deck.u + sum(above) + deck.gap * len(above),
+                 column=(deck.width - (k - 1) * gap) / k, gap=gap,
+                 height=max(deck.height - rest - decide_gap, BAND_MIN_LINES * line_px("body")),
+                 columns=k)
+
+
 def shown_box(decision, index: int, decisions) -> tuple[float, float, float, float]:
-    """The box each of a decision's objects is laid out in (deck.css .shown,
+    """The size each of a decision's objects is laid out in (deck.css .shown,
     the band above its options, its objects side by side in equal columns):
     its column's width and the height the rest of the slide leaves at the
     smallest frame with every word at its floor, at least BAND_MIN_LINES
-    lines; as a canvas box (`canvas_box`)."""
-    deck = _Deck()
-    bare = decision.model_copy(update={"objects": []})
-    rest, _ = _decision_parts(deck, bare, index, decisions, _parents(decisions))
-    decide_gap = css_units(".slide.decision.fill .decide", "gap")[0] * deck.u
-    left = deck.height - rest - decide_gap
-    k = max(1, len(decision.objects))
-    gap = css_units(".shown", "gap")[0] * deck.u
-    width = (deck.width - (k - 1) * gap) / k
-    return canvas_box(width, max(left, BAND_MIN_LINES * line_px("body")))
+    lines; as a canvas box (`canvas_box`) at the origin. Where each one is
+    on the slide is `shown_boxes`."""
+    band = _band_of(decision, index, decisions)
+    return canvas_box(band.column, band.height)
+
+
+def shown_boxes(decision, index: int, decisions) -> list[tuple[float, float, float, float]]:
+    """Each of a decision's objects' own box on the slide's canvas, in
+    reading order: its column of the band above the options, left to right,
+    each the size `shown_box` gives, so no two share a place (the band's
+    columns are apart by deck.css's .shown gap, more than a slot's padding)."""
+    band = _band_of(decision, index, decisions)
+    w, h = frame()
+    rule = layout_spec.spec()["unit"]
+    half = layout_spec.spec()["slot_padding"] * _u()
+    _, _, width, height = canvas_box(band.column, band.height)
+    return [((band.left + n * (band.column + band.gap) - half) * rule["width"] / w,
+             (band.top - half) * rule["height"] / h, width, height)
+            for n in range(len(decision.objects))]
 
 
 def shown_heights(decision, index: int, decisions) -> dict[str, float]:

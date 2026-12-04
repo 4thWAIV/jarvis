@@ -301,3 +301,52 @@ def test_a_decision_s_objects_the_capacity_takes_are_drawn_whole_on_its_slide(tm
     folder = _built(tmp_path / "built", deck)
     fit = deck_fit.measure(folder, only=["ask-where-to-eat", "answers"])
     assert fit["fits"], f"{shape} at {n}: " + "\n".join(deck_fit.problems(fit))
+
+
+# ── a decision's objects each in their own place ───────────────────────────
+
+COMPARISON_AND_NOTICE = [
+    {"id": "where-compare", "type": "table", "slot": "shown",
+     "source": {"reference": "lunch-plan"}, "head": ["Office · Recommended", "Bistro"],
+     "rows": [{"id": "where-compare-r1", "cells": [
+         "Order in. Everyone eats together and nobody leaves the floor for an hour.",
+         "Walk over. The team gets out, and the table has to be booked ahead."]}],
+     "alt": "Office or bistro"},
+    {"id": "where-hold", "type": "callout", "slot": "shown",
+     "source": {"reference": "lunch-plan"},
+     "says": "Without your answer, Friday's order stays on hold."}]
+
+
+def _apart(a, b) -> bool:
+    """Two [left, top, right, bottom] boxes share no pixel."""
+    return a[2] <= b[0] + 0.5 or b[2] <= a[0] + 0.5 or a[3] <= b[1] + 0.5 or b[3] <= a[1] + 0.5
+
+
+def test_a_decision_s_comparison_and_hold_notice_never_overlap(tmp_path):
+    """package-d30a2ddeb9cb run-4: a comparison table and a hold notice (a
+    callout) on the decision slide. Drawn at the smallest and the largest
+    frame, each is in its own column of the band above the options,
+    everything drawn in either stays in its own slot, and neither reaches
+    the options; the layout proof gives them their own boxes, left to right
+    as drawn."""
+    import json
+    deck = _with([_ask(context=_words(10), options=_options(2, _words(8)),
+                       objects=COMPARISON_AND_NOTICE)])
+    folder = _built(tmp_path, deck)
+    for seen in deck_fit.shown(folder, [(662, 489), (1600, 900)], only=["ask-where-to-eat"]):
+        [ask] = seen["slides"]
+        assert ask["current"], seen["frame"]
+        table, notice = ask["slots"]
+        assert (table["id"], notice["id"]) == ("where-compare", "where-hold")
+        assert table["slot"][2] < notice["slot"][0], seen["frame"]
+        for slot in (table, notice):
+            assert slot["reach"][0] >= slot["slot"][0] - 0.5 and \
+                slot["reach"][2] <= slot["slot"][2] + 0.5, (seen["frame"], slot)
+            assert _apart(slot["reach"], ask["options"]), (seen["frame"], slot)
+        assert _apart(table["reach"], notice["reach"]), seen["frame"]
+    proof = json.loads((folder / ".jarvis" / "layout-proof.json").read_text())
+    [shown] = [s for s in proof["slides"] if s["type"] == "decision"]
+    boxes = [o["box"] for o in shown["objects"]]
+    assert boxes[0][0] + boxes[0][2] < boxes[1][0]
+    fit = deck_fit.measure(folder, only=["ask-where-to-eat"])
+    assert fit["fits"], "\n".join(deck_fit.problems(fit))
