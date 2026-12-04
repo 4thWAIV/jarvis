@@ -1435,3 +1435,30 @@ def test_make_package_cancel_and_the_tool_ask_jarvis(monkeypatch, capsys):
     ok, text, _ = agent_mcp.call("package_cancel", {"job": "job-2", "as_session": "sess-b"})
     assert ok and json.loads(text)["id"] == "job-2"
     assert asked == [("job-1", "sess-a"), ("job-2", "sess-b")]
+
+
+def test_a_run_started_twice_at_once_has_one_process(tmp_path, spawned, monkeypatch):
+    # job-a5923f03a428: the server's look and a rerun's route each started
+    # the same run 41 ms apart; two processes raced and the run failed.
+    live = set()
+    monkeypatch.setattr(pj, "_alive", lambda pid: pid in live)
+    pids = iter(range(7197, 7300))
+
+    def spawn(doc):
+        pid = next(pids)
+        spawned.append(doc["id"])
+        live.add(pid)
+        return pid
+    monkeypatch.setattr(pj, "SPAWN", spawn)
+    doc = pj.accept(pr.check(handoff(tmp_path)), session=PLAN, general=True)
+    first = pj.start(doc)
+    again = pj.start(doc)                        # the stale copy, as a second caller holds it
+    assert spawned == [doc["id"]] and again["pid"] == first["pid"], "one process"
+
+
+def test_a_second_process_for_a_run_leaves_it_to_the_first(tmp_path, spawned, monkeypatch):
+    doc = pj.accept(pr.check(handoff(tmp_path)), session=PLAN, general=True)
+    pj._change(doc["id"], "taken", lambda d: d.update(state=pj.RUNNING, pid=1))
+    assert pj.run(doc["id"]) == 1
+    after = pj.get(doc["id"])
+    assert (after["state"], after["pid"]) == (pj.RUNNING, 1), "the first process keeps it"

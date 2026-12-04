@@ -1118,6 +1118,12 @@ def start(doc: dict) -> dict:
     its turn."""
     step = doc.get("step") or STEPS[0]
     with _STARTING:
+        # Two callers may start the same run at once (the server's look and
+        # a rerun's route, 41 ms apart on job-a5923f03a428): the job as it is
+        # now decides, and one with a live process is not started again.
+        doc = get(doc["id"])
+        if doc["state"] not in (QUEUED, RUNNING) or (doc.get("pid") and _alive(doc["pid"])):
+            return doc
         if len(_running_now(doc["id"])) >= RUNS_AT_ONCE:
             log.info("package_jobs: job %s waits its turn behind %d running run(s)",
                      doc["id"], RUNS_AT_ONCE)
@@ -1149,7 +1155,21 @@ def run(job_id: str) -> int:
         print(f"Job {job_id} is {doc['state']}; nothing to run.")
         return 1
     resume = doc.get("resume") or {}
-    _change(job_id, RUNNING, lambda d: d.update(state=RUNNING, pid=os.getpid(), resume=None))
+    # The run is this process's only when it takes it from queued, in one
+    # write whose read is its condition: a second process started for the
+    # same run finds it running and leaves it.
+    claimed = []
+
+    def claim(d):
+        claimed.clear()
+        if d.get("state") != QUEUED:
+            return False
+        d.update(state=RUNNING, pid=os.getpid(), resume=None)
+        claimed.append(True)
+    now = _change(job_id, RUNNING, claim)
+    if not claimed:
+        print(f"Job {job_id} is {now['state']}; another process has it.")
+        return 1
     step = doc.get("step") or STEPS[0]
     from jarvis import run_report
     _map_his_words(doc)
