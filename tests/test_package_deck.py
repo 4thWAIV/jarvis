@@ -189,6 +189,16 @@ def test_the_deck_is_written_built_proven_and_compared_with_the_script(marked, d
     assert {"id": "opening-v1-p2-r1", "text": "Keep it in the office.",
             "emphasis": "his-words"} in runs
     assert opening["narration"][0]["say"].startswith("This tells you")
+    # What the narration does is measured by program and given as facts.
+    facts = opening["narration_facts"]
+    assert facts["spoken_seconds"] > 0 and facts["cues"][0]["lights"]
+    assert {"not_lit", "said_not_shown", "words"} <= set(facts)
+    assert presentation_proof.NARRATION_FACTS_HOW in turn["text"]
+    assert dict(pd.DECK_QUESTIONS)["deck-narration"] == (
+        "Does the narration go with what's on screen, pointing at each part as it talks "
+        "about it?")
+    assert "substance" not in turn["text"]
+    assert layout[-1]["narration_facts"]["spoken_seconds"] > 0
     assert layout[-1]["type"] == "decision" and layout[-1]["question"] == \
         "Where do we eat on Friday?"
     # A decision slide's words are sized as the shared deck draws them, and

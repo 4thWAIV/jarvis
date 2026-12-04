@@ -111,6 +111,23 @@ FACT = _object({
     "source": _described(_WORDS, f"Its source path, or {UNANSWERED!r} where none is found."),
     "position": _described(_TEXT, "Where in that source (lines, characters or section)."),
 })
+# What JARVIS says over a slide: one stretch of words, lighting the slide's
+# first object as it is said, or a list of cues, each its words and the
+# parts of the slide it lights as they are said (Tim 2026-12-03: cues
+# allowed, not required). A cue lights parts by the ids JARVIS gives them
+# as it builds the slide (script_visuals.TARGET_WORDS), the targets
+# presentation/1 lights; one naming a part the slide does not have is
+# refused (script_visuals.cue_problems), nothing else about cues is.
+CUE = _object({
+    "say": _described(_WORDS, "What JARVIS says while it lights these parts."),
+    "focus": _array(_described(_WORDS, "The id of a part of this slide."),
+                    "The parts of the slide it lights as it says them: "
+                    + visuals.TARGET_WORDS, least=1),
+})
+NARRATION = {"anyOf": [_WORDS, _array(CUE, least=1)],
+             "description": "What JARVIS says over it: one stretch of words, or a list of "
+                            "cues, each saying its part of it while it lights the parts of "
+                            "the slide it talks about."}
 OPTION = _object({"id": _WORDS, "name": _WORDS, "says": _WORDS})
 DECISION = _object({"id": _WORDS, "question": _WORDS,
                     "options": _array(OPTION, "The final options, which you write.")})
@@ -127,7 +144,7 @@ def schema(question_ids: list[str]) -> dict:
         "on_screen": _array(ON_SCREEN, "What is on screen, in order: each slide shows its "
                                        "point (steps, figures, a callout, a comparison, a "
                                        "chart, a table, a picture) rather than describes it."),
-        "narration": _described(_WORDS, "What JARVIS says over it."),
+        "narration": NARRATION,
         "facts": _array(FACT, "Every fact on the slide or in its narration, each with its "
                               "source path and position."),
         "answers": _array({"type": "string", "enum": list(question_ids)},
@@ -258,6 +275,7 @@ def problems(script, question_ids: list[str], sources: Optional[visuals.Sources]
         out += visuals.value_problems(slide, at, sources)
         out += visuals.picture_problems(slide, at, sources)
         out += visuals.fit_problems(slide, at, script, deck)
+        out += visuals.cue_problems(slide, at)
     return out + visuals.plan_problems(script, outline)
 
 
@@ -444,7 +462,11 @@ def units(script: dict) -> list[Unit]:
             elif piece.get("text"):
                 out.append(Unit(sid, f"on_screen[{i}].text", piece["text"],
                                 editable=piece["kind"] != HIS_WORDS))
-        out.append(Unit(sid, "narration", slide["narration"]))
+        if isinstance(slide["narration"], list):
+            out += [Unit(sid, f"narration[{n}].say", cue["say"])
+                    for n, cue in enumerate(slide["narration"])]
+        else:
+            out.append(Unit(sid, "narration", slide["narration"]))
         decision = slide.get("decision")
         if decision:
             out.append(Unit(sid, "decision.question", decision["question"]))

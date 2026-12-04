@@ -38,7 +38,10 @@ the layout data (`layout_data`): each slide as JARVIS lays it out, its
 title, its objects in reading order with their slot, box and size at the
 smallest and largest frame, each word with its style and the range of sizes
 its slide's fit may draw it at there, each
-picture's drawn size there, and its narration. The deck review of a
+picture's drawn size there, its narration, and what its narration does
+(`narration_facts`: its spoken seconds, its cues and what each lights, the
+parts no cue lights and the words said that the slide does not show,
+measured as facts for the reviewers, never a refusal). The deck review of a
 package run reads it beside the passed script, with no browser
 (workflow.yaml deck deck_review).
 """
@@ -341,13 +344,181 @@ def _story_of(story: dict | None, decision: str) -> list[dict]:
     return []
 
 
+# -- what the narration does, measured for the deck's reviewers ----------------------
+#
+# Facts, never refusals (Tim 2026-12-03, narration-findings.md "Approved"):
+# the reviewers judge whether the narration goes with what is on screen;
+# the program only measures it for them.
+
+# The rate a narration's spoken seconds are estimated at: words a minute,
+# a plain speaking pace. A fact for the reviewers, never a limit.
+SPOKEN_WORDS_PER_MINUTE = 150
+# A word the narration says is looked for on the slide when it is
+# capitalised (and not the first word of a sentence) or has at least this
+# many letters; shorter, lower-case words are the language's, not the
+# slide's.
+TERM_LETTERS = 6
+NARRATION_FACTS_HOW = (
+    f"Each slide's narration_facts are measured by program, as facts for you, never a "
+    f"refusal: spoken_seconds is its narration's words at {SPOKEN_WORDS_PER_MINUTE} words a "
+    f"minute; cues lists each cue with what it lights; not_lit lists the slide's parts no cue "
+    f"lights (a cue lighting an object lights all its parts, and one lighting a part lights "
+    f"its object); said_not_shown lists the words the narration says that appear nowhere on "
+    f"the slide, among the words that are capitalised (not starting a sentence) or have "
+    f"{TERM_LETTERS} letters or more, compared with accents taken off and case ignored.")
+
+
+def spoken_seconds(text: str) -> float:
+    """`text`'s spoken length in seconds at SPOKEN_WORDS_PER_MINUTE."""
+    return round(len(str(text or "").split()) * 60 / SPOKEN_WORDS_PER_MINUTE, 1)
+
+
+def _node_said(node: dict) -> str:
+    return " ".join(str(w) for w in (node.get("label"), node.get("when")) if w)
+
+
+def _parts(obj: dict) -> list[tuple[dict, str, str]]:
+    """An object's parts a cue may light, each (the part, its kind, its
+    words): a text's paragraphs (when it has more than one), a table's
+    rows, the items of steps and figures, a diagram's nodes, groups and the
+    links that carry words, and a bar's bars. Objects are presentation/1
+    objects as mappings."""
+    kind = obj.get("type")
+    if kind == "text" and len(obj.get("paragraphs") or []) > 1:
+        return [(p, "paragraph", "".join(str(r.get("text") or "") for r in p.get("runs") or []))
+                for p in obj["paragraphs"]]
+    if kind == "table":
+        return [(r, "row", " | ".join(str(c) for c in r.get("cells") or []))
+                for r in obj.get("rows") or [] if r.get("id")]
+    if kind == "steps":
+        return [(i, "step", " ".join(str(w) for w in (i.get("title"), i.get("says")) if w))
+                for i in obj.get("items") or []]
+    if kind == "figures":
+        return [(i, "figure", f"{i.get('value', '')} {i.get('label', '')}")
+                for i in obj.get("items") or []]
+    if kind == "diagram":
+        return [*((n, "node", _node_said(n)) for n in obj.get("nodes") or []),
+                *((g, "group", str(g.get("label") or "")) for g in obj.get("groups") or []),
+                *((l, "connector", str(l["label"])) for l in obj.get("links") or []
+                  if l.get("label"))]
+    if kind == "bar":
+        return [(b, "bar", f"{b.get('label', '')} {b.get('value', '')}")
+                for b in obj.get("bars") or []]
+    return []
+
+
+def _shown_words(obj: dict) -> list[str]:
+    """The words an object shows on the slide (never its alt, which is not
+    drawn)."""
+    kind = obj.get("type")
+    if kind == "text":
+        return ["".join(str(r.get("text") or "") for r in p.get("runs") or [])
+                for p in obj.get("paragraphs") or []]
+    if kind == "table":
+        return [*(str(h) for h in obj.get("head") or []),
+                *(str(c) for row in obj.get("rows") or [] for c in row.get("cells") or [])]
+    if kind == "callout":
+        return [str(w) for w in (obj.get("label"), obj.get("says")) if w]
+    return [said for _, _, said in _parts(obj)]
+
+
+def _ids_in(value) -> set[str]:
+    out: set[str] = set()
+    if isinstance(value, dict):
+        if isinstance(value.get("id"), str):
+            out.add(value["id"])
+        for v in value.values():
+            out |= _ids_in(v)
+    elif isinstance(value, list):
+        for v in value:
+            out |= _ids_in(v)
+    return out
+
+
+def _touched(node: dict, lit: set[str]) -> bool:
+    """A cue lights `node` or something within it (an id inside it, or one
+    made from its id, as a chart's point or a table's cell is)."""
+    ident = node.get("id")
+    return bool(_ids_in(node) & lit) or any(
+        isinstance(ident, str) and f.startswith(ident + "-") for f in lit)
+
+
+def _named(objects: list[dict], ident: str, title: str) -> dict:
+    """A cue's target as the reviewers read it: its id, kind and words."""
+    for obj in objects:
+        if obj.get("id") == ident:
+            return {"id": ident, "kind": obj.get("type"),
+                    "words": " ".join(_shown_words(obj)) or str(obj.get("alt") or "")}
+        for part, kind, said in _parts(obj):
+            if part.get("id") == ident:
+                return {"id": ident, "kind": kind, "words": said}
+    if ident.endswith("-title"):
+        return {"id": ident, "kind": "title", "words": title}
+    return {"id": ident, "kind": "part", "words": ""}
+
+
+def said_not_shown(narration: str, shown: list[str]) -> list[str]:
+    """The words the narration says that appear nowhere on the slide, once
+    each in the order said: of its words that are capitalised (not the
+    first of a sentence) or have TERM_LETTERS letters or more, those not
+    among the slide's words, both with accents taken off and case ignored
+    (spoken_words.fold and folded_words). A plain measure: "controls" said
+    and "control" shown counts as not shown."""
+    from jarvis import spoken_words
+    on_slide = {w for words in shown for w in spoken_words.folded_words(str(words or ""))}
+    text = spoken_words.fold(str(narration or ""))
+    out: list[str] = []
+    for found in re.finditer(r"[^\W\d_]+", text):
+        word, before = found.group(0), text[:found.start()].rstrip()
+        starts = not before or before[-1] in ".!?:;"
+        term = (word[0].isupper() and not starts) or len(word) >= TERM_LETTERS
+        if term and word.lower() not in on_slide and word.lower() not in out:
+            out.append(word.lower())
+    return out
+
+
+def narration_facts(title: str, objects: list[dict], cues: list[dict],
+                    shown: list[str] | None = None) -> dict:
+    """What a slide's narration does, measured by program for its
+    reviewers (NARRATION_FACTS_HOW), never refused: its spoken seconds, its
+    cues and what each lights, the slide's parts no cue lights, and the
+    words it says that the slide does not show. `objects` and `cues` are
+    presentation/1 objects and cues as mappings; `shown`, words the slide
+    shows beside its title and objects (a decision's question, context and
+    options)."""
+    said = " ".join(str(c.get("say") or "") for c in cues)
+    lit = {f for c in cues for f in c.get("focus") or [] if isinstance(f, str)}
+    not_lit: list[dict] = []
+    for obj in objects:
+        if obj.get("id") in lit:
+            continue
+        parts = _parts(obj)
+        if not any(_touched(part, lit) for part, _, _ in parts):
+            if not _touched(obj, lit):
+                not_lit.append(_named(objects, obj["id"], title))
+            continue
+        not_lit += [{"id": part["id"], "kind": kind, "words": words}
+                    for part, kind, words in parts if not _touched(part, lit)]
+    return {
+        "spoken_seconds": spoken_seconds(said),
+        "words": len(said.split()),
+        "cues": [{"id": c.get("id"), "spoken_seconds": spoken_seconds(c.get("say")),
+                  "lights": [_named(objects, f, title) for f in c.get("focus") or []]}
+                 for c in cues],
+        "not_lit": not_lit,
+        "said_not_shown": said_not_shown(
+            said, [title, *(shown or []), *(w for o in objects for w in _shown_words(o))]),
+    }
+
+
 def layout_data(source, story: dict | None = None) -> list[dict]:
     """Each slide as JARVIS lays it out (layout_spec), worked out from the
     source, its pictures and the spec alone: a content slide's title with
     the range of its size, its layout, its objects in reading order (each with its slot,
     its box in deck units and its size in px at both sizes; a text's words
     with their style and the range of their size; a picture's own and drawn size; a table's
-    cells; a bar's values) and its narration; a decision's question,
+    cells; a bar's values), its narration and what the narration does
+    (`narration_facts`); a decision's question,
     options and recommendation, the range of sizes the shared deck may draw
     each of its words at (`deck_words_px`) and, given the deck's `story`, what
     JARVIS says on its slide."""
@@ -368,7 +539,12 @@ def layout_data(source, story: dict | None = None) -> list[dict]:
                             source.pictures) for obj in d.objects],
                         "text_px_range": {k: deck_words_px(rule)
                                     for k, rule in DECISION_WORDS.items()},
-                        "narration": _story_of(story, d.id)})
+                        "narration": _story_of(story, d.id),
+                        "narration_facts": narration_facts(
+                            d.short or d.question, [_dumped(o) for o in d.objects],
+                            _story_of(story, d.id) or [{"say": d.say or ""}],
+                            [d.question, d.context or "", d.reason,
+                             *(f"{o.name} {o.says}" for o in d.options)])})
             continue
         boxes = layout_spec.boxes(slide.layout, {obj.slot for obj in slide.objects})
         out.append({"slide": n, "id": slide.id, "type": "content", "title": slide.title,
@@ -379,8 +555,17 @@ def layout_data(source, story: dict | None = None) -> list[dict]:
                     "objects": [_object_layout(obj, boxes[obj.slot], source.pictures)
                                 for obj in ordered_objects(slide)],
                     "narration": [{"id": c.id, "say": c.say, "focus": list(c.focus)}
-                                  for c in slide.narration]})
+                                  for c in slide.narration],
+                    "narration_facts": narration_facts(
+                        slide.title, [_dumped(o) for o in ordered_objects(slide)],
+                        [{"id": c.id, "say": c.say, "focus": list(c.focus)}
+                         for c in slide.narration])})
     return out
+
+
+def _dumped(obj) -> dict:
+    """A presentation/1 object as a mapping, as the source writes it."""
+    return obj.model_dump(exclude_none=True)
 
 
 def record(source, failures: list[Failure], story: dict | None = None) -> dict:

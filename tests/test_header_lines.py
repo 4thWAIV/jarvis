@@ -651,6 +651,10 @@ EXEMPT = {
     "script_visuals._targets": (
         "it collects the ids a narration cue may light on a built slide; it prints nothing. "
         "Driven by tests/test_script_visuals.py"),
+    "script_visuals._kept_cues": (
+        "it keeps the deck author's narration cues, each lighting only what the built slide "
+        "shows, as data in the deck source; it prints nothing. Driven by "
+        "tests/test_script_visuals.py"),
     "script_visuals.narration": (
         "a built slide's one narration cue, the script's own narration as data in the deck "
         "source; it prints nothing. Driven by tests/test_script_visuals.py"),
@@ -1482,6 +1486,16 @@ EXEMPT = {
         'it writes JARVIS\'s own layout spec numbers and named layout ids into presentation.css; no session record or brain header is involved'),
     'make_package.fill_assets': (
         'it writes the author\'s own asset ids, sizes and hashes back into the author\'s presentation.yaml and prints them to the author command; never a trusted session header'),
+    'presentation_proof.layout_data': (
+        'it lays out a deck source\'s slides as JSON in the proof file, with each slide\'s narration facts; package content read by the deck\'s reviewers inside the swarm\'s conversation, never a trusted brain header'),
+    'presentation_proof.narration_facts': (
+        'it measures a slide\'s narration against what the slide shows (seconds, cues, parts not lit, words said not shown) as JSON in the proof file; package content for the deck\'s reviewers, never a trusted brain header. Driven by tests/test_script_visuals.py'),
+    'presentation_proof._named': (
+        'it names a cue\'s target by its id, kind and shown words for narration_facts; package content, never a trusted brain header'),
+    'presentation_proof._parts': (
+        'it lists an object\'s parts a cue may light with their words for narration_facts; package content, never a trusted brain header'),
+    'presentation_proof._touched': (
+        'it says whether a cue lights an object or a part within it by id; it prints nothing'),
     'presentation_proof.prove_targets': (
         'it compares the generated story\'s selectors with the compiler\'s target index and returns failures naming slide titles; package content, never a trusted brain header'),
     'presentation_source._semantics': (

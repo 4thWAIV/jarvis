@@ -2346,7 +2346,15 @@ screen (an ordered list of pieces: `text`, `his_words` with its source, a
 `steps`, `figures` each with its source and position, `callout`,
 `comparison`, `chart` with its columns and rows, every number with its
 source path and position, `diagram` with its nodes, links and groups,
-checked by diagram_layout.structure), what JARVIS says over it (`narration`), the
+checked by diagram_layout.structure), what JARVIS says over it (`narration`:
+one stretch of words, built as one cue lighting the slide's first object,
+or a list of cues, each its `say` and the parts it lights, `focus`, by the
+ids JARVIS gives them as it builds the slide, `script_visuals.TARGET_WORDS`,
+built into presentation/1 cues lighting those parts, `Built.narration`;
+cues are allowed, never required, and the one rule on them is that each
+lights a part the slide has, `script_visuals.cue_problems`; a decision
+slide's cues are said as its one `say`, `narration_text`; Tim 2026-12-03,
+narration-findings.md), the
 source path and position of every fact (`facts`), the questions it
 answers and the decision it asks if any. The script describes each slide
 and how it will look, with the information to fill it, for the deck to
@@ -2471,10 +2479,19 @@ the narration; a decision slide's question, context, options, reason and
 `say`, each word's range as the shared deck may draw it,
 `presentation_proof.deck_words_px` read from its deck.css, and what JARVIS
 says on it from the story; each object's `capacity`, the lines its slot
-holds at the floor and the lines it needs), and the questions
-(`review_turn`: does each slide say what the script says for it, is it
-visual where the script calls for it, does the narration say the
-substance, is what can be shown shown, `deck-shown`, first-round wording
+holds at the floor and the lines it needs; and what each slide's narration
+does, measured by program as facts for the reviewers, never a refusal,
+`narration_facts`, `NARRATION_FACTS_HOW`: its spoken seconds at
+`SPOKEN_WORDS_PER_MINUTE` (150), its cues and what each lights, the
+slide's parts no cue lights, and the words it says that the slide does
+not show, of those capitalised (not starting a sentence) or of
+`TERM_LETTERS` (6) letters or more, folded with `spoken_words`), and the
+questions (`review_turn`: does each slide say what the script says for it,
+is it visual where the script calls for it, does the narration go with
+what's on screen, pointing at each part as it talks about it (`deck-narration`,
+Tim 2026-12-03, in place of "does the narration say the substance"; the
+owners fix it by splitting the narration into cues or moving a point onto
+the slide), is what can be shown shown, `deck-shown`, first-round wording
 pre-approved, owner-prompts.md; is every word readable at its size,
 `deck-readable`, is the program's, `PROGRAM_QUESTIONS`, answered by the
 build, every slot within its capacity, `package_deck.readable`, the

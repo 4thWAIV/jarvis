@@ -666,3 +666,163 @@ def test_a_chart_s_words_with_a_source_are_found_at_their_position(tmp_path):
     rows[2]["values"][0].update(source="files/survey.md", position="line 2")
     assert any("rows[2].values[0] ('Bistro'): the words are not in files/survey.md at line 2"
                in p for p in script_.problems(script, ["lunch"], held))
+
+
+# ── narration walks the slide (Tim 2026-12-03) ────────────────────────────
+
+def _node(ident, label, shape, tone):
+    return {"id": ident, "label": label, "shape": shape, "tone": tone, "when": ""}
+
+
+def _andrea_slide_3() -> dict:
+    """Slide 3 of engine-progression-for-andrea 1.0.1 as delivered, copied
+    from its .jarvis/briefing/script.yaml: three boxes and a callout on
+    screen, one paragraph of narration about much else."""
+    return {
+        "id": "parris-island-personal",
+        "title": "Parris Island puts the rules on one person’s machine",
+        "on_screen": [
+            {"kind": "diagram", "diagram": "flow",
+             "text": "In the personal design, the client uses one person’s policy to "
+                     "select tools and decide when a call needs approval.",
+             "nodes": [_node("policy", "Local client\nPerson’s policy", "document",
+                             "accent"),
+                       _node("tools", "Offer permitted tools", "box", "neutral"),
+                       _node("grant", "Ask before a sensitive call", "box", "good")],
+             "links": [{"from": "policy", "to": "tools", "label": "", "style": "arrow"},
+                       {"from": "policy", "to": "grant", "label": "", "style": "arrow"}],
+             "groups": []},
+            {"kind": "callout", "label": "Internal build · 1 December 2026",
+             "says": "Signed loader and runtime for macOS, Windows and Linux, each on arm64 "
+                     "and x64. Next: one complete user workflow."}],
+        "narration": (
+            "The personal offer is free or twenty dollars a month in the design. One person "
+            "keeps the client and data on their machine, with no server to run. The signed "
+            "build establishes that the engine loads and runs; the diagram shows how the "
+            "client is meant to handle a task. All six controls are partial. Even on a "
+            "checked call, the agent must interpret the policy. Other routes remain, logging "
+            "is best effort, and only major decisions are recorded. Some requests lack "
+            "identity checks, and none identify the app. Git, the version-history system, "
+            "can restore selected changes. Bridge would keep the client, its policy language "
+            "and the Denice system that plans and carries out the work."),
+        "facts": [], "answers": ["ready-for-andrea"], "decision": None}
+
+
+def test_a_string_narration_is_one_cue_lighting_the_first_object():
+    slide = _andrea_slide_3()
+    [cue] = sv.Built(slide).narration
+    assert cue == {"id": "parris-island-personal-say", "say": slide["narration"],
+                   "focus": ["parris-island-personal-v1"]}
+    assert script_.problems({"version": "script/1", "slides": [slide]},
+                            ["ready-for-andrea"]) == []
+
+
+def test_script_cues_are_built_into_deck_cues_lighting_their_parts(tmp_path):
+    slide = _andrea_slide_3()
+    slide["narration"] = [
+        {"say": "One person's policy decides.", "focus": ["parris-island-personal-v1-policy"]},
+        {"say": "It offers the tools it permits,",
+         "focus": ["parris-island-personal-v1-tools", "parris-island-personal-v1-l1"]},
+        {"say": "and asks before a sensitive call.",
+         "focus": ["parris-island-personal-v1-grant"]},
+        {"say": "The signed build runs on three systems.",
+         "focus": ["parris-island-personal-v2"]}]
+    script = {"version": "script/1", "slides": [slide]}
+    assert script_.problems(script, ["ready-for-andrea"]) == []
+    built = sv.built_slides(script)
+    [deck_slide] = built["slides"]
+    assert [(c["id"], c["focus"]) for c in deck_slide["narration"]] == [
+        ("parris-island-personal-say-1", ["parris-island-personal-v1-policy"]),
+        ("parris-island-personal-say-2", ["parris-island-personal-v1-tools",
+                                          "parris-island-personal-v1-l1"]),
+        ("parris-island-personal-say-3", ["parris-island-personal-v1-grant"]),
+        ("parris-island-personal-say-4", ["parris-island-personal-v2"])]
+    # Each cue's words are marked and edited on their own.
+    assert [u.field for u in script_.units(script) if u.field.startswith("narration")] == [
+        f"narration[{n}].say" for n in range(4)]
+    edited, applied, _ = script_.apply_edits(script, [
+        {"slide": "parris-island-personal", "field": "narration[3].say", "start": 4,
+         "end": 10, "old": "signed", "new": "internal"}])
+    assert applied and edited["slides"][0]["narration"][3]["say"].startswith("The internal")
+    # It is a deck JARVIS reads, its cues lighting what they name.
+    folder = tmp_path / "deck"
+    folder.mkdir()
+    (folder / "presentation.yaml").write_text(
+        yaml.safe_dump(json.loads(json.dumps(_deck_with(built))), sort_keys=False,
+                       allow_unicode=True), encoding="utf-8")
+    read_source(folder / "presentation.yaml")
+    # The author's own cues in the deck source are kept.
+    source = _deck_with(built)
+    source["slides"][0]["narration"] = [{"id": "mine", "say": "Mine.",
+                                         "focus": ["parris-island-personal-title"]}]
+    assert sv.apply(source, script)["slides"][0]["narration"] == \
+        [{"id": "mine", "say": "Mine.", "focus": ["parris-island-personal-title"]}]
+
+
+def test_a_script_cue_lighting_a_part_the_slide_lacks_is_refused():
+    slide = _andrea_slide_3()
+    slide["narration"] = [{"say": "The policy.", "focus": ["parris-island-personal-v1-policy"]},
+                          {"say": "The price.", "focus": ["parris-island-personal-v3"]}]
+    [problem] = script_.problems({"version": "script/1", "slides": [slide]},
+                                 ["ready-for-andrea"])
+    assert problem.startswith("slide 1 (parris-island-personal) narration[1] lights "
+                              "'parris-island-personal-v3', which the slide does not have.")
+    assert "parris-island-personal-v1-grant" in problem
+    # Nothing else about cues is refused: one long cue lighting one part.
+    slide["narration"] = [{"say": " ".join(["word"] * 200),
+                           "focus": ["parris-island-personal-v2"]}]
+    assert script_.problems({"version": "script/1", "slides": [slide]},
+                            ["ready-for-andrea"]) == []
+
+
+def test_a_decision_slide_s_cues_are_said_as_its_one_say():
+    slide = _andrea_slide_3()
+    slide["decision"] = {"id": "ready", "question": "Release it?", "options": [
+        {"id": "yes", "name": "Yes", "says": "Release."},
+        {"id": "no", "name": "No", "says": "Wait."}]}
+    slide["narration"] = [{"say": "Here is the flow.", "focus": ["parris-island-personal-v1"]},
+                          {"say": "Release it?", "focus": ["parris-island-personal-v2"]}]
+    assert sv.Built(slide).decision_part()["say"] == "Here is the flow. Release it?"
+
+
+def test_the_reviewers_get_the_narration_s_facts_from_the_andrea_slide():
+    from jarvis import presentation_proof as pp
+    [slide] = sv.built_slides({"version": "script/1",
+                               "slides": [_andrea_slide_3()]})["slides"]
+    facts = pp.narration_facts(slide["title"], slide["objects"], slide["narration"])
+    words = len(_andrea_slide_3()["narration"].split())
+    assert facts["words"] == words == 116
+    assert facts["spoken_seconds"] == round(words * 60 / pp.SPOKEN_WORDS_PER_MINUTE, 1) == 46.4
+    [cue] = facts["cues"]
+    assert [t["id"] for t in cue["lights"]] == ["parris-island-personal-v1"]
+    # The callout is never lit: the one cue lights the diagram only.
+    assert [(p["id"], p["kind"]) for p in facts["not_lit"]] == [
+        ("parris-island-personal-v2", "callout")]
+    # Said, not shown: the price, the controls, Bridge and Denice.
+    said = facts["said_not_shown"]
+    for word in ("twenty", "dollars", "controls", "partial", "bridge", "denice"):
+        assert word in said
+    # Shown words are not listed, and a short word starting a sentence is
+    # no term (so "Git," opening one is not looked for: a plain measure).
+    for word in ("policy", "machine", "signed", "the", "all", "even", "git"):
+        assert word not in said
+    # Cues lighting each part leave nothing unlit.
+    cues = [{"id": "c1", "say": "Policy.", "focus": ["parris-island-personal-v1"]},
+            {"id": "c2", "say": "Build.", "focus": ["parris-island-personal-v2"]}]
+    assert pp.narration_facts(slide["title"], slide["objects"], cues)["not_lit"] == []
+    # Lighting one node leaves the diagram's other nodes unlit.
+    cues = [{"id": "c1", "say": "Policy.", "focus": ["parris-island-personal-v1-policy"]}]
+    assert [p["id"] for p in pp.narration_facts(slide["title"], slide["objects"],
+                                                cues)["not_lit"]] == [
+        "parris-island-personal-v1-tools", "parris-island-personal-v1-grant",
+        "parris-island-personal-v2"]
+
+
+def test_the_author_is_told_to_talk_through_the_slide():
+    from jarvis import package_deck
+    sentence = ("Talk through the slide part by part, and put on the slide whatever you want "
+                "them to remember.")
+    assert role_prompts.TALK_THROUGH == sentence
+    assert sentence in role_prompts.PROMPTS["author"].system
+    assert role_prompts.AUTHOR_VISUALS.endswith(sentence)
+    assert package_deck.TALK_THROUGH == sentence

@@ -166,7 +166,8 @@ import yaml
 from jarvis import (briefing_labels, data_paths, deck_capacity, decision_package as dp,
                     layout_spec, make_package, package_evidence as pe, package_inbox,
                     package_jobs, package_mark, package_script, package_swarm as ps,
-                    presentation_proof, script_visuals, sessions, spoken_words, step_cache)
+                    presentation_proof, role_prompts, script_visuals, sessions, spoken_words,
+                    step_cache)
 from jarvis.presentation_schema import HIS_WORDS, file_paths
 
 DECK = "deck"
@@ -188,7 +189,11 @@ DECK_QUESTIONS = (
                   "added?"),
     ("deck-visual", "Is each slide visual where the script calls for it, not one line of text "
                     "spoken over?"),
-    ("deck-narration", "Does the narration say the substance, not read headings?"),
+    # Replaced 2026-12-03 (Tim, narration-findings.md "Approved"): the owners
+    # fix it by splitting the narration into cues or moving a point onto the
+    # slide, with the program's narration_facts beside each slide.
+    ("deck-narration", "Does the narration go with what's on screen, pointing at each part as "
+                       "it talks about it?"),
     ("deck-readable", "Is every word on the slide readable at the size the layout data gives "
                       "it?"),
     # Authors turn dry text into visuals (Tim 2026-11-22; first-round
@@ -245,6 +250,10 @@ def visuals_example() -> str:
     return yaml.safe_dump(make_package.VISUALS_EXAMPLE, sort_keys=False, allow_unicode=True,
                           width=100)
 
+
+# The author's one instruction on narration (Tim 2026-12-03, word for word;
+# role_prompts.TALK_THROUGH).
+TALK_THROUGH = role_prompts.TALK_THROUGH
 
 # What the author is told about visuals (Tim 2026-11-22, construction-drafts.md
 # "Visuals, the salvage, and sizing"; first-round wording, role-prompts.md
@@ -318,7 +327,8 @@ def write_note(run: ps.Run) -> str:
         f"presentation/1 source, in {source_of(run)}, with any pictures beside it as files, by "
         f"path. Choose one of JARVIS's named layouts for each slide; write no HTML or CSS. Each "
         f"slide of the script is one slide of the deck, in the same order and with the same "
-        f"id: its words on the slide, what JARVIS says over it as its narration. A script slide "
+        f"id: its words on the slide, what JARVIS says over it as its narration ({TALK_THROUGH}) "
+        f"A script slide "
         f"that asks a decision is the deck's decision slide (type decision, the same id), "
         f"asking that decision: JARVIS builds its question, options, words (its context), say "
         f"and what else it shows from the script, below, and you give its recommendation and "
@@ -840,6 +850,10 @@ def review_turn(run: ps.Run, built: Built, only: Optional[list[str]] = None) -> 
         "its capacity, so every word fits; the deck draws each slide's words as large as the "
         "slide allows). Type size is the program's, a fact here: it is not for the review or "
         "the sender, and whether every word is readable at its size is answered by the build. "
+        + presentation_proof.NARRATION_FACTS_HOW + " "
+        "Where the narration says what the slide does not show, or lights a part only once for "
+        "everything it says, split it into cues that each light the part they talk about, or "
+        "move the point onto the slide. "
         "No screenshots. Compare each slide with the script, and see that what can be shown "
         "is shown (steps, a chart or key figures, a comparison or a table, a callout), not a "
         "long paragraph. A decision slide shows its objects in its context area, above its "

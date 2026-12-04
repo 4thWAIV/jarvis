@@ -848,3 +848,28 @@ def test_a_findings_answer_does_not_change_the_inputs_of_gather_mark_or_research
     # Gather, mark and research are carried forward: not run again at all.
     timing = json.loads((Path(done["folder"]) / run_report.TIMING).read_text())
     assert timing["resumes"][-1]["carried_forward"] == ["gather", "mark", "research"]
+
+
+def test_the_narration_change_s_modules_key_the_steps_they_shape(monkeypatch):
+    """Narration walks the slide (Tim 2026-12-03): the script's cues
+    (package_script, script_visuals) key the swarm's stages and the deck's
+    writing and review; the narration facts (presentation_proof) key the
+    build; the author's sentence (role_prompts) keys the author's role."""
+    from jarvis import package_swarm as ps_, role_prompts
+    assert {"jarvis.package_script", "jarvis.script_visuals"} <= set(ps_.SWARM_CODE)
+    assert {"jarvis.package_deck", "jarvis.script_visuals"} <= set(pd.DECK_CODE)
+    assert "jarvis.presentation_proof" in pd.PIPELINE_CODE
+    before = {"swarm": step_cache.own_code(*ps_.SWARM_CODE),
+              "deck": step_cache.own_code(*ps_.SWARM_CODE, *pd.DECK_CODE),
+              "build": step_cache.code(*pd.PIPELINE_CODE),
+              "author": step_cache.role_tool("author", None, keyed=True)}
+    real = step_cache._path_sha
+    monkeypatch.setattr(step_cache, "_path_sha", lambda path: "changed" if path.name in (
+        "package_script.py", "script_visuals.py", "presentation_proof.py") else real(path))
+    assert step_cache.own_code(*ps_.SWARM_CODE) != before["swarm"]
+    assert step_cache.own_code(*ps_.SWARM_CODE, *pd.DECK_CODE) != before["deck"]
+    assert step_cache.code(*pd.PIPELINE_CODE) != before["build"]
+    author = role_prompts.PROMPTS["author"]
+    monkeypatch.setitem(role_prompts.PROMPTS, "author", dataclasses.replace(
+        author, system=author.system.replace(role_prompts.TALK_THROUGH, "")))
+    assert step_cache.role_tool("author", None, keyed=True) != before["author"]
