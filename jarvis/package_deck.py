@@ -148,7 +148,11 @@ kept once it passes.
 The deck passes when every deck concern is signed off; after two fix passes
 without that, or a deck the author could not make build, nothing is
 delivered: the sender is sent what is left (package_jobs.failed_swarm) and
-its answer starts a new run. A passed deck's zip, its built folder and the
+its answer starts a new run. Each item a deck owner leaves says what it is
+about (sessions.RENDERER or CONTENT, Tim 2026-12-03): one left about how
+JARVIS draws or measures a slide is the run's Error as a capacity is
+(RENDERER_FIX, the content items named in it too), since the sender cannot
+fix JARVIS's drawing; only content goes to the sender. A passed deck's zip, its built folder and the
 review are kept on the job (`deck`) for the deliver
 step (package_deliver.py).
 """
@@ -419,17 +423,49 @@ def over_capacity(problems: list[str]) -> list[str]:
     return [m.group(1) or m.group(2) for p in problems for m in _CAPACITY.finditer(p)]
 
 
+# Where the deck step stops when the deck review leaves a finding about
+# how JARVIS draws or measures a slide (sessions.RENDERER; Tim
+# 2026-12-03): the sender cannot fix JARVIS's drawing, so it is the run's
+# Error, never a question to the sender.
+RENDERER_FIX = "JARVIS's deck drawing needs fixing; ask again once it is."
+
+
+def _deck_error(run: ps.Run, kept: dict, reason: str, tried: str, fix: str):
+    """The run's Error at the deck step, its state kept: one the sender
+    cannot fix (a capacity, JARVIS's drawing)."""
+    ps._save(run, kept)
+    raise package_jobs.Blocked(DECK, reason, tried, fix)
+
+
 def _not_fit(run: ps.Run, kept: dict, state: dict):
     """The run's Error: the deck is still over a capacity after the
     author's rounds."""
-    ps._save(run, kept)
-    raise package_jobs.Blocked(
-        DECK, "The deck is still over what its slides hold after the author's revisions: "
-              + " ".join(state.get("unfit") or []),
+    _deck_error(
+        run, kept, "The deck is still over what its slides hold after the author's revisions: "
+                   + " ".join(state.get("unfit") or []),
         f"JARVIS worked out each slot's capacity, each decision's slide's and the answers "
         f"slide's at 662 x 489 with every word at its floor, said what was over to the author "
         f"with the slot, the lines and how to fix it, and had it revise the deck up to "
         f"{FIT_ROUNDS + 1} times.", NOT_FIT_FIX)
+
+
+def _renderer_findings(run: ps.Run, kept: dict, findings: list[dict]) -> None:
+    """The run's Error when the review left any finding about JARVIS's
+    drawing (`about` renderer), the content findings left named in it too;
+    nothing when every finding is content, which goes to the sender."""
+    drawing = [f for f in findings if f.get("about") == sessions.RENDERER]
+    if not drawing:
+        return
+    content = [f for f in findings if f.get("about") != sessions.RENDERER]
+    reason = ("The deck review left findings about how JARVIS draws or measures the slides: "
+              + " ".join(f"{f['id']}. {f['what']}" for f in drawing))
+    if content:
+        reason += (" Also left, about the content: "
+                   + " ".join(f"{f['id']}. {f['what']}" for f in content))
+    _deck_error(run, kept, reason,
+                f"The owners and the editor reviewed the built deck against the script, the "
+                f"author revised it and they re-checked their items, up to {ps.ROUNDS_MAX} fix "
+                f"passes.", RENDERER_FIX)
 
 
 def _findings_of_build(problems: list[str]) -> list[dict]:
@@ -907,6 +943,7 @@ class DeckSource:
     key = "deck"
     version = "presentation/1"
     form: dict = {}
+    findings_about = True           # each item left says content or renderer
 
     def __init__(self, run: ps.Run, built: Callable[[], Optional["Built"]]):
         self.run = run
@@ -1924,6 +1961,7 @@ def _finish(run: ps.Run, kept: dict, plan: "Plan", outcome: dict, last: dict, st
     package_jobs.noted(doc["id"], DECK, {"result": "not passed", "passes": flow.get("pass", 1),
                                          "review": str(run.folder / REVIEW)})
     findings = json.loads((run.folder / REVIEW).read_text(encoding="utf-8"))["findings"]
+    _renderer_findings(run, kept, findings)
     package_jobs.failed_swarm(doc["id"], ps.findings_questions(findings), findings,
                               stage=outcome.get("stage") or (
                                   WRITE_LABEL if built is None else REVIEW_LABEL))

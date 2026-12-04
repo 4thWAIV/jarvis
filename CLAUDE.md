@@ -2582,7 +2582,19 @@ two fix passes, or a deck the author could not make build,
 its findings go to the sender as a failed swarm's do; but a deck still
 over a capacity after the author's rounds is the run's Error
 (`package_deck.NOT_FIT_FIX`, the slot, the lines and the fix, told to the
-Work item as every Error is), never findings for the sender. The proof also holds
+Work item as every Error is), never findings for the sender. Each item a
+deck owner leaves says what it is about (`about` in its sign-off form,
+`sessions.owner_form(..., about=True)` for `DeckSource.findings_about`,
+kept through `merged_left`, renderer winning in a merged item): `content`
+(the words, the order, what is shown: the sender or the swarm can change
+it) or `renderer` (how JARVIS draws or measures the slide: the layout data,
+the proof, the shared deck, the narration timing JARVIS adds). Any
+`renderer` item left after the fix passes is the run's Error the same way
+(`package_deck._renderer_findings` through `_deck_error`, the one Error of
+the deck step NOT_FIT_FIX's goes through too; the fix
+`package_deck.RENDERER_FIX`, "JARVIS's deck drawing needs fixing; ask
+again once it is", Tim 2026-12-03), the content items left named in its
+reason too; only content alone goes to the sender. The proof also holds
 every text style at least the text floor at both sizes (`prove_text`).
 No build is drawn in a browser (Tim 2026-11-22: `deck_fit.py`'s headless
 Chromium and its callers are removed): a slot over its capacity

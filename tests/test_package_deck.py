@@ -495,6 +495,62 @@ def test_a_deck_not_signed_off_in_two_passes_sends_the_sender_what_is_left(marke
     assert [q["id"] for q in last["questions"]] == ["left-1"]
 
 
+def test_a_deck_owner_says_what_each_item_left_is_about_and_a_script_owner_does_not():
+    deck = sessions.owner_form(["deck-says"], sessions.EDIT, about=True)
+    left = deck["properties"]["signoff"]["items"]["properties"]["left"]["items"]
+    assert "about" in left["required"]
+    assert left["properties"]["about"]["enum"] == [sessions.CONTENT, sessions.RENDERER]
+    script = sessions.owner_form(["cares"], sessions.EDIT)
+    assert "about" not in script["properties"]["signoff"]["items"]["properties"]["left"][
+        "items"]["properties"]
+    assert pd.DeckSource.findings_about is True
+
+
+_DRAWN = [{"what": "The narration timing JARVIS adds runs past the slide.",
+           "fix": "Time the narration to the slide.", "evidence_missing": "",
+           "about": "renderer"}]
+_SAID = [{"what": "The opening slide never says who brings the food.",
+          "fix": "Name the caterer.", "evidence_missing": "", "about": "content"}]
+
+
+def test_a_deck_finding_about_jarvis_s_drawing_is_the_run_s_error_never_the_sender_s(
+        marked, deck_plan):
+    doc = _passed(marked)
+    deck_plan.signoffs = {"editor": [("not_yet", _DRAWN)] * 4}
+    with pytest.raises(pj.Blocked) as stopped:
+        pd.deck(doc)
+    assert stopped.value.step == "deck"
+    assert "how JARVIS draws or measures the slides" in stopped.value.reason
+    assert "The narration timing JARVIS adds runs past the slide." in stopped.value.reason
+    assert "Also left" not in stopped.value.reason
+    assert stopped.value.fix == pd.RENDERER_FIX
+    assert pj.get(doc["id"])["rounds"] == [], "nothing goes to the sender"
+    review = json.loads((Path(doc["folder"]) / pd.REVIEW).read_text())
+    assert [f["about"] for f in review["findings"]] == ["renderer"]
+
+
+def test_a_deck_finding_about_its_content_goes_to_the_sender(marked, deck_plan):
+    doc = _passed(marked)
+    deck_plan.signoffs = {"editor": [("not_yet", _SAID)] * 4}
+    assert pd.deck(doc) == pj.WAITING
+    last = pj.get(doc["id"])["rounds"][-1]
+    assert pj.kind_of(last) == pj.FINDINGS
+    assert [q["id"] for q in last["questions"]] == ["left-1"]
+    assert "who brings the food" in last["questions"][0]["question"]
+
+
+def test_findings_about_both_are_the_run_s_error_naming_the_content_too(marked, deck_plan):
+    doc = _passed(marked)
+    deck_plan.signoffs = {"editor": [("not_yet", _DRAWN + _SAID)] * 4}
+    with pytest.raises(pj.Blocked) as stopped:
+        pd.deck(doc)
+    assert "The narration timing JARVIS adds runs past the slide." in stopped.value.reason
+    assert "Also left, about the content:" in stopped.value.reason
+    assert "who brings the food" in stopped.value.reason
+    assert stopped.value.fix == pd.RENDERER_FIX
+    assert pj.get(doc["id"])["rounds"] == []
+
+
 def test_an_owner_s_edit_to_the_deck_stands_only_when_it_still_builds(marked, deck_plan):
     doc = _passed(marked)
     source = Path(doc["folder"]) / pd.FOLDER / pd.SOURCE

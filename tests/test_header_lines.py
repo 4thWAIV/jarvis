@@ -600,6 +600,10 @@ EXEMPT = {
         "the sender as data; what it writes into the swarm's conversation is the program's fixed "
         "words, the run's own paths and the deck's layout data, a turn between role sessions, "
         "never a brain header, never said. Driven by tests/test_package_deck.py"),
+    "package_deck._renderer_findings": (
+        "it puts the deck review's findings left, each a role session's own words, into the "
+        "run's Error reason, data on the job record and the Work item's Error as every Error "
+        "is; never a brain header, never said. Driven by tests/test_package_deck.py"),
     "package_swarm.go": (
         "the swarm step's own flow: in a revision it reads the run's own revision record (who "
         "said what is wrong, the slide ids that changed) to say the program's fixed words, those "

@@ -1072,8 +1072,19 @@ def merged_left(swarm: sessions.BrainSwarmSession, among) -> list[dict]:
                     "fixes": _once([{"by": m["owner"], "fix": m["fix"]}
                                     for m in members if m["fix"]]),
                     "evidence_missing": _once([{"by": m["owner"], "needs": m["evidence_missing"]}
-                                               for m in members if m["evidence_missing"]])})
+                                               for m in members if m["evidence_missing"]]),
+                    **_about(members)})
     return out
+
+
+def _about(members: list[dict]) -> dict:
+    """What a merged item is about, where its owners said (a deck stage's):
+    the renderer when any of them says so, since only a fix of JARVIS
+    changes that; else the content."""
+    said = {m["about"] for m in members if m.get("about")}
+    if not said:
+        return {}
+    return {"about": sessions.RENDERER if sessions.RENDERER in said else sessions.CONTENT}
 
 
 def list_text(items: list[dict]) -> str:
@@ -1081,7 +1092,8 @@ def list_text(items: list[dict]) -> str:
     lines = []
     for item in items:
         lines.append(f"{item['id']}. {item['what']} (raised by {', '.join(item['raised_by'])}; "
-                     f"{', '.join(item['concerns'])})")
+                     f"{', '.join(item['concerns'])}"
+                     + (f"; about the {item['about']}" if item.get("about") else "") + ")")
         lines += [f"   Suggested fix ({f['by']}): {f['fix']}" for f in item["fixes"]]
         lines += [f"   Evidence missing ({e['by']}): {e['needs']}"
                   for e in item["evidence_missing"]]
@@ -1155,8 +1167,10 @@ async def owners_turn(swarm: sessions.BrainSwarmSession, names, among, work, sta
     """Owners in parallel (each that owns one of `among`): each edits
     `work` (its edits applied by the program, in the order the owners are
     given, only where the old text is exactly there), asks the sender what
-    only the sender knows, and signs its concerns off, in the one turn.
-    What was applied and refused is said into the conversation."""
+    only the sender knows, and signs its concerns off, in the one turn
+    (each item left saying what it is about where `work.findings_about`,
+    the deck's). What was applied and refused is said into the
+    conversation."""
     turns = {}
     for name in names:
         mine = swarm.concerns_of(name, among)
@@ -1164,7 +1178,8 @@ async def owners_turn(swarm: sessions.BrainSwarmSession, names, among, work, sta
             continue
         sign = "\n".join(sessions._tag("concern", swarm.concerns[c].asks, id=c) for c in mine)
         turns[name] = (f"{add_of(name)}\n\nSign off, by id:\n{sign}",
-                       sessions.owner_form(mine, work.edit_form))
+                       sessions.owner_form(mine, work.edit_form,
+                                           getattr(work, "findings_about", False)))
     answers = await swarm.together(turns, TIMEOUT)
     said = []
     for name, answer in answers.items():

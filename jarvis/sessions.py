@@ -740,31 +740,47 @@ LEFT = _object({
                          "description": "The evidence it needs that is not in the material, "
                                         "for the author to research. Empty when none."}})
 
+# What a deck finding is about (Tim 2026-12-03): the content (the words,
+# the order, what is shown: the sender or the swarm can change it) or the
+# renderer (how JARVIS draws or measures the slide, which only a fix of
+# JARVIS changes). A deck stage's owners say it of each item they leave.
+CONTENT, RENDERER = "content", "renderer"
+ABOUT = (CONTENT, RENDERER)
+LEFT_ABOUT = _object({
+    **LEFT["properties"],
+    "about": {"type": "string", "enum": list(ABOUT),
+              "description": "content: the words, the order or what is shown, which the "
+                             "sender or the swarm can change. renderer: how JARVIS draws or "
+                             "measures the slide (the layout data, the proof, the shared "
+                             "deck, the narration timing JARVIS adds)."}})
 
-def signoff_form(concerns: list[str]) -> dict:
-    """A sign-off on each of these concerns, in the turn's answer."""
+
+def signoff_form(concerns: list[str], about: bool = False) -> dict:
+    """A sign-off on each of these concerns, in the turn's answer; with
+    `about`, each item left says what it is about (a deck stage's)."""
     return _array(_object({
         "concern": {"type": "string", "enum": list(concerns)},
         "state": {"type": "string", "enum": list(SIGN_STATES)},
         "reason": {"type": "string",
                    "description": "resolved: one sentence saying why, quoting the briefing. "
                                   "not_yet: what is left, in a sentence."},
-        "left": _array(LEFT)}))
+        "left": _array(LEFT_ABOUT if about else LEFT)}))
 
 
 ASK_SENDER = _array({"type": "string",
                      "description": "A question only the sender can answer."})
 
 
-def owner_form(concerns: list[str], edit: dict) -> dict:
+def owner_form(concerns: list[str], edit: dict, about: bool = False) -> dict:
     """An owner's turn (owner-prompts.md, "How you take part"): what it says,
     its edits (`edit`, the form of one edit of what is being worked on), the
     questions only the sender can answer, and its sign-off on each of its
-    concerns, all in the one turn."""
+    concerns, all in the one turn; with `about`, what each item left is
+    about (`LEFT_ABOUT`)."""
     return _object({"message": {"type": "string",
                                 "description": "What you say in the conversation."},
                     "edits": _array(edit), "ask_sender": ASK_SENDER,
-                    "signoff": signoff_form(concerns)})
+                    "signoff": signoff_form(concerns, about)})
 
 
 @dataclass
@@ -780,7 +796,8 @@ class SignOff:
     owner: str
     state: str
     reason: str
-    left: list = field(default_factory=list)    # each {"what", "fix", "evidence_missing"}
+    left: list = field(default_factory=list)    # each {"what", "fix", "evidence_missing"},
+                                                # a deck stage's with "about"
     stage: str = ""                 # where it was given (outline, pass-1, close-1, ...)
 
 
@@ -986,7 +1003,8 @@ class BrainSwarmSession:
             state, reason = str(s.get("state") or ""), str(s.get("reason") or "").strip()
             left = [{"what": str(i.get("what") or "").strip(),
                      "fix": str(i.get("fix") or "").strip(),
-                     "evidence_missing": str(i.get("evidence_missing") or "").strip()}
+                     "evidence_missing": str(i.get("evidence_missing") or "").strip(),
+                     **({"about": i["about"]} if i.get("about") in ABOUT else {})}
                     for i in s.get("left") or [] if isinstance(i, dict)]
             left = [i for i in left if i["what"]]
             if state == RESOLVED and reason:
