@@ -61,7 +61,8 @@ def no_spawn(env, monkeypatch):
     spawned = []
 
     async def fake_spawn(prompt, project_name, project_path, origin,
-                         resume_from=None, timeout_sec=0, folder_id=None, package_id=None):
+                         resume_from=None, timeout_sec=0, folder_id=None, package_id=None,
+                         model=None, engine=None, level=None):
         spawned.append((prompt, project_path, origin))
         return "fake-run-id"
 
