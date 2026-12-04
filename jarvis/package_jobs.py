@@ -880,11 +880,45 @@ def resume_after_restart(doc: dict) -> dict:
     return after
 
 
+def deliveries_to_resume() -> list[dict]:
+    """The approved packages a server that has since stopped was delivering
+    (the server delivers them itself, in no process of their own): this
+    server takes each over (`take_delivery`) and finishes it once,
+    looking first for the package already in Tim's Inbox."""
+    return [d for d in _jobs([["state", "=", RUNNING]])
+            if not d.get("pid") and to_deliver(d) and d.get("queued_by") != _this_server()]
+
+
+def take_delivery(job_id: str) -> Optional[dict]:
+    """This server takes over an approved delivery an earlier server did not
+    finish: the SAME job and run, `resumed` counted, its `resume` saying a
+    restart. None when it is not one to take (already taken, delivered or
+    ended)."""
+    taken = []
+
+    def write(d):
+        if not (d["state"] == RUNNING and not d.get("pid") and to_deliver(d)
+                and d.get("queued_by") != _this_server()):
+            return False
+        d.update(queued_by=_this_server(), resumed=int(d.get("resumed") or 0) + 1,
+                 resume={"why": RESTART, "step": STEPS[-1], "at": time.time()})
+        taken.append(True)
+    doc = _change(job_id, "delivery resumed", write)
+    if not taken:
+        return None
+    from jarvis import run_report
+    run_report.carried(doc, list(doc["done"]), why=RESTART, step=STEPS[-1])
+    log.info("package_jobs: job %s's approved delivery, left by an earlier server, is resumed",
+             job_id)
+    return doc
+
+
 def overdue(now: Optional[float] = None) -> list[dict]:
     """Put in Error each job that cannot go on any more: its sender has not
     answered within SENDER_WAIT_SEC, its process keeps ending with no step
-    finished (`resume_after_restart`), or the server stopped while
-    delivering it. A run queued by a server that has since stopped is
+    finished (`resume_after_restart`). An approved delivery an earlier
+    server did not finish is the server's to resume
+    (`deliveries_to_resume`). A run queued by a server that has since stopped is
     taken over (`take_over`) and a run whose process is gone with no error
     recorded is resumed (`resume_after_restart`), never put in Error. The
     jobs it put in Error."""
@@ -911,12 +945,7 @@ def overdue(now: Optional[float] = None) -> list[dict]:
                     "The sending agent answers the questions (package_answer) and asks for a "
                     "new run, or tells Tim why it cannot."))
         elif not doc.get("pid") and to_deliver(doc):
-            if doc.get("queued_by") != _this_server():
-                moved.append(error(
-                    doc["id"], step, "JARVIS stopped while delivering the package its sender "
-                                     "had approved.",
-                    "JARVIS was delivering the approved package to Tim's Inbox.",
-                    "A new run of the package; JARVIS starts it."))
+            pass        # the server resumes it (deliveries_to_resume), never an Error
         elif not doc.get("pid"):
             if doc["state"] == QUEUED and doc.get("queued_by") != _this_server():
                 take_over(doc)

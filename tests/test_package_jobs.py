@@ -1192,6 +1192,83 @@ def test_an_approved_package_that_cannot_be_delivered_is_in_error(wired, marks, 
     assert "could not be delivered" in error["reason"]
 
 
+def _approved_then_restarted(server, client, agent, folder, tmp_path, monkeypatch):
+    """A package its sender approved, its delivery begun by a server that
+    then stopped: the job left at its deliver step with no process."""
+    import asyncio
+    work = _start_work(client, agent, folder)
+    job = ask(client, agent, {"handoff": handoff(tmp_path)}, work=work).json()["job"]
+    _checked(tmp_path, job)
+    doc = pj.answer(job, {"check": "approve"}, session=PLAN)
+    assert pj.to_deliver(doc) and doc["pid"] is None
+    return asyncio, work, job, doc
+
+
+def test_a_delivery_that_landed_before_a_restart_is_recorded_and_never_sent_again(
+        wired, marks, tmp_path, spawned, monkeypatch):
+    """The earlier server put the package in Tim's Inbox and stopped before
+    recording the job delivered: the new server finds it by its signed
+    zip's bytes and the message carrying it, records it delivered, and
+    sends nothing again."""
+    from jarvis import conversation_log, messages_api, package_inbox
+    server, _hints, _store, folder, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    asyncio, work, job, doc = _approved_then_restarted(server, client, agent, folder, tmp_path,
+                                                       monkeypatch)
+    sent = doc["rounds"][-1]["package"]
+    item, arrival, _ = asyncio.run(server._send_message(
+        f"agent:{PLAN}", PLAN, work, sent["message"], Path(sent["archive"]).read_bytes(), None,
+        messages_api.Links()))
+    monkeypatch.setattr(pj, "_this_server", lambda: "a later server")
+    assert pj.overdue() == [], "never an Error"
+    sends = []
+    real = server._send_message
+
+    async def counted(*a, **k):
+        sends.append(a)
+        return await real(*a, **k)
+    monkeypatch.setattr(server, "_send_message", counted)
+    [finished] = asyncio.run(server._resume_deliveries())
+    assert sends == [], "nothing sent again"
+    done = pj.get(job)
+    assert done["state"] == pj.DELIVERED and done["resumed"] == 1
+    assert (done["result"]["inbox"], done["result"]["message"]) == (arrival.entry.id, item.id)
+    assert conversation_log.messages_where(carries=arrival.entry.id) == [item.id]
+    assert asyncio.run(server._resume_deliveries()) == [], "once"
+    timing = json.loads((Path(done["folder"]) / "timing.json").read_text())
+    assert timing["resumes"][-1]["why"] == pj.RESTART
+
+
+def test_a_delivery_that_had_not_landed_before_a_restart_is_sent_once(
+        wired, marks, tmp_path, spawned, monkeypatch):
+    from jarvis import conversation_log, package_inbox
+    server, _hints, _store, folder, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    asyncio, work, job, doc = _approved_then_restarted(server, client, agent, folder, tmp_path,
+                                                       monkeypatch)
+    monkeypatch.setattr(pj, "_this_server", lambda: "a later server")
+    assert pj.overdue() == []
+    sends = []
+    real = server._send_message
+
+    async def counted(*a, **k):
+        sends.append(a)
+        return await real(*a, **k)
+    monkeypatch.setattr(server, "_send_message", counted)
+    asyncio.run(server._resume_deliveries())
+    asyncio.run(server._resume_deliveries())
+    assert len(sends) == 1, "sent once"
+    done = pj.get(job)
+    assert done["state"] == pj.DELIVERED and done["error"] is None
+    [item] = [i for i in conversation_log.work_thread(work)
+              if i.carries == done["result"]["inbox"]]
+    assert item.id == done["result"]["message"]
+    sha = server._file_sha256(Path(doc["rounds"][-1]["package"]["archive"]))
+    assert len(package_inbox.with_bytes(sha)) == 1
+
+
 # -- the same request twice is one package (#211) ------------------------------------------
 
 def test_the_same_request_sent_twice_is_answered_with_the_package_already_asked_for(

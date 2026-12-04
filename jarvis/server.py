@@ -11575,6 +11575,56 @@ async def _deliver_package_run(doc: dict) -> dict:
         "archive": sent["archive"]})
 
 
+def _delivered_already(doc: dict) -> Optional[dict]:
+    """Whether the approved package of a delivery an earlier server did not
+    finish is already in Tim's Inbox: its signed zip's bytes (SHA-256) as an
+    inbox entry from the asking session. Found, the message carrying it is
+    looked for too, and recorded once now if the server stopped between the
+    two writes (`_record_message`, as `_send_message` records it). The
+    delivery's result, or None when the package has not arrived. Blocking."""
+    sent = doc["rounds"][-1].get("package") or {}
+    archive = Path(str(sent.get("archive") or ""))
+    if not archive.is_file():
+        return None
+    entries = [e for e in package_inbox.with_bytes(_file_sha256(archive))
+               if e.from_session == doc["session"]]
+    if not entries:
+        return None
+    entry = entries[-1]
+    carried = conversation_log.messages_where(carries=entry.id)
+    if carried:
+        message = carried[0]
+    else:
+        name = agent_directory.names_by_session().get(doc["session"]) or doc["session"]
+        message = _record_message(agent_key_store.agent_principal(doc["session"]),
+                                  doc["session"], name, doc.get("work") or "",
+                                  sent.get("message") or "", entry.id).id
+    return {"inbox": entry.id, "message": message, "package": entry.package_id,
+            "archive": str(archive)}
+
+
+async def _resume_deliveries() -> list[dict]:
+    """Each approved delivery an earlier server did not finish, taken over
+    and finished once (the owner, 2026-12-03: resume where it can, never an
+    Error that need not be): the package already in the Inbox is recorded
+    delivered with nothing sent again (`_delivered_already`); one that has
+    not arrived is delivered now (`_deliver_package_run`). The jobs it
+    finished."""
+    finished = []
+    for doc in await asyncio.to_thread(package_jobs.deliveries_to_resume):
+        taken = await asyncio.to_thread(package_jobs.take_delivery, doc["id"])
+        if taken is None:
+            continue
+        found = await asyncio.to_thread(_delivered_already, taken)
+        if found is not None:
+            log.info("packages: job %s was already delivered as %s, message %s; nothing sent "
+                     "again", taken["id"], found["inbox"], found["message"])
+            finished.append(await asyncio.to_thread(package_jobs.delivered, taken["id"], found))
+        else:
+            finished.append(await _deliver_package_run(taken))
+    return finished
+
+
 def _new_package_run(job_id: str, why: str, revision: Optional[dict] = None) -> dict:
     """The next run of a package, started (package_jobs.new_run, reusing
     every step whose inputs are unchanged; with `revision`, revising the
@@ -11778,6 +11828,7 @@ def _look_after_package_jobs() -> None:
 async def _watch_package_jobs() -> None:
     async def look() -> None:
         await asyncio.to_thread(_look_after_package_jobs)
+        await _resume_deliveries()
 
     await _every(PACKAGE_JOBS_LOOK_SEC, PACKAGE_JOBS_LOOP, look)
 

@@ -1143,6 +1143,12 @@ def for_package(package_id: str) -> list[Entry]:
                                       key=lambda d: d["arrived_at"])]
 
 
+def with_bytes(sha256: str) -> list[Entry]:
+    """Every entry of these exact bytes (the zip's SHA-256), open or closed,
+    oldest first: whether a package has already arrived."""
+    return [_entry(d) for d in sorted(_scan(sha256=sha256), key=lambda d: d["arrived_at"])]
+
+
 def every_for_work(work_id: str) -> list[Entry]:
     """Every package sent for this work item, open or closed, oldest first."""
     return [_entry(d) for d in sorted(_scan(work_id=work_id), key=lambda d: d["arrived_at"])]

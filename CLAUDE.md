@@ -1890,8 +1890,7 @@ The Error state (design: deliver `error_state`): a run that cannot go on
 (a sender that does not answer within `SENDER_WAIT_SEC`, 2 hours, swept by
 `package_jobs.overdue`; a step's `Blocked`; a step that fails; a run whose
 process keeps ending with no step finished, `RESTARTS_WITHOUT_PROGRESS`
-(3) automatic resumes in a row; a server that stopped while delivering an
-approved package) is `error`, with the step, the reason in plain words, what
+(3) automatic resumes in a row) is `error`, with the step, the reason in plain words, what
 was tried and what would fix it (`package_jobs.error`). Nothing else is an
 Error (Tim 2026-12-03: "Nothing goes to Error that need not; Error only for
 a real error."): a run queued by a server that has since stopped
@@ -1905,7 +1904,14 @@ SAME job and run queued again, `resumed` counted, its `done` steps carried
 forward and the step cache reusing every finished unit, timing.json's
 `resumes` entry and the step run again carrying `why` `restart`
 (`run_report.carried`, `run_report.step`), nobody told; `restarts` counts
-the resumes since a step last finished. A run waiting on its sender has no
+the resumes since a step last finished. An approved delivery an earlier
+server did not finish (`package_jobs.deliveries_to_resume`, `take_delivery`)
+is finished once by the server's look (`server._resume_deliveries`): its
+signed zip's bytes already in the package inbox from the asking session
+(`package_inbox.with_bytes`, then the message carrying it,
+`conversation_log.messages_where`, recorded now if missing) are recorded
+`delivered` with nothing sent again (`_delivered_already`), else it is
+delivered now (`_deliver_package_run`). A run waiting on its sender has no
 process and is left as it is. The server's look
 (`_watch_package_jobs`, every `PACKAGE_JOBS_LOOK_SEC`) tells everyone once
 (`server._package_job_errored`, `told`): the Work item is set to Error
