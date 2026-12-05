@@ -50,7 +50,8 @@ LAYOUT = ("Each turn of the session in order: its number and when it began (UTC)
           "commands it ran with their results, then its final message.")
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S UTC"
 NO_TIME = "time not recorded"
-_TURN = re.compile(r"^## Turn (\d+), (.+)$", re.M)
+# A whole line, held with fullmatch: no line separator inside it.
+_TURN = re.compile("## Turn (\\d+), ([^\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]+)")
 
 
 def turn_heading(number: int, at: Optional[float]) -> str:
@@ -130,7 +131,7 @@ def scan(text: str, first_command: Optional[int] = 1
             fence, opened, waiting = line, pos, False
         else:
             waiting = False
-            m = _TURN.match(line)
+            m = _TURN.fullmatch(line)
             c = _COMMAND.match(line) if m is None else None
             if m is not None and int(m.group(1)) == len(heads) + 1:
                 heads.append((pos, int(m.group(1)), _parse_when(m.group(2))))
