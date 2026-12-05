@@ -801,13 +801,11 @@ def told(job_id: str, message: Optional[int] = None) -> dict:
 def _alive(pid) -> bool:
     if not isinstance(pid, int) or pid <= 0:
         return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+    # Never os.kill(pid, 0): on Windows that is TerminateProcess, so the
+    # check would end the run it looks at. process_inspect only reads; a
+    # process it may not read (access denied) is taken as alive, as before.
+    from jarvis import process_inspect
+    return process_inspect.inspect_process(pid).state is not process_inspect.State.EXITED
 
 
 def overdue(now: Optional[float] = None) -> list[dict]:
