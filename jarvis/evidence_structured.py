@@ -43,6 +43,9 @@ NO_READER = "no reader"
 # Files JARVIS writes as it gathers (package_evidence's layout).
 HANDOFF = "handoff.json"
 SENDER_SESSION = "jarvis/sender-session.md"
+# What the gather step's presearch found in it (sender_transcript.py): turns
+# of the same transcript, read as one.
+SENDER_SESSION_FOUND = "jarvis/sender-session-found.md"
 TIM_RECORD = "jarvis/tim.md"
 WORK_ITEM_RECORD = "jarvis/work-item"
 SENDER_ANSWERS = "sender-answers/"
@@ -380,7 +383,7 @@ def type_of(stored: str, row_type: str, data: bytes) -> str:
         return NO_READER
     if stored == HANDOFF:
         return DATA
-    if stored == SENDER_SESSION:
+    if stored in (SENDER_SESSION, SENDER_SESSION_FOUND):
         return TRANSCRIPT
     if stored == TIM_RECORD or stored.startswith(WORK_ITEM_RECORD) \
             or stored.startswith(SENDER_ANSWERS):

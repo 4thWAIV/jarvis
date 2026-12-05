@@ -143,7 +143,12 @@ def test_a_real_package_s_evidence_is_typed_read_extracted_marked_and_scored(
     assert ("failed_test", "tests/test_x.py::test_move") in ci
     pr_facts = by_file["retrieved/pr-171.md"]["facts"]
     assert ("file_changed", "x") in {(f["field"], f["value"]) for f in pr_facts}
-    session = {(f["field"], f["value"]) for f in by_file["jarvis/sender-session.md"]["facts"]}
+    # The sender's whole transcript is never marked; what the gather step's
+    # presearch found in it is, as any other file.
+    assert "jarvis/sender-session.md" not in by_file
+    assert types["jarvis/sender-session-found.md"] == es.TRANSCRIPT
+    found = "jarvis/sender-session-found.md"
+    session = {(f["field"], f["value"]) for f in by_file[found]["facts"]}
     assert ("command", "pytest tests/test_work_folders.py -q") in session
 
     # extract_prose: the prose parts of logs and transcripts, for that
@@ -152,7 +157,7 @@ def test_a_real_package_s_evidence_is_typed_read_extracted_marked_and_scored(
     # one), and its marks say so.
     extracted = [f for m in by_file.values() for f in m["facts"] if f["by"] == "extraction"]
     assert extracted and all(f["value"] != "invented" for f in extracted)
-    for fact in by_file["jarvis/sender-session.md"]["facts"]:
+    for fact in by_file[found]["facts"]:
         if fact["by"] == "extraction":
             assert fact["value"] == "12 tests"      # from its final message, its prose part
     asked = [set(_ids(g["text"], "field")) for g in roles.given["extraction"]]
@@ -185,7 +190,7 @@ def test_a_real_package_s_evidence_is_typed_read_extracted_marked_and_scored(
     assert {s for s, m in by_file.items() if m["parts"]} == \
         {s for s, m in by_file.items() if m["prose_file"]} >= {
             "files/situation.md", "jarvis/tim.md", "handoff.json", "retrieved/pr-171.md"}
-    assert not by_file["jarvis/sender-session.md"]["parts"]
+    assert not by_file[found]["parts"]
     assert not by_file["retrieved/ci_run-99881.md"]["parts"]
     description = " ".join(p["segment"] for p in by_file["retrieved/pr-171.md"]["parts"])
     assert description and "diff --git" not in description
@@ -283,13 +288,49 @@ def test_marked_once_and_every_run_reuses_it(tmp_path, gh, checkout, transcript,
     assert sum(len(v) for v in roles.given.values()) == calls
 
 
+def test_gathered_again_by_new_code_marks_again_only_what_changed(
+        tmp_path, gh, checkout, transcript, monkeypatch, roles):  # noqa: F811
+    """A package gathered by older code is gathered again when asked for
+    again (package_gather.gather_code); the files it writes with the same
+    bytes keep their marks, so nothing unchanged is marked again."""
+    doc = _gathered(tmp_path, checkout, monkeypatch)
+    package_mark.mark(pj.get(doc["id"]))
+    calls = sum(len(v) for v in roles.given.values())
+    place = pe.place_of(doc)
+    records.update(place.record, lambda d: {**(d or {}), "gather_code": {"older": "code"}},
+                   by=records.JARVIS, change="older evidence", summary="older")
+    asked = len(gh)
+    second = pj.new_run(doc["id"], "asked for again")
+    package_gather.gather(second)
+    assert len(gh) > asked, "gathered again"
+    package_mark.mark(second)
+    assert sum(len(v) for v in roles.given.values()) == calls, "nothing changed, nothing marked"
+
+
+def test_the_whole_transcript_is_never_marked_even_in_older_evidence(
+        tmp_path, gh, checkout, transcript, monkeypatch, roles):  # noqa: F811
+    """Evidence an older gather left (the whole transcript, no presearch of
+    it): the mark step still never sends the transcript."""
+    doc = _gathered(tmp_path, checkout, monkeypatch)
+    place = pe.place_of(doc)
+    (place.folder / pe.SENDER_SESSION_FOUND).unlink()
+    pe.write_manifest(place, [r for r in pe.read_manifest(place)
+                              if r.stored != pe.SENDER_SESSION_FOUND])
+    whole = (place.folder / pe.SENDER_SESSION).read_text(encoding="utf-8")
+    package_mark.mark(pj.get(doc["id"]))
+    assert pe.SENDER_SESSION not in {f["file"] for f in package_mark.marked(place)["files"]}
+    sent = [g["text"] for v in roles.given.values() for g in v]
+    assert not any("pytest tests/test_work_folders.py -q" in t for t in sent), \
+        "no words of the transcript reached a role"
+    assert "pytest tests/test_work_folders.py -q" in whole
+
+
 def _units_now(doc: dict) -> dict:
     """Each gathered file's mark unit as the mark step names it now."""
     place = pe.place_of(doc)
     rows = pe.read_manifest(place)
     gathered = pe.gathered_rows(rows)
-    names = {r.stored for r in gathered if r.stored}
-    files = [f for f in package_mark.type_files(place, rows) if f.stored in names]
+    files = package_mark.to_mark(place, rows)
     texts = {f.stored: f.text for f in files}
     return {f.stored: package_mark.unit_of(doc, place, f, gathered, texts) for f in files}
 

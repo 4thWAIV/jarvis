@@ -6,6 +6,7 @@
   const byId = items => new Map(items.map(item => [item.id, item]));
   const slides = byId(doc.slides), assets = byId(doc.assets);
   const targets = new Map(model.targets.map(target => [target.member, target]));
+  const byDom = new Map(model.targets.map(target => [target.dom_id, target]));
   const references = byId(doc.references);
   references.set(doc.id,{description:"Authored presentation source",locator:"source.yaml",revision:model.source_sha256});
   const node = (tag, text) => { const e=document.createElement(tag); if(text!==undefined)e.textContent=text; return e; };
@@ -176,7 +177,22 @@
   }
   const layoutArrow=model.diagram_arrow||5;
   const renderers={chart,callout,figures,steps,diagram,text:textObject,vector:vectorObject,bar:barObject,table:tableObject,image:(object,parent)=>{
-    const asset=assets.get(object.asset),image=node("img");image.src=asset.path;image.alt=object.alt;image.dataset.asset=asset.id;
+    const asset=assets.get(object.asset);
+    // An SVG with parts is drawn inline (presentation.py _inline_pictures:
+    // proven static, its ids made this object's), so each part is an
+    // element narration rings by its own box.
+    const markup=model.pictures?.[object.id];
+    if(markup){
+      const parsed=new DOMParser().parseFromString(markup,"image/svg+xml").documentElement;
+      if(parsed.namespaceURI==="http://www.w3.org/2000/svg"&&parsed.localName==="svg"){
+        const svg=document.importNode(parsed,true);svg.classList.add("presentation-picture");
+        svg.setAttribute("role","img");svg.setAttribute("aria-label",object.alt);svg.dataset.asset=asset.id;
+        svg.style.setProperty("--natural-width",String(asset.width));svg.style.setProperty("--natural-height",String(asset.height));
+        svg.querySelectorAll("[id]").forEach(e=>{const target=byDom.get(e.id);if(target){e.dataset.member=target.member;e.tabIndex=-1;}});
+        parent.append(svg);return;
+      }
+    }
+    const image=node("img");image.src=asset.path;image.alt=object.alt;image.dataset.asset=asset.id;
     image.style.setProperty("--natural-width",String(asset.width));image.style.setProperty("--natural-height",String(asset.height));parent.append(image);
   }};
   function render(id) {
@@ -196,18 +212,21 @@
     return section;
   }
   // A decision's own objects (Decision.objects, slot "shown"), drawn in
-  // the band deck.js gives them above its options: each in its column, as
-  // the content slides' are, kept at least as tall as the program laid it
-  // out (model.shown, deck units).
+  // the band deck.js gives them above its options, arranged as the program
+  // arranged them (model.arranged: stacked top to bottom in the author's
+  // order, each the band's full width, or side by side in columns), what
+  // fills its place kept at least as tall as the program laid it out
+  // (model.shown, deck units).
   const decisions = byId(doc.decisions);
   function renderShown(decisionId, parent) {
     const decision=decisions.get(decisionId); if(!decision)return;
     parent.style.setProperty("--count",String(decision.objects.length));
+    parent.dataset.arranged=(model.arranged||{})[decisionId]||"columns";
     decision.objects.forEach(object=>{
       const slot=identify(node("div"),object.id);
       slot.className="presentation-slot";slot.dataset.object=object.id;slot.dataset.kind=object.type;slot.dataset.slot=object.slot;
       const least=(model.shown||{})[object.id];
-      if(least)slot.style.minHeight=`calc(${least} * var(--u))`;
+      if(least){slot.style.minHeight=`calc(${least} * var(--u))`;slot.dataset.fills="";}
       renderers[object.type](object,slot);parent.append(slot);
     });
   }

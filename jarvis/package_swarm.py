@@ -333,6 +333,9 @@ def _tools_note(run: "Run", name: str) -> str:
                     "for the evidence in its tiers, each item tagged")
     if tools & set(roles.FILE_READ_TOOLS):
         said.append(f"read_package_file and search_package_files in {run.place.folder}")
+    if tools & set(roles.TRANSCRIPT_TOOLS):
+        said.append("find_in_sender_transcript and read_sender_transcript for the sending "
+                    "session's whole transcript, by words, turn or time")
     if "knowledge_search" in tools:
         said.append(f"knowledge_search under {run.place.path}")
     if tools & set(roles.BATCH_SEARCH):
@@ -790,10 +793,10 @@ def research_note(run: Run) -> str:
 # the script's form and marking, the research log and the Work item's
 # research (step_cache.code).
 SWARM_CODE = ("jarvis.package_swarm", "jarvis.package_script", "jarvis.script_visuals",
-              "jarvis.working_set", "jarvis.evidence_tiers")
+              "jarvis.working_set", "jarvis.evidence_tiers", "jarvis.sender_transcript")
 # Research's own: the author's turn and the material it is given.
 RESEARCH_CODE = ("jarvis.package_swarm", "jarvis.working_set", "jarvis.evidence_tiers",
-                 "jarvis.work_research")
+                 "jarvis.work_research", "jarvis.sender_transcript")
 
 
 def tool_of(doc: dict, names: tuple[str, ...] = NAMES, more: tuple = (),
@@ -1069,8 +1072,19 @@ def merged_left(swarm: sessions.BrainSwarmSession, among) -> list[dict]:
                     "fixes": _once([{"by": m["owner"], "fix": m["fix"]}
                                     for m in members if m["fix"]]),
                     "evidence_missing": _once([{"by": m["owner"], "needs": m["evidence_missing"]}
-                                               for m in members if m["evidence_missing"]])})
+                                               for m in members if m["evidence_missing"]]),
+                    **_about(members)})
     return out
+
+
+def _about(members: list[dict]) -> dict:
+    """What a merged item is about, where its owners said (a deck stage's):
+    the renderer when any of them says so, since only a fix of JARVIS
+    changes that; else the content."""
+    said = {m["about"] for m in members if m.get("about")}
+    if not said:
+        return {}
+    return {"about": sessions.RENDERER if sessions.RENDERER in said else sessions.CONTENT}
 
 
 def list_text(items: list[dict]) -> str:
@@ -1078,7 +1092,8 @@ def list_text(items: list[dict]) -> str:
     lines = []
     for item in items:
         lines.append(f"{item['id']}. {item['what']} (raised by {', '.join(item['raised_by'])}; "
-                     f"{', '.join(item['concerns'])})")
+                     f"{', '.join(item['concerns'])}"
+                     + (f"; about the {item['about']}" if item.get("about") else "") + ")")
         lines += [f"   Suggested fix ({f['by']}): {f['fix']}" for f in item["fixes"]]
         lines += [f"   Evidence missing ({e['by']}): {e['needs']}"
                   for e in item["evidence_missing"]]
@@ -1152,8 +1167,10 @@ async def owners_turn(swarm: sessions.BrainSwarmSession, names, among, work, sta
     """Owners in parallel (each that owns one of `among`): each edits
     `work` (its edits applied by the program, in the order the owners are
     given, only where the old text is exactly there), asks the sender what
-    only the sender knows, and signs its concerns off, in the one turn.
-    What was applied and refused is said into the conversation."""
+    only the sender knows, and signs its concerns off, in the one turn
+    (each item left saying what it is about where `work.findings_about`,
+    the deck's). What was applied and refused is said into the
+    conversation."""
     turns = {}
     for name in names:
         mine = swarm.concerns_of(name, among)
@@ -1161,15 +1178,24 @@ async def owners_turn(swarm: sessions.BrainSwarmSession, names, among, work, sta
             continue
         sign = "\n".join(sessions._tag("concern", swarm.concerns[c].asks, id=c) for c in mine)
         turns[name] = (f"{add_of(name)}\n\nSign off, by id:\n{sign}",
-                       sessions.owner_form(mine, work.edit_form))
+                       sessions.owner_form(mine, work.edit_form,
+                                           getattr(work, "findings_about", False)))
     answers = await swarm.together(turns, TIMEOUT)
     said = []
     for name, answer in answers.items():
         edits = [e for e in answer.get("edits") or [] if isinstance(e, dict)]
         if edits:
-            _, applied, refused = work.edit(edits)
+            # The deck's source takes who edits: an edit of the words JARVIS
+            # builds from the script is put to the whole swarm (`put`).
+            if getattr(work, "edits_by", False):
+                _, applied, refused = work.edit(edits, by=name)
+            else:
+                _, applied, refused = work.edit(edits)
+            put = list(getattr(work, "put", None) or [])
             said.append(f"{name}'s edits to {work.name}: {len(applied)} applied, "
-                        f"{len(refused)} refused (old text not exactly there, or it would "
+                        + (f"{len(put)} put to the whole swarm as wording proposals, "
+                           if put else "")
+                        + f"{len(refused)} refused (old text not exactly there, or it would "
                         f"not check)." + "".join(f"\n- refused: {json.dumps(e, ensure_ascii=False)}"
                                                  for e in refused))
         swarm.sign(name, answer, stage, among)
@@ -1406,21 +1432,32 @@ def _unchecked(work, problems: list[str]) -> list[dict]:
 
 async def fix_passes(run: Run, swarm: sessions.BrainSwarmSession, kept: dict, flow: dict,
                      among, work, *, mark: Callable[[], object], revise: Callable[[list], object],
-                     given: Callable[[str], str], clock: Clock, prefix: str = ""
-                     ) -> Optional[str]:
+                     given: Callable[[str], str], clock: Clock, prefix: str = "",
+                     proposals=None) -> Optional[str]:
     """Fix passes and closes (construction-drafts.md "Cooperative swarm"
     flow 3 and 4, and the deck review the same way), from the stage `flow`
     holds: "waiting" when the sender is asked, "passed", "not passed", or
     "unchecked" when the author's revision never checked. `mark()` marks
     the work again (the script; nothing for the deck); `revise(items)` is
     the author's close, True once what it wrote checks; `given(name)` what
-    each owner is given."""
+    each owner is given. `proposals` (the deck's wording proposals,
+    package_deck): an edit of the words in a pass's turn is a proposal
+    (`open`, `shut`), and every proposal of the pass is decided by the whole
+    swarm right after it (`settle`), before what is left is merged."""
     while True:
         n, stage = flow["pass"], flow["stage"]
         if stage == f"{prefix}pass":
             with clock(f"{prefix}pass-{n}"):
-                await owners_turn(swarm, FIXERS, among, work, f"{prefix}pass-{n}",
-                                  lambda name: given(name))
+                if proposals is not None:
+                    proposals.open(n)
+                try:
+                    await owners_turn(swarm, FIXERS, among, work, f"{prefix}pass-{n}",
+                                      lambda name: given(name))
+                finally:
+                    if proposals is not None:
+                        proposals.shut()
+            if proposals is not None:
+                await proposals.settle(n)
             flow["left"] = merged_left(swarm, among)
             flow["stage"] = f"{prefix}asked-after-pass"
             if not flow["left"]:

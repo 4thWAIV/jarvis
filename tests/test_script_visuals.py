@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 
+import pytest
 import yaml
 
 from jarvis import make_package as mp, package_evidence as pe, package_script as script_
@@ -522,11 +523,12 @@ def test_an_edit_of_a_built_word_is_the_same_edit_of_the_script():
     assert any("JARVIS sets it from the script" in w for w in sv.script_edits(script, retyped)[1])
 
 
-def test_the_deck_source_makes_a_built_word_s_edit_in_the_script(tmp_path):
-    from jarvis import package_deck
+def test_the_deck_source_puts_a_built_word_s_edit_to_the_swarm_never_applying_it(tmp_path):
+    from jarvis import deck_words, package_deck
     held = sources(tmp_path)
     assert held
-    run = ps.Run(doc={"folder": str(tmp_path), "request": {"questions": [{"id": "lunch"}]}},
+    run = ps.Run(doc={"folder": str(tmp_path), "package": "package-words", "run": "run-1",
+                      "request": {"questions": [{"id": "lunch"}]}},
                  place=pe.Place(None, "p1"), rows=[], marked={})
     script_.write(run.script, a_script())
     package_deck.source_of(run).parent.mkdir(parents=True)
@@ -538,33 +540,67 @@ def test_the_deck_source_makes_a_built_word_s_edit_in_the_script(tmp_path):
         package_deck.from_script(run)
         builds.append(1)
         return object()
-    source = package_deck.DeckSource(run, build)
+    kept: dict = {}
+    words = deck_words.DeckWords(run, kept, build=build, tool=lambda: {}, layout=lambda s: None)
+    source = package_deck.DeckSource(run, build, words)
     text = source.text()
     old = "Nobody pays at the table."
     at = text.index(old)
-    after, applied, refused = source.edit([{"start": at, "end": at + len(old), "old": old,
-                                            "new": "Nobody pays at the till.", "reason": "r",
-                                            "source": ""}])
-    assert refused == [] and applied[0]["in"] == "script.yaml"
+    edit = {"start": at, "end": at + len(old), "old": old, "new": "Nobody pays at the till.",
+            "reason": "r", "source": ""}
+    # Outside a review pass's turn it is refused: never applied, never raised.
+    _, applied, refused = source.edit([edit], by="editor")
+    assert applied == [] and refused[0]["why"] == deck_words.NOT_IN_A_PASS
+    assert words.proposals == []
+    # In a pass's turn it is put to the whole swarm as a proposal; the
+    # script keeps the passed words until the swarm decides.
+    words.open(1)
+    after, applied, refused = source.edit([edit], by="editor")
+    words.shut()
+    assert applied == [] and refused == [] and source.put == [edit]
+    [proposal] = words.proposals
+    assert (proposal["slide"], proposal["passed"], proposal["proposers"]) == (
+        "how", old, ["editor"])
+    assert [w["words"] for w in proposal["wordings"]] == [old, "Nobody pays at the till."]
+    assert script_.read(run.script)["slides"][1]["on_screen"][1]["says"] == old
+    assert old in after
+    # Decided (here, all five agreed in round 1), the words are written into
+    # the script and only that slide is written again.
+    proposal["end"] = {"how": deck_words.AGREED, "round": 1, "wording": "w1",
+                       "words": "Nobody pays at the till."}
+    assert words._close(proposal) is True
     assert script_.read(run.script)["slides"][1]["on_screen"][1]["says"] == \
         "Nobody pays at the till."
-    # The deck step works from the script as it stands: its plan re-read,
-    # only the slide whose script changed is written again.
     plan = package_deck.Plan(run, a_script())
     plan.parts = {"costs": {"slide": {}}, "how": {"slide": {}}}
     was = {sid: u.key for sid, u in plan.source_units.items()}
     assert plan.refresh() == ["how"] and list(plan.parts) == ["costs"]
     assert plan.source_units["costs"].key == was["costs"] != plan.source_units["how"].key
-    assert "Nobody pays at the till." in after and old not in after
-    # A number its source does not hold is not put in the script, so it is
-    # not applied.
+    assert "Nobody pays at the till." in source.text()
+    # The decided words are closed for the rest of the run: any later edit
+    # or proposal on them is refused, saying how they were decided.
+    text = source.text()
+    at = text.index("Nobody pays at the till.")
+    words.open(2)
+    _, applied, refused = source.edit([{"start": at, "end": at + 6, "old": "Nobody",
+                                        "new": "No one", "reason": "r", "source": ""}],
+                                      by="context_owner")
+    words.shut()
+    assert applied == [] and "decided by the swarm" in refused[0]["why"]
+    assert "agreed by all five in round 1" in refused[0]["why"]
+    assert "Decided by the swarm, not for review" in deck_words.marked_note(kept)
+    # A number its source does not hold would not check, so it is refused at
+    # once, never debated.
     text = source.text()
     at = text.index("14.0") if "14.0" in text else text.index(": 14")
     old = text[at:at + 4]
+    words.open(2)
     _, applied, refused = source.edit([{"start": at, "end": at + 4, "old": old,
                                         "new": old.replace("14", "15"), "reason": "r",
-                                        "source": ""}])
-    assert applied == [] and "not applied" in refused[0]["why"]
+                                        "source": ""}], by="editor")
+    words.shut()
+    assert applied == [] and "refused at once" in refused[0]["why"]
+    assert words.proposals[-1]["end"]["how"] == deck_words.REFUSED
     assert script_.read(run.script)["slides"][0]["on_screen"][1]["rows"][1]["values"][1][
         "value"] == "14"
     # An edit of the arrangement stays the deck's.
@@ -666,3 +702,402 @@ def test_a_chart_s_words_with_a_source_are_found_at_their_position(tmp_path):
     rows[2]["values"][0].update(source="files/survey.md", position="line 2")
     assert any("rows[2].values[0] ('Bistro'): the words are not in files/survey.md at line 2"
                in p for p in script_.problems(script, ["lunch"], held))
+
+
+# ── narration walks the slide (Tim 2026-12-03) ────────────────────────────
+
+def _node(ident, label, shape, tone):
+    return {"id": ident, "label": label, "shape": shape, "tone": tone, "when": ""}
+
+
+def _slide_saying_more_than_it_shows() -> dict:
+    """A delivered slide, made general, as its script held it:
+    three boxes and a callout on
+    screen, one paragraph of narration about much else."""
+    return {
+        "id": "personal-plan",
+        "title": "The personal plan keeps the rules on one machine",
+        "on_screen": [
+            {"kind": "diagram", "diagram": "flow",
+             "text": "In the personal design, the client uses one person’s policy to "
+                     "select tools and decide when a call needs approval.",
+             "nodes": [_node("policy", "Local client\nPerson’s policy", "document",
+                             "accent"),
+                       _node("tools", "Offer permitted tools", "box", "neutral"),
+                       _node("grant", "Ask before a sensitive call", "box", "good")],
+             "links": [{"from": "policy", "to": "tools", "label": "", "style": "arrow"},
+                       {"from": "policy", "to": "grant", "label": "", "style": "arrow"}],
+             "groups": []},
+            {"kind": "callout", "label": "Internal build · 1 March",
+             "says": "Signed loader and runtime for macOS, Windows and Linux, each on arm64 "
+                     "and x64. Next: one complete user workflow."}],
+        "narration": (
+            "The personal offer is free or twenty dollars a month in the design. One person "
+            "keeps the client and data on their machine, with no server to run. The signed "
+            "build establishes that the engine loads and runs; the diagram shows how the "
+            "client is meant to handle a task. All six controls are partial. Even on a "
+            "checked call, the agent must interpret the policy. Other routes remain, logging "
+            "is best effort, and only major decisions are recorded. Some requests lack "
+            "identity checks, and none identify the app. Git, the version-history system, "
+            "can restore selected changes. Harbor would keep the client, its policy language "
+            "and the Acme system that plans and carries out the work."),
+        "facts": [], "answers": ["ready-to-share"], "decision": None}
+
+
+def test_a_string_narration_is_one_cue_lighting_the_first_object():
+    slide = _slide_saying_more_than_it_shows()
+    [cue] = sv.Built(slide).narration
+    assert cue == {"id": "personal-plan-say", "say": slide["narration"],
+                   "focus": ["personal-plan-v1"]}
+    assert script_.problems({"version": "script/1", "slides": [slide]},
+                            ["ready-to-share"]) == []
+
+
+def test_script_cues_are_built_into_deck_cues_lighting_their_parts(tmp_path):
+    slide = _slide_saying_more_than_it_shows()
+    slide["narration"] = [
+        {"say": "One person's policy decides.", "focus": ["personal-plan-v1-policy"]},
+        {"say": "It offers the tools it permits,",
+         "focus": ["personal-plan-v1-tools", "personal-plan-v1-l1"]},
+        {"say": "and asks before a sensitive call.",
+         "focus": ["personal-plan-v1-grant"]},
+        {"say": "The signed build runs on three systems.",
+         "focus": ["personal-plan-v2"]}]
+    script = {"version": "script/1", "slides": [slide]}
+    assert script_.problems(script, ["ready-to-share"]) == []
+    built = sv.built_slides(script)
+    [deck_slide] = built["slides"]
+    assert [(c["id"], c["focus"]) for c in deck_slide["narration"]] == [
+        ("personal-plan-say-1", ["personal-plan-v1-policy"]),
+        ("personal-plan-say-2", ["personal-plan-v1-tools",
+                                          "personal-plan-v1-l1"]),
+        ("personal-plan-say-3", ["personal-plan-v1-grant"]),
+        ("personal-plan-say-4", ["personal-plan-v2"])]
+    # Each cue's words are marked and edited on their own.
+    assert [u.field for u in script_.units(script) if u.field.startswith("narration")] == [
+        f"narration[{n}].say" for n in range(4)]
+    edited, applied, _ = script_.apply_edits(script, [
+        {"slide": "personal-plan", "field": "narration[3].say", "start": 4,
+         "end": 10, "old": "signed", "new": "internal"}])
+    assert applied and edited["slides"][0]["narration"][3]["say"].startswith("The internal")
+    # It is a deck JARVIS reads, its cues lighting what they name.
+    folder = tmp_path / "deck"
+    folder.mkdir()
+    (folder / "presentation.yaml").write_text(
+        yaml.safe_dump(json.loads(json.dumps(_deck_with(built))), sort_keys=False,
+                       allow_unicode=True), encoding="utf-8")
+    read_source(folder / "presentation.yaml")
+    # The author's own cues in the deck source are kept.
+    source = _deck_with(built)
+    source["slides"][0]["narration"] = [{"id": "mine", "say": "Mine.",
+                                         "focus": ["personal-plan-title"]}]
+    assert sv.apply(source, script)["slides"][0]["narration"] == \
+        [{"id": "mine", "say": "Mine.", "focus": ["personal-plan-title"]}]
+
+
+def test_a_script_cue_lighting_a_part_the_slide_lacks_is_refused():
+    slide = _slide_saying_more_than_it_shows()
+    slide["narration"] = [{"say": "The policy.", "focus": ["personal-plan-v1-policy"]},
+                          {"say": "The price.", "focus": ["personal-plan-v3"]}]
+    [problem] = script_.problems({"version": "script/1", "slides": [slide]},
+                                 ["ready-to-share"])
+    assert problem.startswith("slide 1 (personal-plan) narration[1] lights "
+                              "'personal-plan-v3', which the slide does not have.")
+    assert "personal-plan-v1-grant" in problem
+    # Nothing else about cues is refused: one long cue lighting one part.
+    slide["narration"] = [{"say": " ".join(["word"] * 200),
+                           "focus": ["personal-plan-v2"]}]
+    assert script_.problems({"version": "script/1", "slides": [slide]},
+                            ["ready-to-share"]) == []
+
+
+def _decision_in_cues() -> dict:
+    """package-d30a2ddeb9cb run-4's decision slide, made general: a
+    comparison and a hold notice beside the options, its narration three
+    cues, the first two lighting the comparison's row, the last the notice."""
+    slide = _slide_saying_more_than_it_shows()
+    slide["decision"] = {"id": "ready", "question": "Release it?", "options": [
+        {"id": "yes", "name": "Yes", "says": "Release."},
+        {"id": "no", "name": "No", "says": "Wait."}]}
+    slide["narration"] = [{"say": "Here is the flow.", "focus": ["personal-plan-v1"]},
+                          {"say": "Release it, or say what to change.",
+                           "focus": ["personal-plan-v1-policy", "personal-plan-v1-tools"]},
+                          {"say": "Until you answer, it waits.", "focus": ["personal-plan-v2"]}]
+    return slide
+
+
+def test_a_decision_slide_s_cues_light_what_it_shows_one_by_one():
+    # Owner-approved narration as cues (2026-12-03) extended to decision
+    # slides: each cue is said as its own beat, lighting the objects or the
+    # parts it names, never joined into one say lighting nothing.
+    part = sv.Built(_decision_in_cues()).decision_part()
+    assert "say" not in part
+    assert part["narration"] == [
+        {"id": "personal-plan-say-1", "say": "Here is the flow.", "focus": ["personal-plan-v1"]},
+        {"id": "personal-plan-say-2", "say": "Release it, or say what to change.",
+         "focus": ["personal-plan-v1-policy", "personal-plan-v1-tools"]},
+        {"id": "personal-plan-say-3", "say": "Until you answer, it waits.",
+         "focus": ["personal-plan-v2"]}]
+    # One stretch of words is still the decision's one say.
+    one = _decision_in_cues()
+    one["narration"] = "Here is the flow. Release it?"
+    assert sv.Built(one).decision_part()["say"] == "Here is the flow. Release it?"
+    assert "narration" not in sv.Built(one).decision_part()
+
+
+def test_a_decision_s_cues_are_built_lit_and_told_in_turn(tmp_path):
+    from jarvis import decision_package as dp, package_deck, presentation_proof as pp
+    from jarvis.presentation import compile_deck
+    script = {"version": "script/1", "slides": [_decision_in_cues()]}
+    built = sv.built_slides(script)
+    deck = _deck_with(built)
+    deck["slides"] = [{"id": "personal-plan", "type": "decision", "decision": "ready"}]
+    deck["decisions"] = [{"id": "ready", "question": "?", "recommended": "yes",
+                          "reason": "It is ready.", "text_only": "Two ways of working.",
+                          "options": [{"id": "yes", "name": "-", "says": "-"},
+                                      {"id": "no", "name": "-", "says": "-"}]}]
+    applied = sv.apply(deck, script)
+    decision = applied["decisions"][0]
+    assert "say" not in decision and [c["id"] for c in decision["narration"]] == [
+        "personal-plan-say-1", "personal-plan-say-2", "personal-plan-say-3"]
+    assert package_deck.script_problems(script, applied) == []
+    # An edit of a cue's words is an edit of that cue in the script; one
+    # lighting another part is the script slide's own change.
+    edited = copy.deepcopy(applied)
+    edited["decisions"][0]["narration"][2]["say"] = "Until you answer, nothing goes out."
+    edits, why = sv.script_edits(script, edited)
+    assert why == [] and [(e["field"], e["new"]) for e in edits] == [
+        ("narration[2].say", "Until you answer, nothing goes out.")]
+    relit = copy.deepcopy(applied)
+    relit["decisions"][0]["narration"][2]["focus"] = ["personal-plan-v1"]
+    assert any("the decision's narration" in w for w in sv.script_edits(script, relit)[1])
+    # Built: each cue is a beat after the question, lighting its parts, and
+    # no request to choose is added after them.
+    folder = tmp_path / "deck"
+    folder.mkdir()
+    script_.write(tmp_path / "script.yaml", script)
+    (folder / "presentation.yaml").write_text(yaml.safe_dump(
+        json.loads(json.dumps(applied)), sort_keys=False, allow_unicode=True), encoding="utf-8")
+    made = compile_deck(folder / "presentation.yaml", tmp_path / "out")
+    story = json.loads((made.package_source / "story.json").read_text())
+    [asked] = [s for s in story["slides"] if s.get("waits") == "ready"]
+    assert [b["say"] for b in asked["beats"]] == [
+        "Here is the flow.",
+        "Release it, or say what to change.", "Until you answer, it waits."]
+    assert [b["targets"] for b in asked["beats"]] == [
+        ["#presentation-main-personal-plan-v1"],
+        ["#presentation-main-personal-plan-v1-policy", "#presentation-main-personal-plan-v1-tools"],
+        ["#presentation-main-personal-plan-v2"]]
+    assert dp.builder().ASK["en"] not in [b["say"] for b in asked["beats"]]
+    # The reviewers see what each cue lights and that nothing is left unlit.
+    proof = json.loads((made.package_source / pp.PROOF_FILE).read_text())
+    [ask] = [s for s in proof["slides"] if s["type"] == "decision"]
+    facts = ask["narration_facts"]
+    assert [[t["id"] for t in c["lights"]] for c in facts["cues"]] == [
+        ["personal-plan-v1"], ["personal-plan-v1-policy", "personal-plan-v1-tools"],
+        ["personal-plan-v2"]]
+    assert facts["not_lit"] == []
+    assert [c.get("focus") for c in ask["narration"]] == \
+        [c["focus"] for c in decision["narration"]]
+
+
+def test_a_decision_s_cue_lights_only_what_it_shows(tmp_path):
+    from jarvis.presentation_source import DeckCompileError
+    script = {"version": "script/1", "slides": [_decision_in_cues()]}
+    deck = _deck_with(sv.built_slides(script))
+    deck["slides"] = [{"id": "personal-plan", "type": "decision", "decision": "ready"}]
+    deck["decisions"] = [{"id": "ready", "question": "?", "recommended": "yes",
+                          "reason": "It is ready.", "text_only": "Two ways of working.",
+                          "options": [{"id": "yes", "name": "-", "says": "-"},
+                                      {"id": "no", "name": "-", "says": "-"}]}]
+    applied = sv.apply(deck, script)
+    script_.write(tmp_path / "script.yaml", script)
+
+    def read(change):
+        source = copy.deepcopy(applied)
+        change(source["decisions"][0])
+        folder = tmp_path / f"try-{len(list(tmp_path.iterdir()))}"
+        folder.mkdir()
+        (folder / "presentation.yaml").write_text(yaml.safe_dump(
+            json.loads(json.dumps(source)), sort_keys=False, allow_unicode=True),
+            encoding="utf-8")
+        return read_source(folder / "presentation.yaml")
+
+    read(lambda d: None)
+    with pytest.raises(DeckCompileError, match="not one of the objects this decision shows"):
+        read(lambda d: d["narration"][0].update(focus=["yes"]))
+    with pytest.raises(DeckCompileError, match="never both"):
+        read(lambda d: d.update(say="Choose."))
+
+
+def test_the_reviewers_get_the_facts_of_a_slide_saying_more_than_it_shows():
+    from jarvis import presentation_proof as pp
+    [slide] = sv.built_slides({"version": "script/1",
+                               "slides": [_slide_saying_more_than_it_shows()]})["slides"]
+    facts = pp.narration_facts(slide["title"], slide["objects"], slide["narration"])
+    words = len(_slide_saying_more_than_it_shows()["narration"].split())
+    assert facts["words"] == words == 116
+    assert facts["spoken_seconds"] == round(words * 60 / pp.SPOKEN_WORDS_PER_MINUTE, 1) == 46.4
+    [cue] = facts["cues"]
+    assert [t["id"] for t in cue["lights"]] == ["personal-plan-v1"]
+    # The callout is never lit: the one cue lights the diagram only.
+    assert [(p["id"], p["kind"]) for p in facts["not_lit"]] == [
+        ("personal-plan-v2", "callout")]
+    # Said, not shown: the price, the controls, Harbor and Acme.
+    said = facts["said_not_shown"]
+    for word in ("twenty", "dollars", "controls", "partial", "harbor", "acme"):
+        assert word in said
+    # Shown words are not listed, and a short word starting a sentence is
+    # no term (so "Git," opening one is not looked for: a plain measure).
+    for word in ("policy", "machine", "signed", "the", "all", "even", "git"):
+        assert word not in said
+    # Cues lighting each part leave nothing unlit.
+    cues = [{"id": "c1", "say": "Policy.", "focus": ["personal-plan-v1"]},
+            {"id": "c2", "say": "Build.", "focus": ["personal-plan-v2"]}]
+    assert pp.narration_facts(slide["title"], slide["objects"], cues)["not_lit"] == []
+    # Lighting one node leaves the diagram's other nodes unlit.
+    cues = [{"id": "c1", "say": "Policy.", "focus": ["personal-plan-v1-policy"]}]
+    assert [p["id"] for p in pp.narration_facts(slide["title"], slide["objects"],
+                                                cues)["not_lit"]] == [
+        "personal-plan-v1-tools", "personal-plan-v1-grant",
+        "personal-plan-v2"]
+
+
+def test_the_author_is_told_to_talk_through_the_slide():
+    from jarvis import package_deck
+    sentence = ("Talk through the slide part by part, and put on the slide whatever you want "
+                "them to remember.")
+    assert role_prompts.TALK_THROUGH == sentence
+    assert sentence in role_prompts.PROMPTS["author"].system
+    assert role_prompts.AUTHOR_VISUALS.endswith(sentence)
+    assert package_deck.TALK_THROUGH == sentence
+
+
+# ── an SVG picture's parts (2026-12-04, picture-parts option A) ───────────
+
+KITCHEN_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">'
+    '<defs><linearGradient id="shade"><stop offset="0" stop-color="#ddd"/></linearGradient></defs>'
+    '<rect id="counter" x="20" y="200" width="300" height="120" fill="url(#shade)"/>'
+    '<g id="Layer_1"><circle id="kettle" cx="400" cy="120" r="40" fill="#333"/></g></svg>')
+
+
+def _script_with_kitchen(tmp_path, focus):
+    held = sources(tmp_path)
+    (tmp_path / "files" / "kitchen.svg").write_text(KITCHEN_SVG, encoding="utf-8")
+    script = a_script()
+    picture = {"kind": "picture", "text": "The office kitchen", "source": "", "position": "",
+               "path": "files/kitchen.svg", "rows": []}
+    how = script["slides"][1]
+    how["on_screen"] = [how["on_screen"][0], picture]
+    how["narration"] = [{"say": "Order by Thursday noon.", "focus": ["how-v1"]},
+                        {"say": "The kettle is by the window.", "focus": focus}]
+    return script, held
+
+
+def test_a_cue_lights_an_element_of_an_svg_picture_by_its_id(tmp_path):
+    from jarvis import picture_proof
+    from jarvis.presentation import compile_deck
+    script, held = _script_with_kitchen(tmp_path, ["how-v2-kettle"])
+    # Its parts are its drawn elements with an id of lowercase letters,
+    # digits and hyphens: never a definition, never another spelling.
+    assert picture_proof.prove(tmp_path / "files" / "kitchen.svg").parts == ("counter", "kettle")
+    assert script_.problems(script, ["lunch"], held) == []
+    # Built into the deck, the cue is kept and lights that element.
+    folder = tmp_path / "deck"
+    folder.mkdir()
+    (tmp_path / "script.yaml").write_text(script_.dump(script), encoding="utf-8")
+    source = sv.apply(_deck_with(sv.built_slides(script)), script, folder, held)
+    how = next(s for s in source["slides"] if s["id"] == "how")
+    assert how["narration"][1]["focus"] == ["how-v2-kettle"]
+    (folder / "presentation.yaml").write_text(
+        yaml.safe_dump(json.loads(json.dumps(source)), sort_keys=False, allow_unicode=True),
+        encoding="utf-8")
+    mp.fill_assets(folder / "presentation.yaml")
+    made = compile_deck(folder / "presentation.yaml", tmp_path / "compiled")
+    targets = json.loads(made.target_index.read_text())
+    kettle = next(t for t in targets if t["member"] == "how-v2-kettle")
+    assert kettle["kind"] == "part" and kettle["dom_id"] == "presentation-main-how-v2-kettle"
+    data = (made.package_source / "presentation-data.js").read_text()
+    model = json.loads(data[len("window.PRESENTATION = "):].rstrip().rstrip(";"))
+    # Drawn inline, its ids made the object's, its references with them.
+    markup = model["pictures"]["how-v2"]
+    assert 'id="presentation-main-how-v2-kettle"' in markup
+    assert 'fill="url(#presentation-main-how-v2-shade)"' in markup
+    assert "<script" not in markup and "href" not in markup
+    story = json.loads((made.package_source / "story.json").read_text())
+    assert any("#presentation-main-how-v2-kettle" in beat["targets"]
+               for slide in story["slides"] for beat in slide["beats"])
+
+
+def test_a_cue_naming_an_id_the_svg_does_not_have_is_refused(tmp_path):
+    script, held = _script_with_kitchen(tmp_path, ["how-v2-toaster"])
+    [problem] = script_.problems(script, ["lunch"], held)
+    assert "narration[1] lights 'how-v2-toaster', element 'toaster' of the picture " \
+           "'files/kitchen.svg', which has no drawn element with that id" in problem
+    assert "how-v2-counter, how-v2-kettle" in problem
+    # A raster picture has no parts.
+    (tmp_path / "files" / "kitchen.png").write_bytes(_png())
+    script["slides"][1]["on_screen"][1]["path"] = "files/kitchen.png"
+    script["slides"][1]["narration"][1]["focus"] = ["how-v2-kettle"]
+    [problem] = script_.problems(script, ["lunch"], held)
+    assert "element 'kettle' of the picture 'files/kitchen.png'" in problem
+    assert problem.endswith("parts: it has none.")
+
+
+def test_a_later_run_keeps_the_swarm_s_decided_words_unless_its_slide_is_named(tmp_path):
+    from jarvis import deck_words, package_deck, step_cache
+    sources(tmp_path)
+    old, new = "Nobody pays at the table.", "Nobody pays at the till."
+    field = next(u.field for u in script_.units(a_script())
+                 if u.slide == "how" and u.text == old)
+
+    def run_of(n: int, revisions: list[dict]) -> ps.Run:
+        (tmp_path / f"run-{n}").mkdir()
+        run = ps.Run(doc={"folder": str(tmp_path), "package": "package-words",
+                          "run": f"run-{n}", "inputs": {"revisions": revisions},
+                          "request": {"questions": [{"id": "lunch"}]}},
+                     place=pe.Place(None, "p1"), rows=[], marked={})
+        script_.write(run.script, a_script())
+        return run
+    # The first run's swarm decided the words of slide `how`.
+    first = run_of(1, [])
+    decided = {"id": "p1", "pass": 1, "slide": "how", "field": field, "at": [0, len(old)],
+               "passed": old, "proposers": ["editor"], "rounds": [], "run": "run-1",
+               "wordings": [{"id": "passed", "words": old, "by": None},
+                            {"id": "w1", "words": new, "by": "editor", "round": 0}],
+               "revisions_at": 0,
+               "end": {"how": "agreed", "round": 1, "wording": "w1", "words": new,
+                       "applied": True}}
+    step_cache.computed(step_cache.Unit(deck_words.KIND, "how", {"slide": "how"}), first.doc,
+                        0.0, value=[decided])
+
+    def restored(revisions: list[dict]) -> tuple[list[str], dict, ps.Run]:
+        run = run_of(len(list(tmp_path.glob("run-*"))) + 1, revisions)
+        kept: dict = {}
+        words = deck_words.DeckWords(run, kept, build=lambda: object(), tool=lambda: {},
+                                     layout=lambda s: None)
+        return words.restore(a_script()), kept, run
+    # A later run keeps them: put back in its script and closed.
+    back, kept, run = restored([{"by": "sender", "words": "The costs slide needs a total.",
+                                 "run": "run-1"}])
+    assert back == ["how"]
+    assert script_.read(run.script)["slides"][1]["on_screen"][1]["says"] == new
+    assert kept["deck_words"]["proposals"][0]["kept_from"] == "run-1"
+    assert "decided by the swarm" in deck_words.closed_why(
+        kept, script_.read(run.script), "how", field, 0, 6)
+    assert deck_words.decisions_text(kept["deck_words"]["proposals"]) == ""
+    # Unless the sender's or the user's own words since name that slide: by
+    # its id, its number or its title.
+    title = a_script()["slides"][1]["title"]
+    for said in ("Change the how slide.", "Slide 2 is wrong.", f"{title} misses the point."):
+        for by in ("sender", "tim"):
+            back, kept, run = restored([{"by": by, "words": said, "run": "run-1"}])
+            assert back == [] and kept["deck_words"]["decided"] == []
+            assert script_.read(run.script)["slides"][1]["on_screen"][1]["says"] == old
+    # Words given before the decision do not count against it.
+    decided["revisions_at"] = 1
+    step_cache.computed(step_cache.Unit(deck_words.KIND, "how", {"slide": "how"}), first.doc,
+                        0.0, value=[decided], replace=True)
+    back, _, _ = restored([{"by": "sender", "words": "Slide 2 is wrong.", "run": "run-1"}])
+    assert back == ["how"]

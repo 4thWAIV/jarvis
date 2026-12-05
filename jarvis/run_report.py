@@ -320,9 +320,11 @@ def _stages(folder: Path) -> list[dict]:
 
 
 @contextlib.contextmanager
-def step(doc: dict, name: str) -> Iterator[None]:
+def step(doc: dict, name: str, why: str = "") -> Iterator[None]:
     """A step of the run, timed, every call made meanwhile kept with it;
-    written into the run's timing.json when it ends, however it ends."""
+    written into the run's timing.json when it ends, however it ends. `why`
+    says the step is run again after the run's process was gone (`restart`,
+    package_jobs.resume_after_restart): the entry is `resumed`, with it."""
     global _current
     folder = Path(doc["folder"])
     entry = _Step(name, doc)
@@ -342,10 +344,13 @@ def step(doc: dict, name: str) -> Iterator[None]:
             body = _read(path) or {"job": doc.get("id"), "package": doc.get("package"),
                                    "run": doc.get("run"), "work": doc.get("work"),
                                    "steps": []}
-            resumed = any(s.get("step") == name for s in body["steps"])
+            resumed = bool(why) or any(s.get("step") == name for s in body["steps"])
             ended = time.time()
-            body["steps"].append(step_entry(entry, ended, outcome, resumed,
-                                            _searches(folder, entry.began, ended)))
+            got = step_entry(entry, ended, outcome, resumed,
+                             _searches(folder, entry.began, ended))
+            if why:
+                got["why"] = why
+            body["steps"].append(got)
             body["stages"] = _stages(folder)
             body["sender"] = sender_waits(doc)
             body["totals"] = totals(body["steps"])
@@ -354,19 +359,27 @@ def step(doc: dict, name: str) -> Iterator[None]:
             log.warning("run_report: could not write the timing of %s", name, exc_info=True)
 
 
-def carried(doc: dict, steps: list[str]) -> None:
+def carried(doc: dict, steps: list[str], why: str = "", step: str = "") -> None:
     """The run goes on in a new process with these steps already done
     (the sender's change, its answers to findings or a correction took the
-    SAME run on from a later step): written into its timing.json as one
+    SAME run on from a later step; or, `why` `restart`, its process was
+    gone and JARVIS put it back to go on from `step`,
+    package_jobs.resume_after_restart): written into its timing.json as one
     `resumes` entry, so the report says which steps were carried forward,
-    never run again. The steps run now follow as entries of their own
-    (`resumed`, each with its units reused or computed)."""
+    never run again, and why. The steps run now follow as entries of their
+    own (`resumed`, each with its units reused or computed)."""
     try:
         path = Path(doc["folder"]) / TIMING
         body = _read(path)
         if not body:
-            return
-        body.setdefault("resumes", []).append({"at": time.time(), "carried_forward": steps})
+            if not why:
+                return
+            body = {"job": doc.get("id"), "package": doc.get("package"), "run": doc.get("run"),
+                    "work": doc.get("work"), "steps": []}
+        entry = {"at": time.time(), "carried_forward": steps}
+        if why:
+            entry.update(why=why, step=step)
+        body.setdefault("resumes", []).append(entry)
         _write(path, body)
     except Exception:  # noqa: BLE001 - the report never stops the run
         log.warning("run_report: could not note the steps carried forward", exc_info=True)
@@ -567,7 +580,7 @@ def quality(doc: dict, *, mapper: Optional[LabelMapper] = None, embed=None) -> d
     """The run's quality report, made from swarm-result.json, swarm.json,
     script.yaml and the deck review the run already holds, written to
     quality.json; its verdict kept from an earlier write."""
-    from jarvis import package_script, package_swarm
+    from jarvis import deck_words, package_script, package_swarm
     folder = Path(doc["folder"])
     result = _read(folder / package_swarm.RESULT)
     kept = _read(folder / package_swarm.STATE)
@@ -624,7 +637,9 @@ def quality(doc: dict, *, mapper: Optional[LabelMapper] = None, embed=None) -> d
                              "merges": [m for g in asking.get("groups") or []
                                         for m in g.get("merges") or []]},
         "deck_review": {"result": deck.get("result"), "passes": deck.get("deck_passes"),
-                        "stages": deck_passes, "findings": deck.get("findings") or []}
+                        "stages": deck_passes, "findings": deck.get("findings") or [],
+                        # How the swarm's wording proposals at the deck ended.
+                        "wording": deck_words.counts(deck.get("wording") or [])}
                        if deck else None,
         "verdict": old.get("verdict"),
     }

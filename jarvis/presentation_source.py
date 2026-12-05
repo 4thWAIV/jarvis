@@ -274,9 +274,22 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
         provenance(asset.source, asset.id)
         pictures[asset.id] = _asset(source, asset)
     source.pictures = pictures
+    def object_prepared(obj) -> None:
+        """What of an object's checks needs no place: a chart's data
+        resolved (presentation_data.resolve_chart, its `_drawn`) and a
+        diagram's structure, before a decision's objects are arranged in
+        its band by what they need (deck_capacity.shown)."""
+        if isinstance(obj, ChartObject):
+            _data(source, presentation_data.resolve_chart, obj, datasets, source.language)
+        elif isinstance(obj, DiagramObject):
+            for member, message in diagram_layout.structure(obj):
+                source.fail("diagram", message, member=member if member in source.nodes else obj.id)
+
     def object_semantics(obj, box, visible: set) -> None:
         """An object's own checks, laid out in `box`: a content slide's
-        slot, or a decision's place in its band (deck_capacity.shown_box)."""
+        slot, or a decision's place in its band (deck_capacity.shown_boxes).
+        A chart is resolved and a diagram's structure checked first
+        (`object_prepared`)."""
         if isinstance(obj, TextObject):
             for paragraph in obj.paragraphs:
                 visible.add(paragraph.id)
@@ -285,6 +298,10 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
             if obj.asset not in assets:
                 source.fail("reference", "Unknown image asset.", member=obj.id)
             _drawn(source, pictures[obj.asset], layout_spec.slot_px(box), obj.id)
+            # An SVG's parts (its elements with an id): each a target,
+            # <object id>-<element id> (picture_proof.Picture.parts).
+            for part in pictures[obj.asset].parts:
+                _drawn_id(source, f"{obj.id}-{part}", obj.id, visible)
         elif isinstance(obj, TableObject):
             _data(source, presentation_data.expand_table, obj, datasets, source.language)
             width = len(obj.head) if obj.head else len(obj.rows[0].cells)
@@ -298,15 +315,12 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
                 for cell in row:
                     _drawn_id(source, cell, obj.id, visible)
         elif isinstance(obj, ChartObject):
-            drawn = _data(source, presentation_data.resolve_chart, obj, datasets, source.language)
-            for series in drawn["series"]:
+            for series in obj._drawn["series"]:
                 for point in series["points"]:
                     _drawn_id(source, point["id"], obj.id, visible)
         elif isinstance(obj, (FiguresObject, StepsObject)):
             visible.update(item.id for item in obj.items)
         elif isinstance(obj, DiagramObject):
-            for member, message in diagram_layout.structure(obj):
-                source.fail("diagram", message, member=member if member in source.nodes else obj.id)
             visible.update(item.id for item in (*obj.nodes, *obj.links, *obj.groups))
             obj._drawn = diagram_layout.layout(obj, box)
         elif isinstance(obj, BarObject):
@@ -371,13 +385,15 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
                         + ".", member=slide.id)
         boxes = layout_spec.boxes(slide.layout, set(filled))
         for obj in slide.objects:
+            object_prepared(obj)
             object_semantics(obj, boxes[obj.slot], visible)
         for cue in slide.narration:
             if len(set(cue.focus)) != len(cue.focus):
                 source.fail("reference", "Cue focus contains duplicate targets.", member=cue.id)
             for target in cue.focus:
                 if target not in visible:
-                    source.fail("reference", f"Target {target!r} is not visible on this slide.", member=cue.id)
+                    source.fail("reference", _no_part(source, slide.objects, target)
+                                or f"Target {target!r} is not visible on this slide.", member=cue.id)
     if sorted(placed) != sorted(decisions):
         source.fail("reference", "Every decision must appear exactly once in the sequence.", ("slides",))
     for decision in doc.decisions:
@@ -398,15 +414,29 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
                 source.fail("layout", "A decision that shows objects draws them in its context area "
                             "and has no picture of its own: put the picture among its objects.",
                             member=decision.id)
-            box = deck_capacity.shown_box(decision, doc.decisions.index(decision), doc.decisions)
             visible = set()
             for obj in decision.objects:
                 provenance(obj.source, obj.id)
                 if obj.slot != SHOWN_SLOT:
                     source.fail("layout", f"A decision's objects are drawn in its context area: each "
                                 f"one's slot is {SHOWN_SLOT!r}.", member=obj.id)
+                object_prepared(obj)
+            boxes = deck_capacity.shown_boxes(decision, doc.decisions.index(decision), doc.decisions)
+            for obj, box in zip(decision.objects, boxes):
                 visible.add(obj.id)
                 object_semantics(obj, box, visible)
+        if decision.narration and decision.say:
+            source.fail("schema", "A decision's narration is its `say` or its cues "
+                        "(`narration`), never both.", member=decision.id)
+        shown = visible if decision.objects else set()
+        for cue in decision.narration:
+            if len(set(cue.focus)) != len(cue.focus):
+                source.fail("reference", "Cue focus contains duplicate targets.", member=cue.id)
+            for target in cue.focus:
+                if target not in shown:
+                    source.fail("reference", _no_part(source, decision.objects, target)
+                                or f"Target {target!r} is not one of the objects this "
+                                f"decision shows or their parts.", member=cue.id)
         for field, role in (("picture", "context"), ("compare", "compare")):
             asset = getattr(decision, field)
             if asset is None:
@@ -414,6 +444,22 @@ def _semantics(source: Source, data: dict, built: bool = False) -> None:
             if asset not in assets:
                 source.fail("reference", f"The decision's {field} names an unknown asset.", member=decision.id)
             _drawn(source, pictures[asset], layout_spec.picture_box(role), decision.id)
+
+
+def _no_part(source: Source, objects, target: str) -> str | None:
+    """Why a cue's target naming an element of one of `objects`' pictures
+    is refused: that picture has no drawn element with that id (only an
+    SVG's elements with an id are parts, picture_proof.Picture.parts)."""
+    assets = {asset.id: asset for asset in source.document.assets}
+    for obj in objects:
+        if isinstance(obj, ImageObject) and target.startswith(obj.id + "-") and obj.asset in assets:
+            ident, picture = target[len(obj.id) + 1:], source.pictures.get(obj.asset)
+            parts = picture.parts if picture is not None else ()
+            return (f"Target {target!r} names element {ident!r} of the picture "
+                    f"{assets[obj.asset].path}, which has no drawn element with that id"
+                    + (f"; its parts are {', '.join(parts)}." if parts else
+                       "; only an SVG's drawn elements with an id are parts, and it has none."))
+    return None
 
 
 def _data(source: Source, work, *args):

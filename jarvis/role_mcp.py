@@ -7,7 +7,9 @@ of retrieval's (`role_lookups.py`) runs here, one fixed `gh` call, and so
 do a file tool (`role_files.py`), read only inside the folders given with
 `--read` (the run folder first), a tagged evidence tool
 (`evidence_tiers.py`, over `--evidence` within the role's `--share`; a
-labelled file a file tool reads comes back tagged), and the author's batch search
+labelled file a file tool reads comes back tagged), the sending session's
+transcript (`sender_transcript.py`, over the same `--evidence`), and the
+author's batch search
 (`role_search.py`, several searches at once on the engine); every
 other call goes over JARVIS's own tool channel (`POST /internal/tool`, the tool token: the
 role acts as JARVIS) naming the role, and the server answers it only for a
@@ -32,7 +34,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from jarvis import (evidence_tiers, jarvis_mcp, research_log, role_files,  # noqa: E402
-                    role_lookups, role_search, roles, schema_check)
+                    role_lookups, role_search, roles, schema_check, sender_transcript)
 
 ROLE = ""
 LOG: Path | None = None
@@ -40,6 +42,8 @@ LOG: Path | None = None
 # (`--evidence`) and the role's share of what Tim knows (`--share`).
 EVIDENCE = evidence_tiers.Tools()
 FILES = role_files.Files([], evidence=EVIDENCE)
+# The sending session's whole transcript in the same evidence, by turn.
+TRANSCRIPT = sender_transcript.Transcript()
 # The file the session writes each turn's form to, for a long-lived Claude
 # role that answers through ANSWER_TOOL (None: this server has no answer
 # tool, as for a Codex role).
@@ -76,7 +80,8 @@ def tool_specs(role: str) -> list[dict]:
             + [l.spec for name, l in role_lookups.LOOKUPS.items() if name in wanted]
             + [s for s in role_files.SPECS if s["name"] in wanted]
             + [s for s in role_search.SPECS if s["name"] in wanted]
-            + [s for s in evidence_tiers.SPECS if s["name"] in wanted])
+            + [s for s in evidence_tiers.SPECS if s["name"] in wanted]
+            + [s for s in sender_transcript.SPECS if s["name"] in wanted])
 
 
 def _answer(tool: str, arguments: dict) -> tuple[bool, str, dict | None]:
@@ -96,6 +101,9 @@ def _answer(tool: str, arguments: dict) -> tuple[bool, str, dict | None]:
         return ok, text, None
     if tool in evidence_tiers.NAMES:
         ok, text = evidence_tiers.call(EVIDENCE, tool, arguments)
+        return ok, text, None
+    if tool in sender_transcript.NAMES:
+        ok, text = sender_transcript.call(TRANSCRIPT, tool, arguments)
         return ok, text, None
     return jarvis_mcp._forward(tool, arguments, role=ROLE)
 
@@ -186,6 +194,7 @@ def main(argv: list[str] | None = None) -> None:
     shown = () if args.show_none else (tuple(args.show) if args.show is not None else None)
     tagged = evidence_tiers.Tools(args.evidence, tuple(args.share) if args.share else None)
     EVIDENCE.folder, EVIDENCE.states = tagged.folder, tagged.states
+    TRANSCRIPT.folder, TRANSCRIPT.states = tagged.folder, tagged.states
     files = role_files.Files(args.read, shown)
     FILES.folders, FILES.shown = files.folders, files.shown
     jarvis_mcp.main(handle)

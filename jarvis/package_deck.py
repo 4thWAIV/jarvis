@@ -148,7 +148,11 @@ kept once it passes.
 The deck passes when every deck concern is signed off; after two fix passes
 without that, or a deck the author could not make build, nothing is
 delivered: the sender is sent what is left (package_jobs.failed_swarm) and
-its answer starts a new run. A passed deck's zip, its built folder and the
+its answer starts a new run. Each item a deck owner leaves says what it is
+about (sessions.RENDERER or CONTENT, Tim 2026-12-03): one left about how
+JARVIS draws or measures a slide is the run's Error as a capacity is
+(RENDERER_FIX, the content items named in it too), since the sender cannot
+fix JARVIS's drawing; only content goes to the sender. A passed deck's zip, its built folder and the
 review are kept on the job (`deck`) for the deliver
 step (package_deliver.py).
 """
@@ -163,10 +167,12 @@ from typing import Callable, Optional
 
 import yaml
 
-from jarvis import (briefing_labels, data_paths, deck_capacity, decision_package as dp,
-                    layout_spec, make_package, package_evidence as pe, package_inbox,
+from jarvis import (briefing_labels, data_paths, deck_capacity, deck_words,
+                    decision_package as dp, layout_spec, make_package, package_evidence as pe,
+                    package_inbox,
                     package_jobs, package_mark, package_script, package_swarm as ps,
-                    presentation_proof, script_visuals, sessions, spoken_words, step_cache)
+                    presentation_proof, role_prompts, script_visuals, sessions, spoken_words,
+                    step_cache)
 from jarvis.presentation_schema import HIS_WORDS, file_paths
 
 DECK = "deck"
@@ -188,7 +194,11 @@ DECK_QUESTIONS = (
                   "added?"),
     ("deck-visual", "Is each slide visual where the script calls for it, not one line of text "
                     "spoken over?"),
-    ("deck-narration", "Does the narration say the substance, not read headings?"),
+    # Replaced 2026-12-03 (Tim, narration-findings.md "Approved"): the owners
+    # fix it by splitting the narration into cues or moving a point onto the
+    # slide, with the program's narration_facts beside each slide.
+    ("deck-narration", "Does the narration go with what's on screen, pointing at each part as "
+                       "it talks about it?"),
     ("deck-readable", "Is every word on the slide readable at the size the layout data gives "
                       "it?"),
     # Authors turn dry text into visuals (Tim 2026-11-22; first-round
@@ -246,6 +256,10 @@ def visuals_example() -> str:
                           width=100)
 
 
+# The author's one instruction on narration (Tim 2026-12-03, word for word;
+# role_prompts.TALK_THROUGH).
+TALK_THROUGH = role_prompts.TALK_THROUGH
+
 # What the author is told about visuals (Tim 2026-11-22, construction-drafts.md
 # "Visuals, the salvage, and sizing"; first-round wording, role-prompts.md
 # "Author: the deck shows what can be shown").
@@ -259,6 +273,19 @@ SHOW_NOTE = (
     "floor: JARVIS refuses a slot over its capacity, naming the slot and how much over, and a "
     "slide of only prose longer than one paragraph; at the deck, "
     + deck_capacity.AT_DECK_WAYS + ". The visuals example below shows each part.")
+
+
+# What each reviewer is told of an edit of the words JARVIS builds from the
+# script, at the deck (the deck-words design, approved 2026-12-04): JARVIS's
+# own words, beside the owners' approved prompts (deck_words.py).
+WORDS_NOTE = (
+    "Words JARVIS builds from the passed script (an object's words or data, a slide's title) "
+    "are the swarm's, not one reviewer's: an edit of them in this turn is not applied, it is "
+    "put to the whole swarm as a proposal (give it as an edit, with why and its source). "
+    "JARVIS refuses at once one with which the slide would not build or fit. The five of you "
+    "then decide each proposal together, in at most three rounds and a vote. Your edits of "
+    "the arrangement (a layout, a slot, the narration's cues, the header, a decision's "
+    "recommendation, reason and option pictures) are applied as before.")
 
 
 # What the author is told of the slides JARVIS builds from the script's
@@ -318,7 +345,8 @@ def write_note(run: ps.Run) -> str:
         f"presentation/1 source, in {source_of(run)}, with any pictures beside it as files, by "
         f"path. Choose one of JARVIS's named layouts for each slide; write no HTML or CSS. Each "
         f"slide of the script is one slide of the deck, in the same order and with the same "
-        f"id: its words on the slide, what JARVIS says over it as its narration. A script slide "
+        f"id: its words on the slide, what JARVIS says over it as its narration ({TALK_THROUGH}) "
+        f"A script slide "
         f"that asks a decision is the deck's decision slide (type decision, the same id), "
         f"asking that decision: JARVIS builds its question, options, words (its context), say "
         f"and what else it shows from the script, below, and you give its recommendation and "
@@ -409,17 +437,49 @@ def over_capacity(problems: list[str]) -> list[str]:
     return [m.group(1) or m.group(2) for p in problems for m in _CAPACITY.finditer(p)]
 
 
+# Where the deck step stops when the deck review leaves a finding about
+# how JARVIS draws or measures a slide (sessions.RENDERER; Tim
+# 2026-12-03): the sender cannot fix JARVIS's drawing, so it is the run's
+# Error, never a question to the sender.
+RENDERER_FIX = "JARVIS's deck drawing needs fixing; ask again once it is."
+
+
+def _deck_error(run: ps.Run, kept: dict, reason: str, tried: str, fix: str):
+    """The run's Error at the deck step, its state kept: one the sender
+    cannot fix (a capacity, JARVIS's drawing)."""
+    ps._save(run, kept)
+    raise package_jobs.Blocked(DECK, reason, tried, fix)
+
+
 def _not_fit(run: ps.Run, kept: dict, state: dict):
     """The run's Error: the deck is still over a capacity after the
     author's rounds."""
-    ps._save(run, kept)
-    raise package_jobs.Blocked(
-        DECK, "The deck is still over what its slides hold after the author's revisions: "
-              + " ".join(state.get("unfit") or []),
+    _deck_error(
+        run, kept, "The deck is still over what its slides hold after the author's revisions: "
+                   + " ".join(state.get("unfit") or []),
         f"JARVIS worked out each slot's capacity, each decision's slide's and the answers "
         f"slide's at 662 x 489 with every word at its floor, said what was over to the author "
         f"with the slot, the lines and how to fix it, and had it revise the deck up to "
         f"{FIT_ROUNDS + 1} times.", NOT_FIT_FIX)
+
+
+def _renderer_findings(run: ps.Run, kept: dict, findings: list[dict]) -> None:
+    """The run's Error when the review left any finding about JARVIS's
+    drawing (`about` renderer), the content findings left named in it too;
+    nothing when every finding is content, which goes to the sender."""
+    drawing = [f for f in findings if f.get("about") == sessions.RENDERER]
+    if not drawing:
+        return
+    content = [f for f in findings if f.get("about") != sessions.RENDERER]
+    reason = ("The deck review left findings about how JARVIS draws or measures the slides: "
+              + " ".join(f"{f['id']}. {f['what']}" for f in drawing))
+    if content:
+        reason += (" Also left, about the content: "
+                   + " ".join(f"{f['id']}. {f['what']}" for f in content))
+    _deck_error(run, kept, reason,
+                f"The owners and the editor reviewed the built deck against the script, the "
+                f"author revised it and they re-checked their items, up to {ps.ROUNDS_MAX} fix "
+                f"passes.", RENDERER_FIX)
 
 
 def _findings_of_build(problems: list[str]) -> list[dict]:
@@ -590,7 +650,9 @@ def script_problems(script: dict, deck: dict) -> list[str]:
         drawn = " ".join(run.get("text", "") for obj in objects or []
                          for para in obj.get("paragraphs") or []
                          for run in para.get("runs") or [] if run.get("emphasis") == HIS_WORDS)
-        said = (decision or {}).get("say") or "" if decision is not None else \
+        said = ((decision or {}).get("say") or
+                " ".join(c.get("say", "") for c in (decision or {}).get("narration") or [])) \
+            if decision is not None else \
             " ".join(c.get("say", "") for c in slide.get("narration") or [])
         words = _words(quote["text"])
         if not _within(words, _words(drawn)):
@@ -617,8 +679,10 @@ PIPELINE_CODE = ("jarvis.presentation", "jarvis.presentation_source",
                  "jarvis.presentation_data", "jarvis.deck_capacity",
                  "jarvis.picture_proof", "jarvis.decision_package",
                  "jarvis.layout_spec", "jarvis.make_package")
-# The code that shapes what the author and the reviewers write.
-DECK_CODE = ("jarvis.package_deck", "jarvis.script_visuals")
+# The code that shapes what the author and the reviewers write (the
+# transcript tools among their tools, sender_transcript.py).
+DECK_CODE = ("jarvis.package_deck", "jarvis.script_visuals", "jarvis.sender_transcript",
+             "jarvis.deck_words")
 
 
 def format_digest() -> str:
@@ -814,6 +878,16 @@ def build_and_prove(run: ps.Run, round_no: int) -> tuple[Optional[Built], list[s
 
 # ── the review ────────────────────────────────────────────────────────────
 
+# What the deck's reviewers get, said plainly (2026-12-04, playback-review):
+# the slide as drawn and played is its layout data and its narration facts;
+# nothing is played or shown to them.
+REVIEWED_AS_DATA = (
+    "This is what you review: each slide laid out as its layout data and its narration facts "
+    "below, which are the slide as JARVIS draws it and plays it. There is no playback to watch "
+    "and no screenshot: review the layout data and the narration facts. Asking to watch, play "
+    "or see the deck is not a finding.")
+
+
 def review_turn(run: ps.Run, built: Built, only: Optional[list[str]] = None) -> str:
     """The program's own turn in the conversation: slide by slide, each
     slide of the passed script beside the layout data of its deck slide,
@@ -839,7 +913,12 @@ def review_turn(run: ps.Run, built: Built, only: Optional[list[str]] = None) -> 
         "its capacity, so every word fits; the deck draws each slide's words as large as the "
         "slide allows). Type size is the program's, a fact here: it is not for the review or "
         "the sender, and whether every word is readable at its size is answered by the build. "
-        "No screenshots. Compare each slide with the script, and see that what can be shown "
+        + presentation_proof.NARRATION_FACTS_HOW + " "
+        "Where the narration says what the slide does not show, or lights a part only once for "
+        "everything it says, split it into cues that each light the part they talk about, or "
+        "move the point onto the slide. "
+        + REVIEWED_AS_DATA + " "
+        "Compare each slide with the script, and see that what can be shown "
         "is shown (steps, a chart or key figures, a comparison or a table, a callout), not a "
         "long paragraph. A decision slide shows its objects in its context area, above its "
         "options. Where a slide needs more than its words changed (another step, a node, a "
@@ -877,26 +956,33 @@ class DeckSource:
     only where its old text is exactly there (sessions.apply_edits); edits
     with which the deck no longer builds and proves are not applied.
 
-    The script is the one source of what a slide shows: an edit of anything
-    JARVIS builds from it (an object's words or data, a slide's title) is
-    made in the script (script_visuals.script_edits: each built word's
-    origin in script.yaml, applied as the swarm's owners' edits are,
-    package_script.ScriptFile, so the script still checks) and the slide is
-    built from it again; it is applied only once it is in the script. An
-    edit of the arrangement (a layout, a slot, the narration's cues, the
-    header, a decision) stays an edit of the deck. One that can be neither
-    is refused with why (`why`)."""
+    The script is the one source of what a slide shows. An edit of anything
+    JARVIS builds from it (an object's words or data, a slide's title: an
+    edit the program would write into script.yaml, script_visuals.
+    script_edits) is a wording change, the whole swarm's decision at the
+    deck (deck_words.py, the deck-words design approved 2026-12-04): never
+    applied by the reviewer who gives it; in a review pass's turn it is put
+    to the swarm as a proposal (`put`, deck_words.DeckWords.propose), and
+    anywhere else, or on words already decided, refused with why. An edit
+    of the arrangement (a layout, a slot, the narration's cues, the header,
+    a decision's recommendation, reason and option pictures) stays an edit
+    of the deck. One that can be neither is refused with why (`why`)."""
 
     key = "deck"
     version = "presentation/1"
     form: dict = {}
+    findings_about = True           # each item left says content or renderer
+    edits_by = True                 # owners_turn says who edits
 
-    def __init__(self, run: ps.Run, built: Callable[[], Optional["Built"]]):
+    def __init__(self, run: ps.Run, built: Callable[[], Optional["Built"]],
+                 words: Optional[deck_words.DeckWords] = None):
         self.run = run
         self.path = source_of(run)
         self.name = SOURCE
         self.edit_form = sessions.EDIT
         self._build = built
+        self.words = words
+        self.put: list[dict] = []   # the last edit's wording proposals
 
     def text(self) -> str:
         return ps._read(self.path)
@@ -931,36 +1017,67 @@ class DeckSource:
                 deck.append(edit)
         return deck, scripted, refused
 
-    def edit(self, edits: list[dict]) -> tuple[str, list[dict], list[dict]]:
+    def _closed(self, moved: list[dict]) -> Optional[str]:
+        """Why an edit is refused for touching words the swarm decided."""
+        if self.words is None:
+            return None
+        script = package_script.read(self.run.script) or {}
+        for m in moved:
+            if isinstance(m.get("start"), int) and isinstance(m.get("end"), int):
+                why = deck_words.closed_why(self.words.kept, script, str(m.get("slide")),
+                                            str(m.get("field")), m["start"], m["end"])
+                if why:
+                    return why
+        return None
+
+    def edit(self, edits: list[dict], by: str = "") -> tuple[str, list[dict], list[dict]]:
         before = self.text()
-        script_file = self.run.script_file()
-        script_before = script_file.text()
         deck, scripted, refused = self._sorted(before, edits)
+        self.put = []
         applied: list[dict] = []
-        for edit, moved in scripted:
-            held = script_file.text()
-            _, done, not_done = script_file.edit(moved)
-            if done and not not_done:
-                applied.append({**edit, "in": ps.SCRIPT})
-                continue
-            if done:
-                pe.write_file(script_file.path, held.encode("utf-8"))
-            refused.append({**edit, "why": "its change of the script was not applied (old text "
-                                           "not exactly there, or the script would not check)."})
         after, done, not_done = sessions.apply_edits(before, deck)
-        applied += done
         refused += not_done
-        if not applied:
-            return before, [], refused
-        if after != before:
+        if done:
             pe.write_file(self.path, after.encode("utf-8"))
-        if self._build() is None:
-            pe.write_file(self.path, before.encode("utf-8"))
-            if script_file.text() != script_before:
-                pe.write_file(script_file.path, script_before.encode("utf-8"))
-            self._build()
-            return before, [], refused + applied
+            if self._build() is None:
+                pe.write_file(self.path, before.encode("utf-8"))
+                self._build()
+                refused += done
+            else:
+                applied = done
+        for edit, moved in scripted:
+            why = self._closed(moved)
+            if why is None and (self.words is None or not self.words.raising):
+                why = deck_words.NOT_IN_A_PASS
+            if why is None:
+                why = self.words.propose(by, edit, moved)
+            if why is None:
+                self.put.append(edit)
+            else:
+                refused.append({**edit, "why": why})
         return self.text(), applied, refused
+
+
+class Proposals:
+    """The deck review's wording proposals as package_swarm.fix_passes takes
+    them: raised in a pass's turn (`open`, `shut`), then every one of the
+    pass decided by the whole swarm (deck_words.DeckWords.debate) and the
+    slides whose words changed reviewed again (`again`)."""
+
+    def __init__(self, words: deck_words.DeckWords, swarm, clock: ps.Clock,
+                 again: Callable[[int, list[str]], object]):
+        self.words, self.swarm, self.clock, self.again = words, swarm, clock, again
+
+    def open(self, pass_no: int) -> None:
+        self.words.open(pass_no)
+
+    def shut(self) -> None:
+        self.words.shut()
+
+    async def settle(self, pass_no: int) -> None:
+        changed = await self.words.debate(self.swarm, pass_no, self.clock)
+        if changed:
+            await self.again(pass_no, changed)
 
 
 # ── a change of the script at the deck ────────────────────────────────────
@@ -1039,8 +1156,8 @@ def _placed(now: list[dict], given: list[dict], key: str = "id"
     return slides, new, problems
 
 
-def script_change(run: ps.Run, answer, only: Optional[list[str]] = None
-                  ) -> tuple[list[str], list[dict], list[str]]:
+def script_change(run: ps.Run, answer, only: Optional[list[str]] = None,
+                  kept: Optional[dict] = None) -> tuple[list[str], list[dict], list[str]]:
     """The script slides the author gave at the deck put in the script, a
     new one right after the slide given before it, with its outline slide
     put in the outline after that one's, checked whole with the outline's
@@ -1048,7 +1165,8 @@ def script_change(run: ps.Run, answer, only: Optional[list[str]] = None
     nothing that does not check; each decision slide sized with the
     author's part of it from the deck source): (the slides that changed or
     were added, the form changes made, what did not check). With `only`
-    (the script stage's close), only those slides and new ones."""
+    (the script stage's close), only those slides and new ones. Words the
+    swarm decided at the deck (`kept`'s, deck_words) stay as they are."""
     answer = answer if isinstance(answer, dict) else {}
     given = [x for x in answer.get("slides") or [] if isinstance(x, dict)]
     forms = [c for c in answer.get("forms") or [] if isinstance(c, dict)]
@@ -1070,6 +1188,7 @@ def script_change(run: ps.Run, answer, only: Optional[list[str]] = None
                  for i in new if i not in by_line]
     problems += [f"outline: {i!r} is not a new slide in `slides`; change an existing slide's "
                  f"visual form in `forms`." for i in by_line if i not in new]
+    problems += deck_words.slides_problems(kept or {}, now, {**now, "slides": slides})
     if problems:
         return [], [], problems
     outline_before = run.outline.read_text(encoding="utf-8") if run.outline.is_file() else None
@@ -1119,16 +1238,27 @@ class _StageScript(package_script.ScriptFile):
     """The script as the owners work on it in the script stage at the deck:
     an edit stands only on a slide in the stage (`only`)."""
 
-    def __init__(self, run: ps.Run, only: Callable[[], list[str]]):
+    def __init__(self, run: ps.Run, only: Callable[[], list[str]], kept: Optional[dict] = None):
         super().__init__(run.script, ps.question_ids(run.doc), sources=run.sources(),
                          outline=run.outline, deck=source_of(run))
         self.only = only
+        self.kept = kept if kept is not None else {}
+
+    def _closed(self, edit: dict) -> Optional[str]:
+        """Why an edit touches words the swarm decided at the deck."""
+        if not (isinstance(edit.get("start"), int) and isinstance(edit.get("end"), int)):
+            return None
+        return deck_words.closed_why(self.kept, self.read(), str(edit.get("slide")),
+                                     str(edit.get("field")), edit["start"], edit["end"])
 
     def edit(self, edits: list[dict]) -> tuple[str, list[dict], list[dict]]:
         ids = set(self.only())
+        closed = [{**e, "why": self._closed(e)} for e in edits if self._closed(e)]
+        edits = [e for e in edits if not self._closed(e)]
         mine = [e for e in edits if e.get("slide") in ids]
-        others = [{**e, "why": f"only {', '.join(sorted(ids))} are in the script stage now."}
-                  for e in edits if e.get("slide") not in ids]
+        others = closed + [{**e, "why": f"only {', '.join(sorted(ids))} are in the script "
+                                        f"stage now."}
+                           for e in edits if e.get("slide") not in ids]
         if not mine:
             return self.text(), [], others
         text, applied, refused = super().edit(mine)
@@ -1159,7 +1289,7 @@ class ScriptStage:
     def __init__(self, run: ps.Run, swarm: sessions.BrainSwarmSession, kept: dict,
                  clock: ps.Clock):
         self.run, self.swarm, self.kept, self.clock = run, swarm, kept, clock
-        self.work = _StageScript(run, self.slides)
+        self.work = _StageScript(run, self.slides, kept)
 
     @property
     def state(self) -> Optional[dict]:
@@ -1213,6 +1343,9 @@ class ScriptStage:
                 {"version": outline.get("version"), "slides": lines}), file=ps.OUTLINE))
         out.append(ps._work_text(name, self.run, self.work, list(self.kept.get("marked") or []),
                                  self.kept))
+        decided = deck_words.marked_note(self.kept)
+        if decided:
+            out.append(decided)
         return "\n".join(out)
 
     async def revise(self, items: list[dict]) -> bool:
@@ -1228,7 +1361,8 @@ class ScriptStage:
             answer = await self.swarm.answer(ps.AUTHOR, ps.TIMEOUT, note if attempt == 0 else
                                              "Give them again, whole.", author_form(self.run))
             self.swarm.ask(ps.AUTHOR, answer, f"{SCRIPT_PREFIX}close")
-            _, forms, problems = script_change(self.run, answer, only=self.slides())
+            _, forms, problems = script_change(self.run, answer, only=self.slides(),
+                                               kept=self.kept)
             if not problems:
                 ps.forms_changed(self.swarm, forms, f"{SCRIPT_PREFIX}close")
                 ps.form_item(items, forms)
@@ -1592,24 +1726,35 @@ def deck(doc: dict) -> Optional[str]:
     gone_on = int(package_jobs.get(doc["id"]).get("resumed") or 0)
     if int(kept.get("deck_resumed") or 0) != gone_on:
         for key in (DECK, "deck_units", "deck_flow", "deck_script_base", "deck_change_base",
-                    "deck_change_outline", SCRIPT_STAGE):
+                    "deck_change_outline", SCRIPT_STAGE, deck_words.STATE):
             kept.pop(key, None)
         kept["deck_resumed"] = gone_on
+    last: dict = {}
+    # The words the swarm decides at the deck (deck_words.py): a reviewer's
+    # edit of them is a proposal to the whole swarm.
+    words = deck_words.DeckWords(
+        run, kept, build=lambda: build_now(), tool=lambda: review_tool(run.doc, kept),
+        layout=lambda sid: next((x for x in (getattr(last.get("built"), "proof", None) or {})
+                                 .get("slides") or [] if x.get("id") == sid), None))
     # The script as the swarm passed it, kept for the run: the slides the
     # deck step changes are keyed by it (`deck-script`), and an earlier
-    # run's changes of it are taken back once, as the step begins.
+    # run's changes of it are taken back once, as the step begins, with
+    # the words the swarm decided then (unless the sender's or the current
+    # user's words since name their slide).
     if "deck_script_base" not in kept:
         kept["deck_script_base"] = package_script.read(run.script) or {}
         restored = restore_script_changes(run, kept["deck_script_base"], kept)
         if restored:
             _log(f"deck: script slides {', '.join(restored)} as an earlier run's deck changed "
                  f"them")
+        decided = words.restore(kept["deck_script_base"])
+        if decided:
+            _log(f"deck: the words the swarm decided on slides {', '.join(decided)} kept")
     state = kept.setdefault(DECK, {"builds": 0})
     units = kept.setdefault("deck_units", {})
     flow = kept.setdefault("deck_flow", {"stage": "deck-pass", "pass": 1})
     clock = ps.Clock(kept)
     outcome: dict = {}
-    last: dict = {}
     began = time.time()
 
     def build_now() -> Optional[Built]:
@@ -1657,8 +1802,30 @@ def deck(doc: dict) -> Optional[str]:
 
     async def go():
         swarm_ = ps.build(run, kept, DECK_CONCERNS)
-        source = DeckSource(run, build_now)
+        source = DeckSource(run, build_now, words)
         stage = ScriptStage(run, swarm_, kept, clock)
+
+        async def decided_again(pass_no: int, slides: list[str]) -> None:
+            """The slides rebuilt with the words the swarm decided, reviewed
+            again by every owner and the editor, for every deck concern,
+            their decided words not open."""
+            plan.refresh()
+            if last.get("built") is None:
+                return
+            stage_ = f"deck-decided-{pass_no}"
+            with clock(stage_):
+                await ps.owners_turn(
+                    swarm_, ps.FIXERS, DECK_IDS, source, stage_, lambda name: (
+                        f"Slide(s) {', '.join(slides)} were rebuilt with the words the swarm "
+                        f"decided. Review those slides in full, for every one of your "
+                        f"concerns, against the script as it is now; every other slide stays "
+                        f"as you reviewed it in this pass. Sign off each concern for the whole "
+                        f"deck: what you left earlier in this pass about another slide still "
+                        f"stands, so keep it in `left`.\n"
+                        + review_turn(run, last["built"], slides) + "\n"
+                        + deck_words.marked_note(kept) + "\n"
+                        + sessions._tag(DeckSource.key, source.text(), file=SOURCE)))
+        proposals = Proposals(words, swarm_, clock, decided_again)
 
         async def through_script(why: str = "") -> list[str]:
             """The slides changed at the deck through the script stage
@@ -1698,7 +1865,7 @@ def deck(doc: dict) -> Optional[str]:
                 base = package_script.read(run.script) or {}
                 outline_base = package_script.read(run.outline) or {}
                 changed, forms, problems = (
-                    script_change(run, answer) if stages <= ROUNDS_MAX else
+                    script_change(run, answer, kept=kept) if stages <= ROUNDS_MAX else
                     ([], [], ["slides: the script stage has run "
                               f"{stages} times in this turn; write the deck from the script "
                               f"as it stands."] if isinstance(answer, dict) and (
@@ -1754,7 +1921,9 @@ def deck(doc: dict) -> Optional[str]:
             often it went back before (`closing`: the slides through_script
             passed in this close, kept across the run's processes)."""
             units.setdefault("closing", [])
-            if not await written(revise_note(run), close=True):
+            decided = deck_words.marked_note(kept)
+            if not await written(revise_note(run) + ("\n" + decided if decided else ""),
+                                 close=True):
                 units.pop("closing", None)
                 return False
             again = [sid for sid in units.get("closing") or [] if sid in plan.ids]
@@ -1768,6 +1937,7 @@ def deck(doc: dict) -> Optional[str]:
                             f"full, for every one of your concerns, against the script as it "
                             f"is now; every other slide was reviewed before.\n"
                             + review_turn(run, last["built"], again) + "\n"
+                            + deck_words.marked_note(kept) + "\n"
                             + sessions._tag(DeckSource.key, source.text(), file=SOURCE)))
             units.pop("closing", None)
             return True
@@ -1777,9 +1947,11 @@ def deck(doc: dict) -> Optional[str]:
 
         def given(name: str) -> str:
             slides = flow.get("slides")
+            decided = deck_words.marked_note(kept)
             return ((f"Review only these slides: {', '.join(slides)}; every other slide was "
                      f"reviewed before and stays as it is.\n" if slides else "")
                     + "Review the deck, above, against the passed script, for your concerns.\n"
+                    + WORDS_NOTE + "\n" + (decided + "\n" if decided else "")
                     + sessions._tag(DeckSource.key, source.text(), file=SOURCE))
         try:
             await swarm_.open()
@@ -1829,7 +2001,7 @@ def deck(doc: dict) -> Optional[str]:
                 run, swarm_, kept, flow, DECK_IDS, source, mark=nothing,
                 revise=close, given=given,
                 clock=clock,
-                prefix="deck-")
+                prefix="deck-", proposals=proposals)
             if end == "waiting":
                 outcome["waiting"] = True
             elif end == "unchecked":
@@ -1888,7 +2060,10 @@ def _finish(run: ps.Run, kept: dict, plan: "Plan", outcome: dict, last: dict, st
                   "findings": [] if passed else (outcome.get("findings") or _findings_of_build(
                       state.get("problems") or [])),
                   "deck_passes": (kept.get("deck_flow") or {}).get("pass", 1),
-                  "times": kept.get("times") or []}
+                  "times": kept.get("times") or [],
+                  # Every wording proposal, with every wording and who stood
+                  # where in each round (deck_words.py).
+                  "wording": deck_words.record(kept)}
         result.setdefault("conversation", [])
         _write_review(run, result)
         if passed:
@@ -1902,11 +2077,13 @@ def _finish(run: ps.Run, kept: dict, plan: "Plan", outcome: dict, last: dict, st
         package_jobs.noted(doc["id"], DECK, {
             "result": "passed", "passes": flow.get("pass", 1), "archive": str(built.archive),
             "folder": str(built.folder), "source": str(source_of(run)),
-            "review": str(run.folder / REVIEW), "slides_reviewed": only})
+            "review": str(run.folder / REVIEW), "slides_reviewed": only,
+            "wording": deck_words.decisions_text(deck_words.record(kept))})
         return None
     package_jobs.noted(doc["id"], DECK, {"result": "not passed", "passes": flow.get("pass", 1),
                                          "review": str(run.folder / REVIEW)})
     findings = json.loads((run.folder / REVIEW).read_text(encoding="utf-8"))["findings"]
+    _renderer_findings(run, kept, findings)
     package_jobs.failed_swarm(doc["id"], ps.findings_questions(findings), findings,
                               stage=outcome.get("stage") or (
                                   WRITE_LABEL if built is None else REVIEW_LABEL))

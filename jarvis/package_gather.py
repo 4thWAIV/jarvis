@@ -5,7 +5,13 @@ resolution on 2026-11-18 and 2026-11-19 (workflow.yaml gather).
 Run as the first step of a package's run (package_jobs.PRODUCERS), in
 JARVIS's own process, once per package: a later run of the same package
 reuses the evidence already gathered (package_evidence.gathered) and only
-waits for it to be indexed. A new package reads everything again: every
+waits for it to be indexed, while the gather step's own code is the code
+that gathered it (`gather_code`, kept on the package's record; a key covers
+its tool). Gathered by other code, it is gathered again in place: a file
+written again with the same bytes is left as it was and keeps its vectors,
+a file the gather no longer writes is removed with its marks, and what was
+written after it was gathered (the sender's answers, his Reject words)
+stays. A new package reads everything again: every
 program read (the files, the content, each reference, the Work item, the
 PRs and CI runs recorded against it, the sending session's transcript and
 Tim's record) is live, so it is always read, and the gather unit's key
@@ -41,20 +47,32 @@ changed one always is. In order:
   set_knowledge_state    each row's state, by program (package_evidence)
   manifest               `manifest.json`, one row per stored file
   index                  indexed urgently and waited for, then linked
+  presearch              the sending session's transcript, once indexed,
+                         searched by words and meaning for each of the
+                         handoff's questions and the words of its evidence;
+                         each turn found kept with the turns around it in
+                         `jarvis/sender-session-found.md` (sender_transcript.py),
+                         indexed and waited for in turn; the whole transcript
+                         is never marked (package_mark.NOT_MARKED)
 
-Nothing here classifies, marks, summarises, judges or selects.
+Nothing here classifies, marks, summarises or judges; what the presearch keeps
+is what the engine's search found.
 """
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from jarvis import evidence_readers, package_evidence as pe, session_transcript, step_cache
+from jarvis import (evidence_readers, package_evidence as pe, sender_transcript,
+                    session_transcript, step_cache)
 from jarvis.package_evidence import OK, NOT_FOUND, Row
+
+log = logging.getLogger("jarvis.package_gather")
 
 STEP = "gather"
 
@@ -474,16 +492,29 @@ COMMAND_TOOLS = ("Bash", "shell", "exec_command", "local_shell_call", "shell_com
 def sender_session_text(engine: str, session: str) -> tuple[Optional[str], str]:
     """The sending session's commands with their results, and its final
     messages (each turn's last words), from its own transcript; not its
-    whole transcript. (text, its path) or (None, why not)."""
+    whole transcript. Written turn by turn (sender_transcript.py, the one
+    reader of what is written here): each turn its number and when it
+    began, the commands it ran with their results, then its final message.
+    (text, its path) or (None, why not)."""
     path = session_transcript.find(engine or "", session)
     if path is None:
         return None, f"No {engine or 'known'} transcript of session {session} is on this Mac."
-    commands: list[dict] = []
-    runs: list[dict] = []       # Codex's own record of each command it ran
+    turns: list[dict] = []
     by_call: dict[str, dict] = {}
-    finals: list[str] = []
-    last: Optional[str] = None
+    ran_any = False             # Codex records each command it ran with its output
+
+    def new_turn(at: Optional[float]) -> dict:
+        turns.append({"at": at, "commands": [], "runs": [], "final": None})
+        return turns[-1]
     for obj in session_transcript.lines(path):
+        at = session_transcript.when(obj)
+        said = session_transcript.said(obj)
+        if said is not None and said[0] == "user":
+            turn = new_turn(at)
+        else:
+            turn = turns[-1] if turns else new_turn(at)
+        if turn["at"] is None:
+            turn["at"] = at
         for cid, tool, given in session_transcript.calls(obj):
             if tool in COMMAND_TOOLS:
                 try:
@@ -493,38 +524,33 @@ def sender_session_text(engine: str, session: str) -> tuple[Optional[str], str]:
                 command = value.get("command", value.get("cmd", given)) \
                     if isinstance(value, dict) else value
                 row = {"command": command if isinstance(command, str) else json.dumps(command),
-                       "at": session_transcript.when(obj), "result": None}
-                commands.append(row)
+                       "result": None}
+                turn["commands"].append(row)
                 by_call[cid] = row
         for cid, output in session_transcript.results(obj):
             if cid in by_call:
                 by_call[cid]["result"] = output
         run = session_transcript.command_run(obj)
         if run is not None:
-            runs.append({"command": run[0], "at": session_transcript.when(obj), "result": run[1]})
-        said = session_transcript.said(obj)
-        if said is not None:
-            role, words = said
-            if role == "user":
-                if last is not None:
-                    finals.append(last)
-                last = None
-            else:
-                last = words
-    if last is not None:
-        finals.append(last)
-    # A Codex that records each command it ran with its whole output records
-    # the same commands its tool calls started: its record is the one kept.
-    commands = runs or commands
+            ran_any = True
+            turn["runs"].append({"command": run[0], "result": run[1]})
+        if said is not None and said[0] == "assistant":
+            turn["final"] = said[1]             # the turn's last words, once it ends
     out = [f"# The sending session {session}", "", f"Source: {path}", "",
-           "## The commands it ran and their results", ""]
-    for n, c in enumerate(commands, 1):
-        result = str(c["result"] if c["result"] is not None else "(no result recorded)")
-        fence = _fence_for(result)
-        out += [f"### {n}. {c['command']}", "", fence, result, fence, ""]
-    out += ["## Its final messages", ""]
-    for n, words in enumerate(finals, 1):
-        out += [f"### {n}", "", words, ""]
+           sender_transcript.LAYOUT, ""]
+    n = 0
+    for number, turn in enumerate(turns, 1):
+        out += [sender_transcript.turn_heading(number, turn["at"]), ""]
+        # A Codex that records each command it ran with its whole output
+        # records the same commands its tool calls started: its record is
+        # the one kept.
+        for c in (turn["runs"] if ran_any else turn["commands"]):
+            n += 1
+            result = str(c["result"] if c["result"] is not None else "(no result recorded)")
+            fence = _fence_for(result)
+            out += [f"### {n}. {c['command']}", "", fence, result, fence, ""]
+        if turn["final"] is not None:
+            out += [sender_transcript.final_heading(number), "", turn["final"], ""]
     return "\n".join(out), str(path)
 
 
@@ -556,6 +582,95 @@ def gather_jarvis_material(g: Gathering) -> None:
     g.jarvis(pe.TIM_RECORD, text, source)
 
 
+# ── the sender's transcript, searched (sender_transcript.py) ──────────────
+
+# The ways the transcript is searched: by meaning and by words, each its own
+# engine search, so each names the sections it found (the engine names a
+# meaning hit's three closest sections, a words hit's every section
+# holding a word; sender_transcript.hit_turns keeps three of each).
+TRANSCRIPT_WAYS = ("meaning", "words")
+
+
+def _transcript_search():
+    """search(text, item path, way) -> the section indexes of that item the
+    engine search names, by meaning or by words: the research step's search
+    (work_research.engine_search: the knowledge engine, read as Tim, with
+    the run's own patience), held to the transcript's folder and its hit."""
+    from jarvis import knowledge_api, records, work_research
+    from jarvis.knowledge.uds import Caller, Query
+    patience = _patience()
+
+    def search(text: str, item: str, way: str) -> list[int]:
+        engine = records.uds().with_deadline(patience)
+        caller = Caller(knowledge_api.TIM, agent="jarvis")
+        under = item.rsplit("/", 1)[0]
+        query = Query(meaning=text, under=under, limit=work_research.HITS) if way == "meaning" \
+            else Query(words=text, under=under, limit=work_research.HITS)
+        return next((list(h.sections) for h in engine.search(caller, query)
+                     if h.path == item), [])
+    return search
+
+
+def _transcript_sections(item: str) -> list[str]:
+    """The transcript item's sections, their texts in order, as the engine
+    keeps them."""
+    from jarvis import knowledge_api, records
+    from jarvis.knowledge.uds import Caller, Stream
+    found = records.uds().with_deadline(_patience()).get(
+        Caller(knowledge_api.TIM, agent="jarvis"), item, {Stream.SECTIONS})
+    return [s.text for s in sorted(found.sections or (), key=lambda s: s.index)] \
+        if found is not None else []
+
+
+# How the presearch searches the engine and reads the transcript's
+# sections (tests give their own).
+TRANSCRIPT_SEARCH: Callable[[], Callable[[str, str, str], list[int]]] = _transcript_search
+TRANSCRIPT_SECTIONS: Callable[[str], list[str]] = _transcript_sections
+
+
+def presearch(g: Gathering) -> Optional[Row]:
+    """The sending session's transcript, indexed, searched by the engine by
+    words and by meaning for each of the handoff's questions and the words
+    of its evidence (`tim_terms`), every search at once; each turn found
+    kept with the turns just before and after it, in one evidence file
+    (sender_transcript.FOUND), which the mark step marks in place of the
+    whole transcript (package_mark.NOT_MARKED). Its row, or None with no
+    transcript gathered."""
+    from jarvis import work_research
+    if not any(r.stored == pe.SENDER_SESSION for r in g.rows):
+        return None
+    began = time.monotonic()
+    text = (g.place.folder / pe.SENDER_SESSION).read_text(encoding="utf-8")
+    item = g.place.item(pe.SENDER_SESSION)
+    terms = tim_terms(g.doc)
+    search = TRANSCRIPT_SEARCH()
+
+    def one(term: str, way: str) -> list[dict]:
+        q = {"tool": "knowledge_search", "query": term, "under": item, "kinds": [way]}
+        try:
+            return [{**q, "hits": search(term, item, way)}]
+        except Exception as e:  # noqa: BLE001 - the found file says it could not be
+            return [{**q, "hits": [], "error": f"{type(e).__name__}: {e}"}]
+    looked = work_research.at_once([lambda t=t, w=w: one(t, w)
+                                    for t in terms for w in TRANSCRIPT_WAYS])
+    answers: dict[str, dict] = {}
+    for q in looked:
+        answers.setdefault(q["query"], {})[q["kinds"][0]] = q["hits"]
+    failed = [f"{q['query']!r} by {q['kinds'][0]}: {q['error']}" for q in looked if q.get("error")]
+    all_turns = sender_transcript.turns(text)
+    sections = TRANSCRIPT_SECTIONS(item) if any(q["hits"] for q in looked) else []
+    found = sender_transcript.hit_turns(text, all_turns, sections, list(answers.items()))
+    body, excerpts = sender_transcript.found_text(text, all_turns, found, terms, failed)
+    row = g.jarvis(pe.SENDER_SESSION_FOUND, body,
+                   f"{pe.SENDER_SESSION}, searched for the handoff's questions and evidence")
+    row.knowledge_state = pe.knowledge_state(row)
+    log.info("gather: the sender's transcript (%d characters, %d turns) searched %d way(s) in "
+             "%.1f s: %d turn(s) found, %d excerpt(s), %d characters kept", len(text),
+             len(all_turns), len(looked), time.monotonic() - began, len(found), excerpts,
+             len(body))
+    return row
+
+
 # ── the step ──────────────────────────────────────────────────────────────
 
 def _handoff(g: Gathering) -> None:
@@ -570,7 +685,7 @@ def _handoff(g: Gathering) -> None:
 
 # The gather step's own code, in its keys (step_cache.code).
 GATHER_CODE = ("jarvis.package_gather", "jarvis.evidence_readers", "jarvis.package_evidence",
-               "jarvis.session_transcript", "jarvis.evidence_types")
+               "jarvis.session_transcript", "jarvis.evidence_types", "jarvis.sender_transcript")
 LOOKUPS, LABELS = "gather-lookups", "gather-labels"
 # Retrieval's lookups, logged as its tool server answers them
 # (research_log.py), in the run's folder.
@@ -667,21 +782,28 @@ def _retrieved(g: "Gathering", doc: dict, labels: list[tuple[int, dict]]) -> Non
                         replace=True)
 
 
+def gather_code() -> dict:
+    """The gather step's own code (step_cache.own_code over `GATHER_CODE`),
+    as its key names it and as the package's record keeps it."""
+    return step_cache.own_code(*GATHER_CODE)
+
+
 def unit_of(doc: dict, rows: list[Row]) -> step_cache.Unit:
     """The gather step's unit: the hash of everything it read (`_read_now`
     over every row) and its code. Gather is always read again for a new
     package (its inputs are live); its key says what was read."""
-    return step_cache.Unit(STEP, "", {"read": _read_now(rows),
-                                      "code": step_cache.code(*GATHER_CODE)})
+    return step_cache.Unit(STEP, "", {"read": _read_now(rows), "code": gather_code()})
 
 
 def gather(doc: dict) -> None:
     """The gather step of one run (package_jobs.PRODUCERS["gather"])."""
+    from jarvis import package_mark
     place = pe.place_of(doc)
     held = pe.gathered(place)
-    if held is not None:
-        # Gathered for this package: every run of it reuses it (the design:
-        # the evidence is gathered once per package).
+    code = gather_code()
+    if held is not None and held.get("gather_code") == code:
+        # Gathered for this package by this code: every run of it reuses it
+        # (the design: the evidence is gathered once per package).
         step_cache.note(doc, step_cache.Unit(STEP, "", {"held": held.get("gather_key")}),
                         step_cache.REUSED, 0.0)
         # Its vectors were waited for when it was gathered; what was written
@@ -692,7 +814,15 @@ def gather(doc: dict) -> None:
         pe.wait_indexed(place, STEP, vectors=False)
         pe.wait_lost_vectors(place, STEP, held.get("gathered") or [])
         return
-    if place.folder.exists():               # a run that stopped part way: gathered again
+    # Gathered by other code (a key covers its tool, step_cache.own_code):
+    # gathered again in place, so a file written again with the same bytes
+    # is left as it was and keeps its vectors (package_evidence.write_file),
+    # and what was written into the evidence after it was gathered stays.
+    after = [r for r in pe.read_manifest(place) if pe.written_after(r)] \
+        if held is not None else []
+    if held is not None:
+        log.info("gather: %s was gathered by other code; gathered again", place.path)
+    elif place.folder.exists():             # a run that stopped part way: gathered again
         shutil.rmtree(place.folder)
     began = time.time()
     g = Gathering(doc)
@@ -713,10 +843,22 @@ def gather(doc: dict) -> None:
         _retrieved(g, doc, labels)
     for row in g.rows:
         row.knowledge_state = pe.knowledge_state(row)
-    pe.write_manifest(place, g.rows)
+    # What an earlier gather wrote that this one does not, gone; the
+    # presearch's file stays while there is a transcript to search, since
+    # it is written again below, once the rest is indexed.
+    searched = (pe.SENDER_SESSION_FOUND,) if any(r.stored == pe.SENDER_SESSION
+                                                 for r in g.rows) else ()
+    pe.drop_unlisted(place, [r.stored for r in g.rows + after] + list(searched),
+                     kept_beside=(package_mark.MARK,))
+    pe.write_manifest(place, g.rows + after)
     items = pe.wait_indexed(place, STEP)
+    # The sender's transcript searched once it is indexed: what was found
+    # is evidence of its own, indexed and waited for as the rest was.
+    if presearch(g) is not None:
+        pe.write_manifest(place, g.rows + after)
+        items = pe.wait_indexed(place, STEP)
     unit = unit_of(doc, g.rows)
-    pe.link(place, items, g.rows, unit.key)
+    pe.link(place, items, g.rows, unit.key, code)
     # Read now, whatever was kept: noted as computed, never kept (a live
     # read is never reused across packages).
     step_cache.note(doc, unit, step_cache.COMPUTED, time.time() - began)

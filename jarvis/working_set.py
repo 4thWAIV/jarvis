@@ -125,6 +125,8 @@ def map_text(evidence: et.Evidence, not_given: dict[str, int]) -> str:
             attrs |= _tier_attrs(f["tiers"])
         else:
             attrs["marked"] = "no"
+            if f.get("not_marked"):
+                attrs["why"] = f["not_marked"]
         if not_given.get(f["file"]):
             attrs["high_not_given"] = not_given[f["file"]]
         lines.append(sessions._tag("file", f["summary"], **attrs))

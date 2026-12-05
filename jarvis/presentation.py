@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from jarvis import (decision_package as dp, deck_capacity, diagram_layout, package_story, package_understanding,
-                    presentation_data, presentation_proof)
+                    picture_proof, presentation_data, presentation_proof)
 from jarvis.presentation_schema import (COMPONENTS, BarObject, ChartObject, ContentSlide,
                                         DiagramObject, FiguresObject, ImageObject, SourceRef,
                                         StepsObject, TableObject, TextObject, VectorObject,
@@ -49,19 +49,20 @@ def _targets(source: Source) -> list[dict]:
             # What it shows beside its words, in its context area: every
             # object and its parts a target narration can light.
             for obj in decision.objects:
-                _object_targets(obj, add)
+                _object_targets(obj, add, source.pictures)
             continue
         add(slide.id, "slide", slide.title, authored, "presentation-slide-" + slide.id)
         add(slide.id + "-title", "title", slide.title, authored)
         for obj in _ordered_objects(slide):
-            _object_targets(obj, add)
+            _object_targets(obj, add, source.pictures)
     return entries
 
 
-def _object_targets(obj, add) -> None:
+def _object_targets(obj, add, pictures: dict) -> None:
     """An object's targets, and its parts' (paragraphs and runs, items,
     shapes, bars, rows and cells, a diagram's groups, nodes and connectors,
-    a chart's points)."""
+    a chart's points, an SVG picture's elements with an id, `pictures` the
+    source's proven pictures by asset id)."""
     if isinstance(obj, TextObject):
         add(obj.id,"text"," ".join(run.text for p in obj.paragraphs for run in p.runs),obj.source)
         for paragraph in obj.paragraphs:
@@ -76,7 +77,12 @@ def _object_targets(obj, add) -> None:
                 add(item.id,kind,said,obj.source)
     else:
         add(obj.id,obj.type,obj.alt,obj.source)
-        if isinstance(obj, VectorObject):
+        if isinstance(obj, ImageObject):
+            # An SVG's parts, drawn inline (`_inline_pictures`).
+            picture = pictures.get(obj.asset)
+            for part in (picture.parts if picture is not None else ()):
+                add(f"{obj.id}-{part}","part",f"{obj.alt} ({part})",obj.source)
+        elif isinstance(obj, VectorObject):
             for shape in obj.members:
                 add(shape.id,shape.type,shape.alt,obj.source)
         elif isinstance(obj, BarObject):
@@ -101,6 +107,22 @@ def _object_targets(obj, add) -> None:
             for series in obj._drawn["series"]:
                 for point in series["points"]:
                     add(point["id"],"point",f"{series['label']}, {point['name']}",obj.source)
+
+
+def _inline_pictures(source: Source, objects) -> dict:
+    """Each picture object whose SVG has parts, by its id: its markup for
+    presentation.js to draw inline, every id made the object's
+    (`presentation-main-<object id>-<element id>`, its part's target), so
+    the story helper rings that element's own box. Any other picture is an
+    image."""
+    assets = {asset.id: asset for asset in source.document.assets}
+    out = {}
+    for obj in objects:
+        picture = source.pictures.get(getattr(obj, "asset", None))
+        if isinstance(obj, ImageObject) and picture is not None and picture.parts:
+            raw = (source.path.parent / assets[obj.asset].path).read_bytes()
+            out[obj.id] = picture_proof.inline_svg(raw, f"presentation-main-{obj.id}-")
+    return out
 
 
 def _deck(source: Source, targets: list[dict]) -> dict:
@@ -142,6 +164,10 @@ def _deck(source: Source, targets: list[dict]) -> dict:
                 option.pop("opens",None)
         if not data.get("needs_words"):
             data.pop("needs_words",None)
+        # Narration in cues: each a beat lighting the objects it names.
+        cues=data.pop("narration",None)
+        if cues:
+            data["beats"]=[{"say":cue["say"],"targets":[selectors[t] for t in cue["focus"]]} for cue in cues]
         decisions.append(data)
     return {"name":doc.id,"title":doc.title,"purpose":doc.purpose,"conclusion":doc.conclusion,
             **({"language":doc.language} if doc.language else {}),"slides":slides,"decisions":decisions}
@@ -154,6 +180,7 @@ def _prove(parsed: Source, folder: Path, deck: dict, targets: list[dict], story:
     failures = presentation_proof.prove_pictures(parsed, parsed.pictures)
     failures += presentation_proof.prove_text()
     failures += presentation_proof.prove_diagrams(parsed)
+    failures += presentation_proof.prove_decision_bands(parsed)
     failures += presentation_proof.prove_targets(story, targets, deck)
     failures += presentation_proof.prove_templates(folder)
     if failures:
@@ -212,7 +239,12 @@ def compile_deck(source: Path, output: Path) -> CompiledDeck:
             decisions=parsed.document.decisions
             shown={k:v for n,decision in enumerate(decisions)
                    for k,v in deck_capacity.shown_heights(decision,n,decisions).items()}
-            model={"frozen_references":frozen,"document":parsed.document.model_dump(exclude_none=True),"charts":charts,"diagrams":diagrams,"shown":shown,"diagram_arrow":diagram_layout.spec()["arrow"],"source_sha256":parsed.digest,"targets":targets,"story":builder.story(deck)}
+            # How each decision's objects are arranged in its band, the
+            # program's one decision (deck_capacity.shown): presentation.js
+            # draws exactly that, choosing nothing.
+            arranged={decision.id:deck_capacity.shown(decision,n,decisions).arranged
+                      for n,decision in enumerate(decisions) if decision.objects}
+            model={"frozen_references":frozen,"document":parsed.document.model_dump(exclude_none=True),"charts":charts,"diagrams":diagrams,"pictures":_inline_pictures(parsed,objects),"shown":shown,"arranged":arranged,"diagram_arrow":diagram_layout.spec()["arrow"],"source_sha256":parsed.digest,"targets":targets,"story":builder.story(deck)}
             (folder/"presentation-data.js").write_text("window.PRESENTATION = "+json.dumps(model,ensure_ascii=False)+";\n",encoding="utf-8")
             (folder/"source.yaml").write_bytes(parsed.raw)
             (folder/"target-index.json").write_text(json.dumps(targets,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")

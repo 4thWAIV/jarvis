@@ -101,8 +101,11 @@ presents as "the UI is up but nothing works" rather than as an error.
   starts everything that needs the records (`server._start_on_records`)
   once it is done; meanwhile `records_move.Gate` answers every `/api`,
   `/ws` and `/internal` route but `/api/health`, `/api/records/move` and
-  the language setting 503 (a socket closed 1013) with the reason, and the
-  page covers the workspace with `RecordsMove.tsx` (loading again once moved): the step
+  the language setting 503 (a socket closed 1013) with the reason (an
+  agent's signed request too: `web_auth.OriginGuard` asks
+  `records_move.held` before it checks the signature and answers with the
+  gate's `records_move.answer`, since its key is a record not read yet),
+  and the page covers the workspace with `RecordsMove.tsx` (loading again once moved): the step
   (`records_cutover.STEPS`), the time left by the plan
   (`records_cutover.plan`: rows times `STEP_SEC_PER_ROW`, measured) and
   that stopping is safe; a failed move or start leaves the server up
@@ -230,7 +233,10 @@ JARVIS-Signature key=, created=, nonce=, body=, sig=` over
 digest) are checked by `agent_auth.check` from the gate
 (`web_auth._signed`): within `FRESH_SEC` (60 s), a nonce not seen in 120 s,
 the whole body (at most 34 MB, a 25 MB package in base64) matching its digest before the route runs,
-the key onboarded and live, then `agent_rights.allows`. A signed read by a
+the key onboarded and live, then `agent_rights.allows`. Keys that cannot
+be read yet (`agent_key_store.get` raising) are 503 `agent_auth.KEYS_LOADING`
+(`Checked.unavailable`), never "not held" and never held for Tim; while the
+records open or move the records gate answers first (see "Records"). A signed read by a
 key JARVIS holds goes on (`agent_key status` reads `GET
 /api/agent-keys/mine`). The principal (`agent:<session id>`) is
 `web_auth.principal`, recorded by `reporters.recorded` and shown by its one
@@ -1883,10 +1889,30 @@ it for every briefing, which it refuses.
 The Error state (design: deliver `error_state`): a run that cannot go on
 (a sender that does not answer within `SENDER_WAIT_SEC`, 2 hours, swept by
 `package_jobs.overdue`; a step's `Blocked`; a step that fails; a run whose
-process ended; a run queued, by its request or the sender's answer, by a
-server that stopped before starting its process, `queued_by` not this
-server's `records_move.BOOT`) is `error`, with the step, the reason in plain words, what
-was tried and what would fix it (`package_jobs.error`). The server's look
+process keeps ending with no step finished, `RESTARTS_WITHOUT_PROGRESS`
+(3) automatic resumes in a row) is `error`, with the step, the reason in plain words, what
+was tried and what would fix it (`package_jobs.error`). Nothing else is an
+Error (Tim 2026-12-03: "Nothing goes to Error that need not; Error only for
+a real error."): a run queued by a server that has since stopped
+(`queued_by` not this server's `records_move.BOOT`, no process) is taken
+over by this one (`package_jobs.take_over`) and starts in its turn, oldest
+first (`start_next`, `RUNS_AT_ONCE`); a run whose process is gone with no
+error recorded by its step (JARVIS restarted, or the process was killed or
+told to exit with it; a step that raises records its Error, a stopped
+process does not) is resumed (`package_jobs.resume_after_restart`): the
+SAME job and run queued again, `resumed` counted, its `done` steps carried
+forward and the step cache reusing every finished unit, timing.json's
+`resumes` entry and the step run again carrying `why` `restart`
+(`run_report.carried`, `run_report.step`), nobody told; `restarts` counts
+the resumes since a step last finished. An approved delivery an earlier
+server did not finish (`package_jobs.deliveries_to_resume`, `take_delivery`)
+is finished once by the server's look (`server._resume_deliveries`): its
+signed zip's bytes already in the package inbox from the asking session
+(`package_inbox.with_bytes`, then the message carrying it,
+`conversation_log.messages_where`, recorded now if missing) are recorded
+`delivered` with nothing sent again (`_delivered_already`), else it is
+delivered now (`_deliver_package_run`). A run waiting on its sender has no
+process and is left as it is. The server's look
 (`_watch_package_jobs`, every `PACKAGE_JOBS_LOOK_SEC`) tells everyone once
 (`server._package_job_errored`, `told`): the Work item is set to Error
 (`work_store.ERROR_RAISED` naming the run, `package_run`), which is Tim's
@@ -1921,7 +1947,15 @@ setting, since it protects the engine and the brain the runs share.
 The gather step (`package_gather.gather`, `PRODUCERS["gather"]`; design:
 workflow.yaml gather) resolves the handoff's evidence, gathered once per
 package at the package level and reused by every run of it (a new package reads it all again, its inputs being live; see the step cache above)
-(`package_evidence.gathered`): `/work/<id>/packages/<package id>/evidence/`
+(`package_evidence.gathered`) while the gather step's own code is the code
+that gathered it (`package_gather.gather_code`, `step_cache.own_code`, kept
+on the package's record as `gather_code`): gathered by other code, a later
+run gathers it again in place, a file written again with the same bytes
+left as it was with its vectors (`write_file`), a file the gather no longer
+writes removed with its marks (`package_evidence.drop_unlisted`), and what
+was written after it was gathered (`written_after`: the sender's answers,
+his Reject words) kept; the mark step's per-file keys then redo only what
+changed: `/work/<id>/packages/<package id>/evidence/`
 in the engine, its bytes at `data/work/<id>/packages/<package id>/evidence/`
 (or `/packages/<package id>/evidence/` and `data/package/<package
 id>/evidence/` with no Work item; `package_evidence.Place`, the content root
@@ -1946,7 +1980,23 @@ decisions and every event), the PRs and CI runs recorded against it (its
 pieces' evidence), the sending session's commands with their results and
 each turn's final message from its own transcript
 (`session_transcript.py`) as
-`jarvis/sender-session.md`, and Tim's record as `jarvis/tim.md`
+`jarvis/sender-session.md`, written turn by turn (`## Turn N, <when it
+began>`, `sender_transcript.py`, from a Claude Code or a Codex transcript)
+and never marked whole (`package_mark.NOT_MARKED`: a long session's measured
+6.7 million characters, its prose 1.69 million, is past the 1,048,576 one
+model call takes; the owner's design, 2026-12-03): once it is indexed the
+gather step searches it (`package_gather.presearch`), by words and by
+meaning, each its own engine search held to it, for each of the handoff's
+questions and the words of its evidence (`tim_terms`), every search at once,
+places each section found in its turn and keeps each turn found with the
+turns just before and after it, the turns found by most searches first,
+within `sender_transcript.FOUND_MAX` (half the smallest model window), a
+turn over `TURN_MAX` cut at a line, in `jarvis/sender-session-found.md`:
+what was searched, every turn found with its time, lines and characters in
+the whole transcript and what found it (one not given for room named so),
+then each excerpt naming its turns and where they are; it is evidence like
+any other (indexed and waited for, marked, on the map, where the whole
+transcript says how to read it), and Tim's record as `jarvis/tim.md`
 (`package_gather.tim_record`, the one writer, gather's;
 written with or without a Work item), from everything he has said (Tim's
 decision, construction-drafts.md), in two parts kept apart. Part 1
@@ -2270,7 +2320,8 @@ Each owner's prompt is owner-prompts.md's word for word (`role_prompts`,
 pre-approved first round), and its concerns are `package_swarm.concerns`
 (Tim's four judge questions word for word, read from the prompts, Tim's
 reader's "Can the user even understand this?" (`understands`, Tim
-2026-12-02), and the editor's language). Nobody votes: each owner fixes its concern by editing
+2026-12-02), and the editor's language). Nobody votes (but on a wording change
+at the deck, below): each owner fixes its concern by editing
 what it touches (each edit at its slide and field with its offsets, its
 reason and source, applied by the program only where its old text is
 exactly there: at its offsets, else the one place its field holds it,
@@ -2316,8 +2367,28 @@ screen (an ordered list of pieces: `text`, `his_words` with its source, a
 `steps`, `figures` each with its source and position, `callout`,
 `comparison`, `chart` with its columns and rows, every number with its
 source path and position, `diagram` with its nodes, links and groups,
-checked by diagram_layout.structure), what JARVIS says over it (`narration`), the
-source path and position of every fact (`facts`), the questions it
+checked by diagram_layout.structure), what JARVIS says over it (`narration`:
+one stretch of words, built as one cue lighting the slide's first object,
+or a list of cues, each its `say` and the parts it lights, `focus`, by the
+ids JARVIS gives them as it builds the slide, `script_visuals.TARGET_WORDS`,
+built into presentation/1 cues lighting those parts, `Built.narration`;
+cues are allowed, never required, and the one rule on them is that each
+lights a part the slide has, `script_visuals.cue_problems`; a decision
+slide's cues are its decision's cues, presentation/1 `Decision.narration`
+(in place of its one `say`, never both), each lighting the objects it shows
+or their parts (presentation_source refuses any other target), told one
+beat each with nothing read before them (`presentation._deck` gives them to the shared
+deck as `beats`, new_deck.py `story`), their words edited as the script's
+`narration[n].say`; Tim 2026-12-03, narration-findings.md; an SVG
+picture's drawn element with an id of lowercase letters, digits and hyphens
+is a part too, `<object>-<element id>` (`picture_proof.Picture.parts`, never
+a definition; a raster picture has none), the cue refused naming an id the
+file lacks (`cue_problems` through the script's `Sources`,
+`presentation_source._no_part`), and such an SVG drawn inline with its ids
+made its object's, `presentation-main-<object>-<id>`
+(`picture_proof.inline_svg`, `presentation._inline_pictures`, the proof's
+static checks kept), so the story helper rings the element's own box; Tim
+2026-12-04), the source path and position of every fact (`facts`), the questions it
 answers and the decision it asks if any. The script describes each slide
 and how it will look, with the information to fill it, for the deck to
 build later (construction-drafts.md "The script describes each slide's
@@ -2396,12 +2467,26 @@ its dataset, laid out in the first layout that fits), and each decision
 slide's decision (`Built.decision_part`: its question and options the
 script's decision's, its `short` (its name in the border's Chapters and on
 the answers slide) the slide's title, its context the slide's text pieces, its `say` the
-slide's narration, and what else it shows, a visual, a picture, a table, his
+slide's narration (the question said exactly once: read before it unless it says the
+question word for word, new_deck.py `says`; JARVIS's own request to choose,
+new_deck.py `ASK`, added only to a decision with no narration of its own,
+no `say` and no cues; its short name drawn above its question), and what else it shows, a visual, a picture, a table, his
 words, its `objects`, presentation_schema `Decision.objects`, slot `shown`,
 drawn by the shared deck on the decision slide itself in its context area,
 the band above its options: deck.js `renderShown` through presentation.js,
-deck.css `.shown`, sized with the slide by `deck_capacity.decision_problems`
-in `shown_box`, laid out, proved and each a target narration lights); given
+deck.css `.shown`, sized with the slide by `deck_capacity.decision_problems`,
+stacked top to bottom in the author's order, each the band's full width,
+and side by side in equal columns only when the stack does not fit the
+band at the floor (Tim 2026-12-04, band-order: `deck_capacity.shown`, the
+program's one decision, `stacked` or `columns`, carried in the built deck's
+data as `arranged`, which presentation.js draws with no choice of its own,
+and named in the layout data as `shown_arranged`), its place on the slide
+`shown_boxes` (the layout proof's box for it, and
+`presentation_proof.prove_decision_bands` holds no two overlapping, and
+stacked ones in the author's order, at 662 x 489 and 1600 x 900:
+package-d30a2ddeb9cb's proof gave a comparison and a hold notice one box
+and every reviewer read them as drawn over each other), laid out, proved
+and each a target narration lights); given
 to the author with `BUILT_NOTE`, and before every build put back on each
 slide (`package_deck.from_script`, `script_visuals.apply`: on a content
 slide the author's layout and slots kept where it gave every object one,
@@ -2438,32 +2523,93 @@ box and size in px at the smallest and largest frame, `sizes`, each word
 with its style and the range its slide's fit may draw it at
 (`text_px_range`, `layout_spec.style_range`), each picture's drawn size,
 the narration; a decision slide's question, context, options, reason and
-`say`, each word's range as the shared deck may draw it,
+`say`, each option's card with its box and size at both frames as the
+program lays it out when it sizes the slide (`deck_capacity.option_boxes`,
+in the grid below the band of its objects, every word at its floor; with
+the arrangement counted, `options_arranged`), which of those words the
+deck draws and where (`drawn`, `presentation_proof.decision_drawn`, as
+deck.js decisionSlide draws them: the reason on the recommends line after
+"Recommended: <name>.", the context above the options or in the column of
+the decision's own picture, `say` never), each word's range as the shared deck may draw it,
 `presentation_proof.deck_words_px` read from its deck.css, and what JARVIS
 says on it from the story; each object's `capacity`, the lines its slot
-holds at the floor and the lines it needs), and the questions
-(`review_turn`: does each slide say what the script says for it, is it
-visual where the script calls for it, does the narration say the
-substance, is what can be shown shown, `deck-shown`, first-round wording
+holds at the floor and the lines it needs; and what each slide's narration
+does, measured by program as facts for the reviewers, never a refusal,
+`narration_facts`, `NARRATION_FACTS_HOW`: its spoken seconds at
+`SPOKEN_WORDS_PER_MINUTE` (150), its cues and what each lights, the
+slide's parts no cue lights, and the words it says that the slide does
+not show, of those capitalised (not starting a sentence) or of
+`TERM_LETTERS` (6) letters or more, folded with `spoken_words`), and the
+questions (`review_turn`: does each slide say what the script says for it,
+is it visual where the script calls for it, does the narration go with
+what's on screen, pointing at each part as it talks about it (`deck-narration`,
+Tim 2026-12-03, in place of "does the narration say the substance"; the
+owners fix it by splitting the narration into cues or moving a point onto
+the slide), is what can be shown shown, `deck-shown`, first-round wording
 pre-approved, owner-prompts.md; is every word readable at its size,
 `deck-readable`, is the program's, `PROGRAM_QUESTIONS`, answered by the
 build, every slot within its capacity, `package_deck.readable`, the
 review's `program`, never a reviewer's concern, finding or a question for
-the sender, Tim 2026-11-22). The deck review is run by
+the sender, Tim 2026-11-22). The reviewers are told plainly that the layout
+data and narration facts are the slide as drawn and played and what they
+review: no playback or screenshot comes, and asking to watch, play or see
+the deck is not a finding (`package_deck.REVIEWED_AS_DATA`, Tim
+2026-12-04). The deck review is run by
 the same owners, the same way (`package_swarm.fix_passes` with the `deck-`
 stages): Tim's reader, the context owner, the structure and decision owner
 and the editor, in parallel, each edit the deck source (`DeckSource`: each
 edit by its offsets in presentation.yaml, applied only where its old text
 is exactly there and only while the deck still builds and proves with it;
 an edit of anything built from the script, an object's words or data or a
-slide's title, is made in script.yaml by each built word's origin in it,
-`script_visuals.script_edits` over `Built.origins`, through
-`package_script.ScriptFile.edit`, and applied only once it is in the
-script, the slide then built from it again; an edit of the arrangement
-stays the deck's, and one that needs a change of the script slide itself,
-a part added or removed, is said with `script_visuals.SCRIPT_ITEM`: an
-item, never a dead end)
-and sign off each of its other questions (`DECK_CONCERNS`); what is left is merged
+slide's title, found in script.yaml by each built word's origin in it,
+`script_visuals.script_edits` over `Built.origins`, is a wording change,
+never applied by the reviewer who gives it (below); an edit of the
+arrangement (a layout, a slot, the narration's cues, the header, a
+decision's recommendation, reason and option pictures) stays the deck's,
+and one that needs a change of the script slide itself, a part added or
+removed, is said with `script_visuals.SCRIPT_ITEM`: an item, never a dead
+end)
+and sign off each of its other questions (`DECK_CONCERNS`). A wording change
+at the deck is the whole swarm's decision (`deck_words.py`, the deck-words
+design approved 2026-12-04): raised in a review pass's turn (anywhere else
+refused, `NOT_IN_A_PASS`) it is a proposal (`DeckWords.propose`: its slide
+and field, the passed words, the new words, why and source), refused at
+once when with the new words the script would not check or the slide would
+not build or fit (`write_words`, put back either way), two on the same
+words joined into one; right after the pass (`fix_passes`' `proposals`,
+`package_deck.Proposals`) every proposal of the pass is debated in the same
+rounds by all five, the author, Tim's reader, the context owner, the
+structure and decision owner and the editor (`DeckWords.debate`, one
+parallel turn a participant a step, `BrainSwarmSession.together`, JARVIS's
+own words for each round, `ROUND_NOTES`, `VOTE_NOTE`): round 1 the other
+four accept, keep the passed words or counter; round 2 all five back a
+wording on the table or give one counter each, any may call the vote, the
+proposer may withdraw (the passed words kept); round 3 the last word, no
+new wordings. After every round the program counts: all five backing the
+same wording (the passed words one of them) decides it there. Else the
+vote, after round 2 when called, after round 3 otherwise: the passed words
+or the challenger (the new wording most backed in the last round, a tie
+to the one raised first), three of five for the challenger (`MAJORITY`)
+win, a tie or missing votes keep the passed words, each vote with its
+reason; at most 19 turns a pass. Decided (`_close`), the words are written
+into the script and only that slide rebuilt; words that do not check,
+build or fit once written leave the passed words, said so, no second
+debate; the rebuilt slides are reviewed again by every owner and the
+editor for every deck concern (`deck-decided-<n>`). Decided words are
+closed for the rest of the run (`closed_why`: any later edit or proposal
+on them refused, saying when and how, and the script stage's edits and
+the author's slides too, `slides_problems`), each reviewer's material
+marking them "decided by the swarm, not for review" (`marked_note`); each
+slide's decisions are kept for the package (`deck-words` units, by
+slide), and a later run, or this one after it went on, puts them back
+(`restore`) unless the sender's or Tim's words given since name that
+slide (`names_slide`: its id, "slide N" or its title). Every proposal, with
+every wording, who stood where in each round, the vote's tally and how it
+ended, is `wording` in deck-review.json and in the briefing's
+signoffs.json; each debate step is a `deck-words-round` unit and timed;
+quality.json's `deck_review` counts how they ended. The sender is not
+asked about wording: its check message lists the decisions
+(`decisions_text`). Everywhere else nobody votes. What is left is merged
 into one list, the author revises the deck, and each owner re-checks its
 own items; never the author on its own deck. Every author turn at the deck
 (`author_form`) may give script slides, whole, in `slides`, changed visual
@@ -2504,7 +2650,19 @@ two fix passes, or a deck the author could not make build,
 its findings go to the sender as a failed swarm's do; but a deck still
 over a capacity after the author's rounds is the run's Error
 (`package_deck.NOT_FIT_FIX`, the slot, the lines and the fix, told to the
-Work item as every Error is), never findings for the sender. The proof also holds
+Work item as every Error is), never findings for the sender. Each item a
+deck owner leaves says what it is about (`about` in its sign-off form,
+`sessions.owner_form(..., about=True)` for `DeckSource.findings_about`,
+kept through `merged_left`, renderer winning in a merged item): `content`
+(the words, the order, what is shown: the sender or the swarm can change
+it) or `renderer` (how JARVIS draws or measures the slide: the layout data,
+the proof, the shared deck, the narration timing JARVIS adds). Any
+`renderer` item left after the fix passes is the run's Error the same way
+(`package_deck._renderer_findings` through `_deck_error`, the one Error of
+the deck step NOT_FIT_FIX's goes through too; the fix
+`package_deck.RENDERER_FIX`, "JARVIS's deck drawing needs fixing; ask
+again once it is", Tim 2026-12-03), the content items left named in its
+reason too; only content alone goes to the sender. The proof also holds
 every text style at least the text floor at both sizes (`prove_text`).
 No build is drawn in a browser (Tim 2026-11-22: `deck_fit.py`'s headless
 Chromium and its callers are removed): a slot over its capacity
@@ -4502,7 +4660,15 @@ the batch search (`search_at_once`) and Write and Edit; the editor the evidence 
 the file tools; the context owner and the structure and decision owner
 the research tools and the file tools; each of them and Tim's reader the
 tagged evidence tools (`roles.EVIDENCE_TOOLS`), Tim's reader nothing else
-(its share, only what Tim knows and had access to, `--share`); retrieval its read tools for Work items, packages,
+(its share, only what Tim knows and had access to, `--share`); the author,
+the editor and the context and structure owners the sending session's
+transcript tools (`roles.TRANSCRIPT_TOOLS`, `sender_transcript.py`:
+`find_in_sender_transcript`, its turns by words, by turn number or by the
+time it was going on, each with its time, lines, characters and the lines
+holding the words; `read_sender_transcript`, turns N to M a page at a time,
+`TURNS_PAGE` turns and `PAGE_CHARS` characters, a longer turn by offset),
+reading the stored transcript through folder_readers, refused to a role
+whose share does not hold it; retrieval its read tools for Work items, packages,
 messages, workflows and runs and its GitHub lookups (`role_lookups.py`:
 lists and searches of pull requests, CI runs, issues and commits, one pull
 request, CI run or issue by its number and a commit by its hash, each
@@ -4603,6 +4769,10 @@ No new npm or Python dependencies. When rendering arbitrary LLM and file content
   package's evidence (its place, manifest, Tim's knowledge states, urgent
   index and links), each typed entry's reader, a session's own transcript
   read by id, and a Work item's own research (see "A package's evidence")
+- `sender_transcript.py` — The sending session's transcript by turn: its
+  layout and turns, the gather step's presearch placed in turns and the
+  found file, and the two tools the author and the swarm read it with (see
+  "A package's evidence")
 - `package_mark.py` / `evidence_structured.py` / `briefing_labels.py` — The
   mark step, what a program reads in the evidence (each file's type, its
   structured facts, its prose), and the 28 labels a briefing is marked with
@@ -4634,7 +4804,8 @@ No new npm or Python dependencies. When rendering arbitrary LLM and file content
   output, pruning, and the run's timing.json units (see "Package requests")
 - `deck_capacity.py` — How much each layout slot holds at 662 x 489 with
   every word at its floor, for every object type, a decision's slide with
-  its objects in the band above its options (`shown_box`) and the answers
+  its objects in the band above its options (`shown`: stacked, else side by
+  side; each one's place `shown_boxes`) and the answers
   slide, and what a deck over it is refused for (see "Work packages"); `presentation_data.py` — datasets,
   their views, and tables and charts drawn from them; `diagram_layout.py` —
   a diagram's kind rules, its layout by program, what a slot holds of each
@@ -4647,6 +4818,9 @@ No new npm or Python dependencies. When rendering arbitrary LLM and file content
   a deck owner's edit of a built word turned into the same edit of the
   script, what needs the script slide itself said as an item (see "A
   package's evidence")
+- `deck_words.py` — A wording change at the deck as the whole swarm's
+  decision: proposals, the three rounds and the vote, the decided words
+  written, closed and kept for later runs (see "A package's evidence")
 - `speech.py` — Sentence splitting and the scheduler that owns every
   utterance JARVIS speaks
 - `tts.py` — Fish Audio synthesis, one request per sentence chunk; the one

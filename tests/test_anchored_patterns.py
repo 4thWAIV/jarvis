@@ -265,6 +265,8 @@ def test_there_are_gates_to_check():
 # neither the search nor this table can satisfy is a gate the separator test
 # below would SKIP, and a skipped check is a check that is not being made.
 SAMPLES = {
+    "_FENCE_LINE": "```",
+    "_TURN": "## Turn 1, 2026-12-01 10:00",
     "_ATX": "## A heading",
     "_RELATIVE": "24h",
     "_FILE_DOC_PATH": "/people/42/files/a1@s1.file",

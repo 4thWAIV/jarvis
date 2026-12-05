@@ -310,6 +310,44 @@ def test_a_signature_out_of_its_time_replayed_tampered_or_unknown_is_refused(wir
     assert "does not hold" in post(stranger.headers("POST", "/api/work", body)).json()["error"]
 
 
+def test_a_signed_request_while_the_records_open_is_told_so_never_refused(wired, monkeypatch):
+    """Just after a start, while the records gate says the records are
+    opening, an onboarded agent's signed request has the gate's 503
+    (records_opening), never a 403 saying its key is not held; and a key
+    lookup the records cannot answer yet is a 503 too, never "not held"
+    and never held for Tim."""
+    from jarvis import agent_auth, agent_key_store, records_move
+    server, _, _, folder, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    body = {"title": "Keys", "source": {"kind": "folder", "path": folder}}
+    unrecognised = []
+    monkeypatch.setattr(server.web_auth, "on_unrecognised",
+                        lambda *a: unrecognised.append(a))
+    records_move.opening()
+    try:
+        with monkeypatch.context() as m:
+            # The key cache not loaded: had the signature been checked, its
+            # key would read as not held.
+            m.setattr(agent_key_store, "get", lambda fp: None)
+            r = agent.post(client, "/api/work", body)
+            assert r.status_code == 503 and r.json()["error"] == "records_opening", r.text
+            r = agent.get(client, "/api/agent-keys/mine")
+            assert r.status_code == 503 and r.json()["error"] == "records_opening", r.text
+    finally:
+        records_move.reset()
+
+    def not_read_yet(fp):
+        raise RuntimeError("the engine is still opening")
+    with monkeypatch.context() as m:
+        m.setattr(agent_key_store, "get", not_read_yet)
+        r = agent.post(client, "/api/work", body)
+        assert r.status_code == 503 and r.json()["error"] == agent_auth.KEYS_LOADING, r.text
+    assert agent_auth.UNKNOWN not in r.text and not unrecognised, "never held as unknown"
+    assert agent.post(client, "/api/work", body).status_code == 200, \
+        "once the keys are read the same agent is admitted"
+
+
 def test_a_key_not_yet_onboarded_or_revoked_admits_nothing(wired):
     from jarvis import agent_key_store
     server, _, _, folder, home = wired

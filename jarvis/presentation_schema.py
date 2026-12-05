@@ -367,6 +367,11 @@ class Decision(Model):
     picture: Id | None = None         # a picture beside the question
     compare: Id | None = None         # one picture comparing the options
     say: Text | None = None           # what JARVIS says for it in place of the recommendation
+    # Or what JARVIS says for it cue by cue, each lighting the objects it
+    # shows (or their parts) it talks about, as a content slide's narration
+    # does (Tim 2026-12-03, narration-findings.md: cues that light the part
+    # they talk about); one or the other, never both.
+    narration: list[Cue] = []
     text_only: Text | None = None     # why its options cannot be pictured
     needs_words: list[Id] = []        # answers that need his words
     # What the slide shows beside its words, drawn in its context area (slot

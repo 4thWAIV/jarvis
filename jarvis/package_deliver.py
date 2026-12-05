@@ -62,7 +62,10 @@ def briefing_files(run: ps.Run, review: Path) -> dict[str, bytes]:
         raise package_jobs.Blocked(DELIVER, "The run's " + ", ".join(missing) + " is missing.",
                                    "JARVIS assembled the package from the run's folder.",
                                    "A new run.")
+    # The swarm's wording decisions at the deck (deck_words.py) are kept
+    # with the sign-offs: every wording put up, who stood where each round.
     signoffs = {k: result.get(k) for k in ("concerns", "signoffs", "asked")}
+    signoffs["wording"] = result.get("wording") or []
     files = {f"{BRIEFING}/{name}": path.read_bytes() for name, path in named.items()}
     files[f"{BRIEFING}/{SIGNOFFS}"] = (json.dumps(signoffs, indent=2, ensure_ascii=False)
                                       + "\n").encode("utf-8")
@@ -124,5 +127,8 @@ def deliver(doc: dict) -> Optional[str]:
     signed = folder / built.name
     package_jobs.noted(doc["id"], DELIVER, {"archive": str(signed), "message": message})
     package_jobs.ask_check(doc["id"], {"archive": str(signed), "folder": noted["folder"],
-                                       "message": message})
+                                       "message": message,
+                                       # The wording decisions, listed for the sender
+                                       # (never asked about).
+                                       "wording": noted.get("wording") or ""})
     return package_jobs.WAITING

@@ -430,8 +430,8 @@ EXEMPT = {
         "it compares the move manifest's state and schema with the SQLite file's own; the report "
         "names tables and keys for the `python -m jarvis.knowledge verify` command's terminal, "
         "never a brain header or speech"),
-    "records_move.__call__": (
-        "the records move's gate reads its own status (state, step, the failure's reason, which is "
+    "records_move.answer": (
+        "the records move's gate answer reads its own status (state, step, the failure's reason, which is "
         "JARVIS's own exception text from the move kit) to answer a route 503 with JSON; no "
         "session's words are in it, and it is never a brain header or speech"),
     "records_move.said": (
@@ -506,6 +506,12 @@ EXEMPT = {
         "it writes Part 2 of Tim's record, what he said elsewhere, and any search that could not "
         "be made, into the package's evidence file jarvis/tim.md, read by the package's steps as "
         "material; never a brain header, never said"),
+    "package_gather.presearch": (
+        "it writes the turns the engine's search found in the sending session's transcript, "
+        "with the turns around them and what found each, into the package's evidence file "
+        "jarvis/sender-session-found.md, read by the package's steps as material; its log line "
+        "is counts only; never a brain header, never said. Driven by "
+        "tests/test_sender_transcript.py"),
     "session_transcript.find": (
         "it returns the path of a session's own transcript, found by its id; nothing it reads is printed, said or put in a header"),
     "work_research.markdown": (
@@ -594,6 +600,10 @@ EXEMPT = {
         "the sender as data; what it writes into the swarm's conversation is the program's fixed "
         "words, the run's own paths and the deck's layout data, a turn between role sessions, "
         "never a brain header, never said. Driven by tests/test_package_deck.py"),
+    "package_deck._renderer_findings": (
+        "it puts the deck review's findings left, each a role session's own words, into the "
+        "run's Error reason, data on the job record and the Work item's Error as every Error "
+        "is; never a brain header, never said. Driven by tests/test_package_deck.py"),
     "package_swarm.go": (
         "the swarm step's own flow: in a revision it reads the run's own revision record (who "
         "said what is wrong, the slide ids that changed) to say the program's fixed words, those "
@@ -645,9 +655,18 @@ EXEMPT = {
     "script_visuals._targets": (
         "it collects the ids a narration cue may light on a built slide; it prints nothing. "
         "Driven by tests/test_script_visuals.py"),
+    "script_visuals._kept_cues": (
+        "it keeps the deck author's narration cues, each lighting only what the built slide "
+        "shows, as data in the deck source; it prints nothing. Driven by "
+        "tests/test_script_visuals.py"),
     "script_visuals.narration": (
         "a built slide's one narration cue, the script's own narration as data in the deck "
         "source; it prints nothing. Driven by tests/test_script_visuals.py"),
+    "script_visuals.cue_problems": (
+        "it names each script cue lighting a part its slide lacks (an SVG picture's element "
+        "by the path and id it names), each value quoted; said into the package swarm's own "
+        "conversation as the program's turn to the author, never a brain header, never said. "
+        "Driven by tests/test_script_visuals.py"),
     "script_visuals.plan_problems": (
         "it names each script slide whose visual is not the one its outline slide names, said "
         "into the package swarm's own conversation as the program's turn to the author, never a "
@@ -676,6 +695,31 @@ EXEMPT = {
         "said. Driven by tests/test_package_deck.py"),
     "package_deck.fit_by_program": (
         "the deck step's own fit (issue 198): it reads the run's deck source and says, in the program's fixed words, which object id on which slide id it moved to which of JARVIS's slots and layouts; those ids are the run's own deck source, the lines go into the package swarm's own conversation between role sessions; never a brain header, never said. Driven by tests/test_package_deck.py"),
+    "deck_words._challenger": (
+        "the deck's wording debate (deck_words.py, the deck-words design): it puts the role "
+        "sessions' own proposed and counter wordings, their positions and reasons, word for "
+        "word, into the package swarm's own conversation between role sessions and the run's "
+        "record; never a brain header, never said. Driven by tests/test_package_deck.py"),
+    "deck_words._new_wording": (
+        "the deck's wording debate (deck_words.py, the deck-words design): it puts the role "
+        "sessions' own proposed and counter wordings, their positions and reasons, word for "
+        "word, into the package swarm's own conversation between role sessions and the run's "
+        "record; never a brain header, never said. Driven by tests/test_package_deck.py"),
+    "deck_words._summary": (
+        "the deck's wording debate (deck_words.py, the deck-words design): it puts the role "
+        "sessions' own proposed and counter wordings, their positions and reasons, word for "
+        "word, into the package swarm's own conversation between role sessions and the run's "
+        "record; never a brain header, never said. Driven by tests/test_package_deck.py"),
+    "deck_words._table": (
+        "the deck's wording debate (deck_words.py, the deck-words design): it puts the role "
+        "sessions' own proposed and counter wordings, their positions and reasons, word for "
+        "word, into the package swarm's own conversation between role sessions and the run's "
+        "record; never a brain header, never said. Driven by tests/test_package_deck.py"),
+    "deck_words.debate": (
+        "the deck's wording debate (deck_words.py, the deck-words design): it puts the role "
+        "sessions' own proposed and counter wordings, their positions and reasons, word for "
+        "word, into the package swarm's own conversation between role sessions and the run's "
+        "record; never a brain header, never said. Driven by tests/test_package_deck.py"),
     "package_deck.given": (
         "the deck step's script stage (package_deck.ScriptStage, deck.go's nested turns): it reads the run's own script slide ids and the author's and owners' structured answers to say the program's fixed words, those ids and the stage's slides into the package swarm's own conversation between role sessions; never a brain header, never said. Driven by tests/test_package_deck.py"),
     "package_deck.go": (
@@ -799,6 +843,7 @@ EXEMPT = {
     'package_jobs.amend': ("its refusals name the job id, the asking session's id and the job's fixed state word to the correcting agent alone (package_jobs.py); the correction's own words are kept on the job record and in the evidence, and reach the swarm only said as the sender's own `correction` element, never a header; nothing reaches the brain or the voice. Driven by tests/test_package_jobs.py"),
     'package_jobs.new_run': ("it records the next run of a package with the change named by JARVIS's own caller; the asking session's id is a record field, never a header. Driven by tests/test_package_jobs.py"),
     'package_jobs.overdue': ("it writes a run's Error in JARVIS's own fixed words (the step, the round count and the run's log path) into the job record the asking agent reads; nothing reaches the brain unwalled. Driven by tests/test_package_jobs.py"),
+    'package_jobs.resume_after_restart': ("it writes a run's Error, once its process has ended too often with no step finished, in JARVIS's own fixed words (the step, the count and the run's log path) into the job record the asking agent reads; nothing reaches the brain unwalled. Driven by tests/test_package_jobs.py"),
     'package_jobs.write': ("the job record's own edits (package_jobs.py): a refusal names the job id and its fixed state words to the asking agent alone; nothing reaches the brain or the voice. Driven by tests/test_package_jobs.py"),
     'package_jobs._change': ("one change of a package job's own record (package_jobs.py): it reads the job's `state` only to leave a cancelled job unwritten, and its one refusal names the job id to the asking agent alone; no session's words are in it and nothing reaches the brain or the voice. Driven by tests/test_package_jobs.py"),
     'package_jobs.cancel': ("the sender calls its own job off (package_jobs.py): its refusal names the job id and the job's fixed state word to the cancelling agent alone, and the record keeps the asking session's id as `by`, a record field, never a header; nothing reaches the brain or the voice. Driven by tests/test_package_jobs.py"),
@@ -1476,6 +1521,16 @@ EXEMPT = {
         'it writes JARVIS\'s own layout spec numbers and named layout ids into presentation.css; no session record or brain header is involved'),
     'make_package.fill_assets': (
         'it writes the author\'s own asset ids, sizes and hashes back into the author\'s presentation.yaml and prints them to the author command; never a trusted session header'),
+    'presentation_proof.layout_data': (
+        'it lays out a deck source\'s slides as JSON in the proof file, with each slide\'s narration facts; package content read by the deck\'s reviewers inside the swarm\'s conversation, never a trusted brain header'),
+    'presentation_proof.narration_facts': (
+        'it measures a slide\'s narration against what the slide shows (seconds, cues, parts not lit, words said not shown) as JSON in the proof file; package content for the deck\'s reviewers, never a trusted brain header. Driven by tests/test_script_visuals.py'),
+    'presentation_proof._named': (
+        'it names a cue\'s target by its id, kind and shown words for narration_facts; package content, never a trusted brain header'),
+    'presentation_proof._parts': (
+        'it lists an object\'s parts a cue may light with their words for narration_facts; package content, never a trusted brain header'),
+    'presentation_proof._touched': (
+        'it says whether a cue lights an object or a part within it by id; it prints nothing'),
     'presentation_proof.prove_targets': (
         'it compares the generated story\'s selectors with the compiler\'s target index and returns failures naming slide titles; package content, never a trusted brain header'),
     'presentation_source._semantics': (

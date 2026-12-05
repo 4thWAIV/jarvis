@@ -100,6 +100,10 @@ h2, h3, b, strong, th { font-weight:700; }
 .presentation-slot img,.presentation-slot > svg { width:100%; height:100%; object-fit:contain; display:block; }
 .presentation-slot img { max-width:calc(var(--natural-width) * 2px); max-height:calc(var(--natural-height) * 2px); margin:auto; }
 .presentation-slot svg { overflow:visible; }
+/* An SVG picture with parts, drawn inline: sized as an img is, drawn as it
+   would be in one (nothing of the deck's words or colour inherited). */
+.presentation-slot > svg.presentation-picture { max-width:calc(var(--natural-width) * 2px); max-height:calc(var(--natural-height) * 2px);
+  margin:auto; overflow:hidden; font:initial; color:initial; letter-spacing:initial; word-spacing:initial; }
 .presentation-slot .table th, .presentation-slot .table td { padding:calc(4 * var(--u)) calc(8 * var(--u)); }
 .presentation-bars { display:flex; flex-direction:column; gap:.6em; }
 .presentation-bar-line { display:grid; grid-template-columns:minmax(5em,1fr) minmax(0,2fr); align-items:center; gap:.6em; }
@@ -156,9 +160,15 @@ html { --series-1:var(--accent); --series-2:#f97316; --series-3:#22c55e; --serie
 .presentation-diagram[data-kind="timeline"] .presentation-diagram-group { border:none; border-radius:999px; background:color-mix(in srgb, var(--accent) 28%, var(--surface)); }
 .presentation-diagram[data-kind="timeline"] .presentation-diagram-group-label { color:var(--text); justify-content:center; text-align:center; }
 .presentation-diagram-marker { border-radius:50%; background:var(--accent); border:2px solid var(--surface); transform:translate(-50%, -50%); }
-/* A decision's own objects (deck.css .shown): each in its column of the
-   band, in flow, as tall as the band. */
+/* A decision's own objects (deck.css .shown), arranged as the program
+   arranged them (jarvis/deck_capacity.py shown): side by side, each in its
+   column of the band, in flow, as tall as the band; or stacked top to bottom
+   in the author's order, each the band's full width, what fills its place
+   sharing what the rest leave. */
 .shown > .presentation-slot { position:relative; flex:1 1 0; min-width:0; }
+.shown[data-arranged="stacked"] { flex-direction:column; }
+.shown[data-arranged="stacked"] > .presentation-slot { flex:0 0 auto; }
+.shown[data-arranged="stacked"] > .presentation-slot[data-fills] { flex:1 1 0; }
 .presentation-linear .shown { flex-direction:column; }
 .presentation-slot [data-member]:focus { outline:3px solid var(--accent); outline-offset:3px; }
 .presentation-inspector { position:fixed; inset:1em; z-index:100; background:var(--surface); border:1px solid var(--edge); padding:1em; overflow:auto; }
@@ -167,7 +177,7 @@ html { --series-1:var(--accent); --series-2:#f97316; --series-3:#22c55e; --serie
 .presentation-linear .presentation-slide { overflow:auto; }
 .presentation-linear .presentation-canvas { position:relative!important; inset:auto!important; width:100%!important; height:auto!important; }
 .presentation-linear :is(.presentation-slot,.presentation-title) { position:relative!important; inset:auto!important; width:100%!important; height:auto!important; min-height:2em; overflow:visible; }
-.presentation-linear .presentation-slot img { height:auto; max-height:55vh; }
+.presentation-linear .presentation-slot img,.presentation-linear .presentation-slot > svg.presentation-picture { height:auto; max-height:55vh; }
 .presentation-linear .presentation-slot svg { height:auto; aspect-ratio:var(--vector-aspect); max-height:55vh; }
 .presentation-linear .presentation-slot .presentation-diagram { height:min(70vh, 30em); }
 .presentation-linear .presentation-slot .presentation-diagram svg { height:100%; max-height:none; aspect-ratio:auto; }

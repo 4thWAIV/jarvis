@@ -77,6 +77,15 @@ class DeckPlan(Plan):
         # the outline slides of new ones (`outline`).
         self.script_slides: list[list[dict]] = []
         self.outlines: list[list[dict]] = []
+        # Each deck sign-off turn's edits, in turn, by participant: a list,
+        # or a callable given the deck source as it stands.
+        self.word_turns: dict[str, list] = {}
+        # Each wording debate turn's answer, in turn, by participant:
+        # {"positions": [...]} or {"votes": [...]} (the proposal's id filled
+        # in when not given); none given is no position.
+        self.words: dict[str, list[dict]] = {}
+        self.debate_turns: list[tuple[str, set]] = []
+        self.on_debate = None
 
     def answer(self, name, text, form):
         if name == "author" and set(form["properties"]) == {"message", "slides", "forms", "outline"} and (
@@ -90,10 +99,52 @@ class DeckPlan(Plan):
             outline = self.outlines.pop(0) if slides and self.outlines else []
             return {"message": "author writes the deck", "slides": slides, "forms": [],
                     "outline": outline}
+        props = form["properties"]
+        if "positions" in props or "votes" in props:
+            self.debate_turns.append((name, set(props) - {"message"}))
+            if self.on_debate:
+                self.on_debate(name, text)
+            turn = (self.words.get(name) or [{}]).pop(0) if self.words.get(name) else {}
+            out = {"message": f"{name} on the wording"}
+            for key in ("positions", "votes"):
+                if key in props:
+                    ids = props[key]["items"]["properties"]["proposal"]["enum"]
+                    out[key] = [{"proposal": ids[0], **item} for item in turn.get(key) or []]
+            return out
         answer = super().answer(name, text, form)
         if "signoff" in form["properties"] and "deck-says:" + name in str(form):
             answer["edits"] = self.deck_edits.pop(name, [])
+            if self.word_turns.get(name):
+                edits = self.word_turns[name].pop(0)
+                if callable(edits):
+                    edits = edits((self.folder / pd.FOLDER / pd.SOURCE).read_text())
+                answer["edits"] = edits
         return answer
+
+
+def word_edit(old: str, new: str):
+    """An edit of words JARVIS builds from the script, at their place in the
+    deck source as it stands."""
+    def make(text: str) -> list[dict]:
+        at = text.index(old)
+        return [{"start": at, "end": at + len(old), "old": old, "new": new,
+                 "reason": "plainer", "source": "files/situation.md"}]
+    return make
+
+
+def accept(**more) -> dict:
+    return {"stand": "accept", "wording": "", "counter": "", "reason": "it reads better",
+            **more}
+
+
+def keep(**more) -> dict:
+    return {"stand": "keep", "wording": "", "counter": "", "reason": "the passed words are "
+            "the evidence's", **more}
+
+
+def backs(wid: str, **more) -> dict:
+    return {"backs": wid, "counter": "", "reason": f"{wid} is right", "call_vote": False,
+            "withdraw": False, **more}
 
 
 @pytest.fixture
@@ -189,6 +240,21 @@ def test_the_deck_is_written_built_proven_and_compared_with_the_script(marked, d
     assert {"id": "opening-v1-p2-r1", "text": "Keep it in the office.",
             "emphasis": "his-words"} in runs
     assert opening["narration"][0]["say"].startswith("This tells you")
+    # What the narration does is measured by program and given as facts.
+    facts = opening["narration_facts"]
+    assert facts["spoken_seconds"] > 0 and facts["cues"][0]["lights"]
+    assert {"not_lit", "said_not_shown", "words"} <= set(facts)
+    assert presentation_proof.NARRATION_FACTS_HOW in turn["text"]
+    # They are told the layout data and narration facts are what they
+    # review: no playback to watch, and asking for one is not a finding.
+    assert pd.REVIEWED_AS_DATA in turn["text"]
+    assert "There is no playback to watch" in pd.REVIEWED_AS_DATA
+    assert "Asking to watch, play or see the deck is not a finding." in pd.REVIEWED_AS_DATA
+    assert dict(pd.DECK_QUESTIONS)["deck-narration"] == (
+        "Does the narration go with what's on screen, pointing at each part as it talks "
+        "about it?")
+    assert "substance" not in turn["text"]
+    assert layout[-1]["narration_facts"]["spoken_seconds"] > 0
     assert layout[-1]["type"] == "decision" and layout[-1]["question"] == \
         "Where do we eat on Friday?"
     # A decision slide's words are sized as the shared deck draws them, and
@@ -196,7 +262,9 @@ def test_the_deck_is_written_built_proven_and_compared_with_the_script(marked, d
     assert layout[-1]["text_px_range"]["question"] == {"smallest": [13.0, 58.7],
                                                         "largest": [18.3, 64.0]}
     assert layout[-1]["text_px_range"]["says"]["smallest"][0] >= 13
-    assert layout[-1]["narration"][0]["say"] == "Decision 1 of 1: Where do we eat on Friday?"
+    # Its narration does not say the question, so it is read first, once.
+    assert [c["say"] for c in layout[-1]["narration"]][:2] == [
+        "Where do we eat on Friday?", "It moves every item."]
     # The same owners and the editor reviewed it in parallel, each signing
     # off each of the deck's questions; the author never on its own deck.
     after = [m["from"] for m in review["conversation"][review["conversation"].index(turn) + 1:]]
@@ -485,6 +553,62 @@ def test_a_deck_not_signed_off_in_two_passes_sends_the_sender_what_is_left(marke
     assert [q["id"] for q in last["questions"]] == ["left-1"]
 
 
+def test_a_deck_owner_says_what_each_item_left_is_about_and_a_script_owner_does_not():
+    deck = sessions.owner_form(["deck-says"], sessions.EDIT, about=True)
+    left = deck["properties"]["signoff"]["items"]["properties"]["left"]["items"]
+    assert "about" in left["required"]
+    assert left["properties"]["about"]["enum"] == [sessions.CONTENT, sessions.RENDERER]
+    script = sessions.owner_form(["cares"], sessions.EDIT)
+    assert "about" not in script["properties"]["signoff"]["items"]["properties"]["left"][
+        "items"]["properties"]
+    assert pd.DeckSource.findings_about is True
+
+
+_DRAWN = [{"what": "The narration timing JARVIS adds runs past the slide.",
+           "fix": "Time the narration to the slide.", "evidence_missing": "",
+           "about": "renderer"}]
+_SAID = [{"what": "The opening slide never says who brings the food.",
+          "fix": "Name the caterer.", "evidence_missing": "", "about": "content"}]
+
+
+def test_a_deck_finding_about_jarvis_s_drawing_is_the_run_s_error_never_the_sender_s(
+        marked, deck_plan):
+    doc = _passed(marked)
+    deck_plan.signoffs = {"editor": [("not_yet", _DRAWN)] * 4}
+    with pytest.raises(pj.Blocked) as stopped:
+        pd.deck(doc)
+    assert stopped.value.step == "deck"
+    assert "how JARVIS draws or measures the slides" in stopped.value.reason
+    assert "The narration timing JARVIS adds runs past the slide." in stopped.value.reason
+    assert "Also left" not in stopped.value.reason
+    assert stopped.value.fix == pd.RENDERER_FIX
+    assert pj.get(doc["id"])["rounds"] == [], "nothing goes to the sender"
+    review = json.loads((Path(doc["folder"]) / pd.REVIEW).read_text())
+    assert [f["about"] for f in review["findings"]] == ["renderer"]
+
+
+def test_a_deck_finding_about_its_content_goes_to_the_sender(marked, deck_plan):
+    doc = _passed(marked)
+    deck_plan.signoffs = {"editor": [("not_yet", _SAID)] * 4}
+    assert pd.deck(doc) == pj.WAITING
+    last = pj.get(doc["id"])["rounds"][-1]
+    assert pj.kind_of(last) == pj.FINDINGS
+    assert [q["id"] for q in last["questions"]] == ["left-1"]
+    assert "who brings the food" in last["questions"][0]["question"]
+
+
+def test_findings_about_both_are_the_run_s_error_naming_the_content_too(marked, deck_plan):
+    doc = _passed(marked)
+    deck_plan.signoffs = {"editor": [("not_yet", _DRAWN + _SAID)] * 4}
+    with pytest.raises(pj.Blocked) as stopped:
+        pd.deck(doc)
+    assert "The narration timing JARVIS adds runs past the slide." in stopped.value.reason
+    assert "Also left, about the content:" in stopped.value.reason
+    assert "who brings the food" in stopped.value.reason
+    assert stopped.value.fix == pd.RENDERER_FIX
+    assert pj.get(doc["id"])["rounds"] == []
+
+
 def test_an_owner_s_edit_to_the_deck_stands_only_when_it_still_builds(marked, deck_plan):
     doc = _passed(marked)
     source = Path(doc["folder"]) / pd.FOLDER / pd.SOURCE
@@ -628,6 +752,171 @@ def test_a_diagram_that_cannot_be_fitted_is_the_run_s_error_naming_it(
     assert stopped.value.fix == pd.NOT_FIT_FIX
     assert len(calls) == pd.FIT_ROUNDS + 1
     assert pj.get(doc["id"])["rounds"] == []
+
+
+# ── the deck's words: the whole swarm's decision ─────────────────────────
+
+OLD, NEW = "Food is brought in.", "Food is brought to the office."
+FOUR = ("author", "tims_reader", "context_owner", "structure_owner")
+
+
+def _script_words(doc) -> str:
+    """The words the script shows on the slide the debate is about."""
+    script = yaml.safe_load((Path(doc["folder"]) / "script.yaml").read_text())
+    return next(s for s in script["slides"] if s["id"] == "what-changed")["on_screen"][0]["text"]
+
+
+def _wording(doc) -> list[dict]:
+    return json.loads((Path(doc["folder"]) / pd.REVIEW).read_text())["wording"]
+
+
+def test_a_word_edit_at_the_deck_is_a_proposal_agreed_by_all_five_in_round_1(marked,
+                                                                           deck_plan):
+    doc = _passed(marked)
+    deck_plan.word_turns = {"editor": [word_edit(OLD, NEW)]}
+    deck_plan.words = {name: [{"positions": [accept()]}] for name in FOUR}
+    seen = []
+    deck_plan.on_debate = lambda name, text: seen.append(_script_words(doc))
+    assert pd.deck(doc) is None
+    # Not applied by the editor: while the swarm debated, the script kept
+    # the passed words.
+    assert seen and all(OLD in t and NEW not in t for t in seen)
+    # Round 1: the other four answered at once, and agreed: four turns.
+    assert sorted(n for n, _ in deck_plan.debate_turns) == sorted(FOUR)
+    [p] = _wording(doc)
+    assert p["proposers"] == ["editor"] and p["passed"] == OLD
+    assert p["end"]["how"] == "agreed" and p["end"]["round"] == 1
+    assert p["end"]["words"] == NEW and p["end"]["applied"] is True
+    assert [r["round"] for r in p["rounds"]] == [1]
+    assert p["rounds"][0]["positions"]["tims_reader"] == {"backs": "w1",
+                                                          "reason": "it reads better"}
+    # The words are in the script; only that slide was rebuilt and reviewed
+    # again, by every owner and the editor.
+    assert NEW in _script_words(doc) and OLD not in _script_words(doc)
+    review = json.loads((Path(doc["folder"]) / pd.REVIEW).read_text())
+    stages = {s["stage"] for s in review["signoffs"]}
+    assert "deck-decided-1" in stages
+    told = [t for t in deck_plan.sent["editor"] if "were rebuilt with the words the swarm "
+            "decided" in t]
+    assert told and "Slide(s) what-changed" in told[0]
+    said = _said_on_the_deck(review)
+    assert any("1 put to the whole swarm as wording proposals" in t for t in said)
+    assert any("Wording proposals." in t for t in said)
+    assert any("agreed in round 1" in t for t in said)
+
+
+def test_no_agreement_in_round_1_and_all_five_in_round_2_closes_there(marked, deck_plan):
+    doc = _passed(marked)
+    deck_plan.word_turns = {"editor": [word_edit(OLD, NEW)]}
+    deck_plan.words = {name: [{"positions": [keep() if name == "tims_reader" else accept()]},
+                              {"positions": [backs("w1")]}] for name in FOUR}
+    deck_plan.words["editor"] = [{"positions": [backs("w1")]}]
+    assert pd.deck(doc) is None
+    [p] = _wording(doc)
+    assert p["end"]["how"] == "agreed" and p["end"]["round"] == 2
+    assert [r["round"] for r in p["rounds"]] == [1, 2]
+    assert p["rounds"][0]["positions"]["tims_reader"]["backs"] == "passed"
+    # Round 1 four turns, round 2 all five; no round 3, no vote.
+    assert len(deck_plan.debate_turns) == 9
+    assert NEW in _script_words(doc)
+
+
+def test_a_vote_called_in_round_2_won_three_to_two_applies_the_new_words(marked,
+                                                                        deck_plan):
+    doc = _passed(marked)
+    deck_plan.word_turns = {"editor": [word_edit(OLD, NEW)]}
+    against = ("tims_reader", "context_owner")
+    deck_plan.words = {name: [{"positions": [keep() if name in against else accept()]},
+                              {"positions": [backs("passed" if name in against else "w1",
+                                                   call_vote=name == "structure_owner")]},
+                              {"votes": [{"vote": "passed" if name in against else
+                                          "challenger", "reason": f"{name}'s reason"}]}]
+                       for name in FOUR}
+    deck_plan.words["editor"] = [{"positions": [backs("w1")]},
+                                 {"votes": [{"vote": "challenger", "reason": "plainer"}]}]
+    assert pd.deck(doc) is None
+    [p] = _wording(doc)
+    assert p["end"]["how"] == "vote" and p["end"]["words"] == NEW
+    assert p["vote"]["tally"] == {"passed": 2, "challenger": 3, "none": 0}
+    assert p["vote"]["called_by"] == ["structure_owner"] and p["vote"]["after_round"] == 2
+    assert p["vote"]["votes"]["context_owner"] == {"vote": "passed",
+                                                   "reason": "context_owner's reason"}
+    # Four, five, then five votes: no round 3.
+    assert len(deck_plan.debate_turns) == 14
+    assert NEW in _script_words(doc)
+
+
+def test_a_tie_after_round_3_keeps_the_passed_words(marked, deck_plan):
+    doc = _passed(marked)
+    deck_plan.word_turns = {"editor": [word_edit(OLD, NEW)]}
+    against = ("tims_reader", "context_owner")
+    deck_plan.words = {name: [{"positions": [keep() if name in against else accept()]},
+                              {"positions": [backs("passed" if name in against else "w1")]},
+                              {"positions": [backs("passed" if name in against else "w1")]},
+                              {"votes": [{"vote": "passed" if name in against else
+                                          "challenger", "reason": "r"}]
+                               if name != "structure_owner" else []}]
+                       for name in FOUR}
+    deck_plan.words["editor"] = [{"positions": [backs("w1")]}, {"positions": [backs("w1")]},
+                                 {"votes": [{"vote": "challenger", "reason": "plainer"}]}]
+    assert pd.deck(doc) is None
+    [p] = _wording(doc)
+    # 2 for the challenger, 2 for the passed words, one vote missing: no
+    # majority, so the passed words stay.
+    assert p["vote"]["tally"] == {"passed": 2, "challenger": 2, "none": 1}
+    assert p["end"]["how"] == "vote" and p["end"]["words"] == OLD
+    assert [r["round"] for r in p["rounds"]] == [1, 2, 3]
+    assert len(deck_plan.debate_turns) == 19, "at most 19 turns a pass"
+    assert OLD in _script_words(doc) and NEW not in _script_words(doc)
+
+
+def test_a_proposal_that_would_not_fit_is_refused_at_once_never_debated(marked, deck_plan):
+    doc = _passed(marked)
+    deck_plan.word_turns = {"editor": [word_edit(OLD, "Food is brought in. " * 300)]}
+    assert pd.deck(doc) is None
+    assert deck_plan.debate_turns == []
+    [p] = _wording(doc)
+    assert p["end"]["how"] == "refused" and "would not" in p["end"]["why"]
+    review = json.loads((Path(doc["folder"]) / pd.REVIEW).read_text())
+    assert any("refused at once" in t for t in _said_on_the_deck(review))
+    assert OLD in _script_words(doc)
+
+
+def test_decided_words_are_closed_for_the_rest_of_the_run(marked, deck_plan):
+    doc = _passed(marked)
+    # The context owner edits the decided words when the decided slide is
+    # reviewed again: refused, saying how they were decided.
+    deck_plan.word_turns = {"editor": [word_edit(OLD, NEW)],
+                            "context_owner": [[], word_edit(NEW, "Food arrives.")]}
+    deck_plan.words = {name: [{"positions": [accept()]}] for name in FOUR}
+    assert pd.deck(doc) is None
+    review = json.loads((Path(doc["folder"]) / pd.REVIEW).read_text())
+    refused = [t for t in _said_on_the_deck(review) if t.startswith("context_owner's edits")]
+    assert refused and "decided by the swarm (agreed by all five in round 1" in refused[-1]
+    assert NEW in _script_words(doc) and "Food arrives." not in _script_words(doc)
+    told = [t for t in deck_plan.sent["context_owner"] if "were rebuilt with the words" in t]
+    assert "Decided by the swarm, not for review" in told[0]
+    assert len(_wording(doc)) == 1
+
+
+def test_the_wording_decisions_are_in_the_briefing_files_and_the_sender_s_check(
+        marked, deck_plan, keygen):  # noqa: F811
+    doc = _passed(marked)
+    deck_plan.word_turns = {"editor": [word_edit(OLD, NEW)]}
+    deck_plan.words = {name: [{"positions": [accept()]}] for name in FOUR}
+    pd.deck(doc)
+    assert pdl.deliver(pj.get(doc["id"])) == pj.WAITING
+    check = pj.get(doc["id"])["rounds"][-1]
+    assert check["questions"] == [{"id": "check", "question": pj.SENDER_CHECK}], \
+        "the sender is not asked about wording"
+    assert check["package"]["wording"] == (
+        f"- slide what-changed (on_screen[0].text): {OLD!r} is now {NEW!r}; agreed by all "
+        f"five in round 1, in pass 1")
+    with zipfile.ZipFile(check["package"]["archive"]) as z:
+        signoffs = json.loads(z.read(".jarvis/briefing/signoffs.json"))
+    [p] = signoffs["wording"]
+    assert p["end"]["how"] == "agreed" and p["wordings"][1]["by"] == "editor"
+    assert set(p["rounds"][0]["positions"]) == set(ps.NAMES)
 
 
 # ── deliver ───────────────────────────────────────────────────────────────

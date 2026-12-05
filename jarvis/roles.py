@@ -58,6 +58,13 @@ FILE_READ_TOOLS: tuple[str, ...] = ("list_package_files", "read_package_file", "
 EVIDENCE_TOOLS: tuple[str, ...] = ("evidence_overview", "evidence_items", "evidence_search",
                                    "evidence_around")
 
+# The sending session's whole transcript (sender_transcript.py, the owner's
+# design of 2026-12-03): found in by words, turn number or time, and read
+# turns N to M a page at a time, on its own tool server, read only; the
+# transcript is never marked whole, so this is how the author and the swarm
+# read past what the gather step's presearch found in it.
+TRANSCRIPT_TOOLS: tuple[str, ...] = ("find_in_sender_transcript", "read_sender_transcript")
+
 # And GitHub, read only, for pull requests, CI runs, commits, issues and
 # branches: each a fixed `gh` lookup on its own tool server, never a shell
 # (Tim, 2026-11-20; role_lookups.py).
@@ -118,19 +125,20 @@ ROLES: dict[str, Role] = {r.name: r for r in (
     # the judges' effort, Tim's reader the Theory of Mind reader's.
     Role("author", "high", "package_author", LONG_LIVED,
          Release(builtins=WRITE_TOOLS,
-                 tools=RESEARCH_TOOLS + FILE_READ_TOOLS + BATCH_SEARCH + EVIDENCE_TOOLS,
+                 tools=RESEARCH_TOOLS + FILE_READ_TOOLS + BATCH_SEARCH + EVIDENCE_TOOLS
+                 + TRANSCRIPT_TOOLS,
                  writes=True)),
     Role("editor", "medium", "editor", LONG_LIVED,
-         Release(tools=EVIDENCE_SEARCH + FILE_READ_TOOLS + EVIDENCE_TOOLS)),
+         Release(tools=EVIDENCE_SEARCH + FILE_READ_TOOLS + EVIDENCE_TOOLS + TRANSCRIPT_TOOLS)),
     # Given only what Tim knows and had access to (the cares judge's and the
     # reader's, Tim 2026-11-20), and reading only that share through the
     # tagged evidence tools (Tim 2026-12-02): no other tool.
     Role("tims_reader", "high", "tims_reader", LONG_LIVED,
          Release(tools=EVIDENCE_TOOLS)),
     Role("context_owner", "medium", "owners", LONG_LIVED,
-         Release(tools=RESEARCH_TOOLS + FILE_READ_TOOLS + EVIDENCE_TOOLS)),
+         Release(tools=RESEARCH_TOOLS + FILE_READ_TOOLS + EVIDENCE_TOOLS + TRANSCRIPT_TOOLS)),
     Role("structure_owner", "medium", "owners", LONG_LIVED,
-         Release(tools=RESEARCH_TOOLS + FILE_READ_TOOLS + EVIDENCE_TOOLS)),
+         Release(tools=RESEARCH_TOOLS + FILE_READ_TOOLS + EVIDENCE_TOOLS + TRANSCRIPT_TOOLS)),
     # The reading steps (participants.md sections 1 to 4).
     Role("retrieval", "low", "retrieval", ONE_SHOT,
          Release(tools=RETRIEVAL_TOOLS + RETRIEVAL_LOOKUPS)),

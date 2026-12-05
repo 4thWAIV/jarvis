@@ -10,7 +10,9 @@ choice) and the code that reads and marks it, and, for a prose file, Tim's
 material it is marked with; a file whose key is kept is reused, and only the files
 whose inputs changed are read and marked, together. What was written into
 the evidence after it was gathered (the sender's answers, his Reject words)
-is not marked (package_evidence.gathered_rows). In order:
+is not marked (package_evidence.gathered_rows), nor is the sending
+session's whole transcript (`NOT_MARKED`): what the gather step's presearch
+found in it (sender_transcript.py) is marked in its place. In order:
 
   type_files          each stored file given a type from its content and name
                       (evidence_structured.type_of), written into its
@@ -408,6 +410,25 @@ def _write_marks(place: pe.Place, marks: dict) -> None:
                 json.dumps(marks, indent=2, ensure_ascii=False).encode("utf-8"))
 
 
+# The files never marked: the sending session's whole transcript, millions
+# of characters for a long-running session (measured: 6.7 million, its
+# prose 1.69 million, past the 1,048,576 characters one model call takes).
+# It stays in the evidence, indexed and on the map; what the gather step's
+# presearch found in it (sender_transcript.FOUND) is marked in its place,
+# and the author and the swarm read the rest with the transcript tools
+# (the owner's design, 2026-12-03).
+NOT_MARKED = (es.SENDER_SESSION,)
+
+
+def to_mark(place: pe.Place, rows: list[Row]) -> list[FileMarks]:
+    """The files the mark step reads and marks, typed (`type_files`, which
+    types every row): each file the gather step stored that a reader here
+    knows, but those never marked (`NOT_MARKED`)."""
+    names = {r.stored for r in pe.gathered_rows(rows)
+             if r.stored and r.stored not in NOT_MARKED}
+    return [f for f in type_files(place, rows) if f.stored in names]
+
+
 # The one file a mark-file unit keeps: the file's marks, its item path left
 # out (each package's evidence has its own; put back as it is restored).
 KEPT = "marks.json"
@@ -499,8 +520,7 @@ def mark(doc: dict) -> None:
                       "A new run, which gathers the evidence first.")
     rows = pe.read_manifest(place)
     gathered = pe.gathered_rows(rows)
-    names = {r.stored for r in gathered if r.stored}
-    files = [f for f in type_files(place, rows) if f.stored in names]
+    files = to_mark(place, rows)
     texts = {f.stored: f.text for f in files}
     tool = tool_of(doc)
     units = {f.stored: unit_of(doc, place, f, gathered, texts, tool) for f in files}
