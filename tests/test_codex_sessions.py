@@ -31,7 +31,7 @@ def _home(tmp_path, threads, sources=False, names=False):
     con.execute("create table threads (id text, rollout_path text, cwd text, title text, "
                 "git_branch text, created_at_ms integer, updated_at_ms integer, archived integer"
                 + (", thread_source text" if sources else "")
-                + (", name text)" if names else ")"))
+                + (", name text, attached_thread_parent_id text)" if names else ")"))
     for t in threads:
         rollout = home / f"rollout-{t['id']}.jsonl"
         rollout.write_text("\n".join(json.dumps(x) for x in t.get("lines", [])))
@@ -41,7 +41,7 @@ def _home(tmp_path, threads, sources=False, names=False):
         if sources:
             row += (t.get("source", "user"),)
         if names:
-            row += (t.get("name"),)
+            row += (t.get("name"), t.get("attached_to"))
         con.execute(f"insert into threads values ({','.join('?' * len(row))})", row)
     con.commit()
     con.close()
@@ -110,6 +110,20 @@ def test_a_thread_s_own_name_is_the_session_s_name(tmp_path):
     by = {s.session_id: s for s in provider.discover(NOW)}
     assert (by[T1].given_name, sw.agent_name(by[T1])) == ("Designer", "Designer")
     assert (by[T2].given_name, sw.agent_name(by[T2])) == ("", "denice")
+
+
+def test_a_side_chat_is_never_a_session_of_its_own(tmp_path):
+    """A side chat opened inside a Codex session is a thread attached to it
+    that copies its name: listed, it was a second "Designer" nobody could
+    reach. It is no session, so no agent; the session it is in is."""
+    home = _home(tmp_path, [
+        {"id": T1, "cwd": "/w/denice", "name": "Designer", "created": NOW - 3600},
+        {"id": T2, "cwd": "/w/denice", "name": "Designer", "created": NOW - 30,
+         "source": "tui_side_chat", "attached_to": T1}], sources=True, names=True)
+    provider = cs.CodexSessions(home=home, processes=_procs(
+        cs.CodexProcess(11, NOW - 600, ["/x/codex", "resume", T1], "/w/denice"),
+        cs.CodexProcess(13, NOW - 40, ["/x/codex"], "/w/denice")))
+    assert [s.session_id for s in provider.discover(NOW)] == [T1]
 
 
 def test_a_session_with_no_transcript_yet_is_fresh_and_an_archived_thread_is_not_listed(tmp_path):

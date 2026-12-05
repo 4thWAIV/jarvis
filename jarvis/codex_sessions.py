@@ -192,9 +192,13 @@ def _read_threads(path: Path) -> dict[str, dict]:
         # The name the user gave the thread in Codex (its own rename), when
         # this Codex records one.
         name = "name" if "name" in columns else "null"
+        # A side chat opened inside a session (`tui_side_chat`) is a thread
+        # of its own attached to that session's thread, and copies its name.
+        attached = "attached_thread_parent_id" if "attached_thread_parent_id" in columns else "null"
         rows = con.execute(
             "select id, rollout_path, cwd, title, git_branch, created_at_ms, updated_at_ms, "
-            f"{source} as thread_source, {name} as name from threads where archived = 0").fetchall()
+            f"{source} as thread_source, {name} as name, {attached} as attached_to "
+            "from threads where archived = 0").fetchall()
     finally:
         con.close()
     return {r["id"]: dict(r) for r in rows}
@@ -205,6 +209,15 @@ def _read_threads(path: Path) -> dict[str, dict]:
 threads = _threads
 
 
+def is_session(thread: dict) -> bool:
+    """Whether a thread is a session's own conversation: never a subagent a
+    session spawned, nor a side chat opened inside one (attached to its
+    thread). Only these are agents; a side chat carries its session's name,
+    so listing it made a second agent of that name that nothing answers."""
+    return thread.get("thread_source") not in ("subagent", "tui_side_chat") \
+        and not thread.get("attached_to")
+
+
 def _thread_for(proc: CodexProcess, threads: dict[str, dict]) -> Optional[dict]:
     hint = proc.thread_hint
     if hint and hint in threads:
@@ -212,7 +225,7 @@ def _thread_for(proc: CodexProcess, threads: dict[str, dict]) -> Optional[dict]:
     # A subagent's thread shares its parent's folder and is newer than it, but
     # no terminal runs it: a session is never one of its own subagents.
     here = [t for t in threads.values()
-            if t["cwd"] == proc.cwd and t.get("thread_source") != "subagent"]
+            if t["cwd"] == proc.cwd and is_session(t)]
     if not here:
         return None
     # A new session: the first thread made in its folder after it started.
@@ -494,7 +507,7 @@ class CodexSessions:
                 grouped.setdefault(thread["id"], []).append(proc)
         if runtime_fresh:
             for tid in runtime_rows:
-                if tid in threads and threads[tid].get("thread_source") != "subagent":
+                if tid in threads and is_session(threads[tid]):
                     grouped.setdefault(tid, [])
         sessions = []
         for tid, group in grouped.items():
