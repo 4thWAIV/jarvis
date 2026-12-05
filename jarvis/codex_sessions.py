@@ -189,9 +189,12 @@ def _read_threads(path: Path) -> dict[str, dict]:
         columns = {r[1] for r in con.execute("pragma table_info(threads)")}
         # Codex 0.166 records which threads are subagents a session spawned.
         source = "thread_source" if "thread_source" in columns else "null"
+        # The name the user gave the thread in Codex (its own rename), when
+        # this Codex records one.
+        name = "name" if "name" in columns else "null"
         rows = con.execute(
             "select id, rollout_path, cwd, title, git_branch, created_at_ms, updated_at_ms, "
-            f"{source} as thread_source from threads where archived = 0").fetchall()
+            f"{source} as thread_source, {name} as name from threads where archived = 0").fetchall()
     finally:
         con.close()
     return {r["id"]: dict(r) for r in rows}
@@ -511,6 +514,7 @@ class CodexSessions:
                 pids=[p.pid for p in group],
                 primary_pid=first.pid if first else None,
                 roster_name="",
+                given_name=" ".join(str(thread.get("name") or "").split()),
                 title=(thread.get("title") or "").split("\n")[0][:120] or None,
                 last_prompt=r.last_prompt,
                 last_text=r.last_text,

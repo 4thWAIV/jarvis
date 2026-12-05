@@ -966,13 +966,13 @@ _MADE_UP_NAME = re.compile(
     rf"|{_ONE_LINE} number \d+")
 
 
-def _sync_one(agent: Optional[dict], running: Optional[tuple[str, str]], now: float) -> tuple:
+def _sync_one(agent: Optional[dict], running: Optional[tuple], now: float) -> tuple:
     """What sync_agents does to one agent: (its new `agent` field, what
     changed: added, renamed, changed, ended, forgotten or None)."""
     if agent is None:
         if running is None:
             return None, None
-        name, state = running
+        name, state = running[:2]
         return {"name": name, "active": 0, "state": state, "custom_name": None,
                 "last_message_at": 0.0, "ended_at": None}, "added"
     agent = dict(agent)
@@ -983,11 +983,19 @@ def _sync_one(agent: Optional[dict], running: Optional[tuple[str, str]], now: fl
         if agent["ended_at"] < now - AGENT_ENDED_KEEP_SEC:
             return None, "forgotten"
         return agent, None
-    name, state = running
+    name, state = running[:2]
+    project, own = (running[2:4] + ("", ""))[:2]
     what = None
     if not agent.get("custom_name") and _MADE_UP_NAME.fullmatch(agent.get("name") or "") \
             and name != agent.get("name"):
         agent["name"] = name
+        what = "renamed"
+    # Named after its project while its session had no name of its own (or
+    # before JARVIS read Codex's thread names): the name the user has given
+    # the session since is its name.
+    elif not agent.get("custom_name") and own and project \
+            and agent.get("name") == project and own != project:
+        agent["name"] = own
         what = "renamed"
     if agent.get("state", "") != state or agent.get("ended_at") is not None:
         agent["state"] = state
@@ -996,9 +1004,9 @@ def _sync_one(agent: Optional[dict], running: Optional[tuple[str, str]], now: fl
     return agent, what
 
 
-def sync_agents(running: dict[str, tuple[str, str]], now: float | None = None) -> bool:
+def sync_agents(running: dict[str, tuple], now: float | None = None) -> bool:
     """Make the agents list match what is running now: `running` maps each
-    running session's id to its (name, state).
+    running session's id to its (name, state[, project name, the session's own name]).
 
     An agent has ONE name, `name`, and every screen, record and lookup reads
     it. A session seen for the first time is added INACTIVE (only the user
@@ -1008,7 +1016,9 @@ def sync_agents(running: dict[str, tuple[str, str]], now: float | None = None) -
     restart. Only the user renames an agent (rename_agent), and that name is
     kept for good. The one exception is a made-up label stored before this
     rule (`_MADE_UP_NAME`) on an agent he never named, replaced once by its
-    plain name. A known one has its state refreshed. One that is no longer
+    plain name; and an agent he never named that still has its project's name
+    takes the name the user has since given its session (in Claude Code or
+    Codex). A known one has its state refreshed. One that is no longer
     running is marked ended, not removed: the same session resumed (same
     session id) comes back with its name and activation. Ended ones are
     dropped after AGENT_ENDED_KEEP_SEC (the document itself only when nothing
@@ -1093,7 +1103,7 @@ def set_agent_active(session_id: str, active: bool) -> dict | None:
 
 
 class DuplicateAgentName(ValueError):
-    """Another agent, running or kept for a resume, already goes by that name."""
+    """Another running agent already goes by that name."""
 
 
 def agent_names() -> dict[str, str]:
@@ -1110,8 +1120,8 @@ def agent_names() -> dict[str, str]:
 
 def rename_agent(session_id: str, new_name: str) -> dict | None:
     """Set an agent's official name. None if there is no such agent;
-    DuplicateAgentName if another agent already has that name (compared
-    without regard to case, since names are spoken)."""
+    DuplicateAgentName if another running agent already has that name
+    (compared without regard to case, since names are spoken)."""
     from jarvis import agent_record
 
     def run(w) -> Optional[dict]:
@@ -1121,7 +1131,11 @@ def rename_agent(session_id: str, new_name: str) -> dict | None:
         wanted = _nocase(new_name)
         for rec in w.scan(agent_record.AGENTS, parent=agent_record.AGENTS, types=["agent"]):
             other = rec.data.get("agent")
+            # Only a running agent holds its name: an ended one is not on
+            # the list and no lookup finds it (agent_directory), so it never
+            # blocks a name; resumed, it shares the name and is asked about.
             if rec.data.get("session_id") != session_id and other is not None \
+                    and other.get("ended_at") is None \
                     and _nocase(other.get("name") or "") == wanted:
                 raise DuplicateAgentName(new_name)
         doc["agent"].update(custom_name=new_name, name=new_name)

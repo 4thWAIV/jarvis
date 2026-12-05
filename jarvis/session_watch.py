@@ -2410,8 +2410,8 @@ def agent_name(s: SessionState) -> str:
     """The one place an agent's name comes from (the agents list, its page
     control and JARVIS's agent tools all read it from here): its voice name,
     which is the name set in JARVIS (rename_agent, applied by
-    `Snapshot.named`), else the name the user gave the session in Claude Code,
-    which survives a resume, else its project's. Always the exact name, never
+    `Snapshot.named`), else the name the user gave the session in Claude Code
+    or Codex (its thread's name), which survives a resume, else its project's. Always the exact name, never
     a phrase (`_assign_voice_names`)."""
     return s.voice_name or s.given_name or s.project
 

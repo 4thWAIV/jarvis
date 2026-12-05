@@ -4938,11 +4938,15 @@ No new npm or Python dependencies. When rendering arbitrary LLM and file content
   (`run_store.agent_names`), which the session snapshot goes by, so every
   screen, record, read-back, tool result and lookup says it. It is given
   once, when the agent is first seen (`session_watch.agent_name`: the name
-  the user set in Claude Code, else the project's; never a phrase made up to
-  tell two apart), and only the user's `rename_agent` changes it, for good.
+  the user set in Claude Code or Codex (a thread's `name`,
+  `codex_sessions._read_threads`), else the project's; never a phrase made
+  up to tell two apart), and only the user's `rename_agent` changes it, for
+  good, but that an agent he never named still under its project's name
+  takes the name its session is given since (`run_store._sync_one`, from `server._running_agents`' project and own name).
   Two agents may share a name: they are kept apart by session id, and a name
   that fits both is asked about (`server._ask_which`: the name with a fact
-  beside it and the session id). A stopped session's agent is kept,
+  beside it and the session id). A rename is refused only for a name a
+  running agent has; an ended one holds none. A stopped session's agent is kept,
   ended, for `run_store.AGENT_ENDED_KEEP_SEC` (30 days), so resuming the same
   session brings back its name and activation (`run_store.sync_agents`)
 - `session_steer.py` — Sends a message into a running session's inbox socket;

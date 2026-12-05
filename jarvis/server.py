@@ -2370,11 +2370,15 @@ _agents_task: Optional[asyncio.Task] = None
 _work_task: Optional[asyncio.Task] = None
 
 
-def _running_agents() -> dict[str, tuple[str, str]]:
-    """session id -> (agent name, state), for every session running now (the
-    same set /api/sessions lists, without the ones that have already ended).
-    The state is the one the session watcher derives from the roster file."""
-    return {s.session_id: (session_watch.agent_name(s), s.state)
+def _running_agents() -> dict[str, tuple[str, str, str, str]]:
+    """session id -> (agent name, state, its project's name, the session's
+    own name), for every session running now (the same set /api/sessions
+    lists, without the ones that have already ended). The state is the one
+    the session watcher derives from the roster file; the project's name is
+    the name an agent is given while its session has none of its own, and
+    the session's own name the one the user gave it in Claude Code or Codex
+    (run_store._sync_one)."""
+    return {s.session_id: (session_watch.agent_name(s), s.state, s.project, s.given_name)
             for s in _snapshot_or_empty().sessions
             if s.state != session_watch.GONE}
 

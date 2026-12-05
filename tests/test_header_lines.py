@@ -1735,6 +1735,11 @@ EXEMPT = {
         "keeps it until Codex writes again); nothing is printed. What reaches "
         "the brain from it (titles, transcript text) goes through the same "
         "SessionState fields, and the same walls, as Claude's"),
+    "codex_sessions.discover": (
+        "it builds each session's SessionState from Codex's own thread table: "
+        "the thread's `name` the user gave it is `given_name`, the same field "
+        "Claude's /rename fills, so agent_name and every wall reading the "
+        "name treat both alike; nothing is printed here"),
     "server._deliver": (
         "it builds a SessionState out of a staged message's own fields and "
         "hands it to the session's provider to send; it prints nothing"),
