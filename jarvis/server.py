@@ -11777,7 +11777,9 @@ def _package_check_to_sender(doc: dict) -> None:
         + (f", Work item {doc['work']}" if doc.get("work") else "") + f") is made. "
         f"{package_jobs.SENDER_CHECK}\nThe package: {sent.get('archive')}\nIts deck, unpacked: "
         f"{sent.get('folder')}\nThe message that carries it to Tim:\n{sent.get('message')}\n"
-        f"Answer within 2 hours with package_answer: {{\"{package_jobs.CHECK_ID}\": "
+        + (f"The wording decisions the swarm made at the deck (not a question to you):\n"
+           f"{sent['wording']}\n" if sent.get("wording") else "")
+        + f"Answer within 2 hours with package_answer: {{\"{package_jobs.CHECK_ID}\": "
         f"\"{package_jobs.APPROVE}\"}}, or {{\"{package_jobs.CHECK_ID}\": "
         f"\"{package_jobs.CHANGE}\", \"{package_jobs.WHAT_IS_WRONG}\": \"<what is wrong>\"}} "
         f"(make_package --answer {doc['id']} --reply {package_jobs.CHECK_ID}="

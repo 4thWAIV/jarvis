@@ -1185,9 +1185,17 @@ async def owners_turn(swarm: sessions.BrainSwarmSession, names, among, work, sta
     for name, answer in answers.items():
         edits = [e for e in answer.get("edits") or [] if isinstance(e, dict)]
         if edits:
-            _, applied, refused = work.edit(edits)
+            # The deck's source takes who edits: an edit of the words JARVIS
+            # builds from the script is put to the whole swarm (`put`).
+            if getattr(work, "edits_by", False):
+                _, applied, refused = work.edit(edits, by=name)
+            else:
+                _, applied, refused = work.edit(edits)
+            put = list(getattr(work, "put", None) or [])
             said.append(f"{name}'s edits to {work.name}: {len(applied)} applied, "
-                        f"{len(refused)} refused (old text not exactly there, or it would "
+                        + (f"{len(put)} put to the whole swarm as wording proposals, "
+                           if put else "")
+                        + f"{len(refused)} refused (old text not exactly there, or it would "
                         f"not check)." + "".join(f"\n- refused: {json.dumps(e, ensure_ascii=False)}"
                                                  for e in refused))
         swarm.sign(name, answer, stage, among)
@@ -1424,21 +1432,32 @@ def _unchecked(work, problems: list[str]) -> list[dict]:
 
 async def fix_passes(run: Run, swarm: sessions.BrainSwarmSession, kept: dict, flow: dict,
                      among, work, *, mark: Callable[[], object], revise: Callable[[list], object],
-                     given: Callable[[str], str], clock: Clock, prefix: str = ""
-                     ) -> Optional[str]:
+                     given: Callable[[str], str], clock: Clock, prefix: str = "",
+                     proposals=None) -> Optional[str]:
     """Fix passes and closes (construction-drafts.md "Cooperative swarm"
     flow 3 and 4, and the deck review the same way), from the stage `flow`
     holds: "waiting" when the sender is asked, "passed", "not passed", or
     "unchecked" when the author's revision never checked. `mark()` marks
     the work again (the script; nothing for the deck); `revise(items)` is
     the author's close, True once what it wrote checks; `given(name)` what
-    each owner is given."""
+    each owner is given. `proposals` (the deck's wording proposals,
+    package_deck): an edit of the words in a pass's turn is a proposal
+    (`open`, `shut`), and every proposal of the pass is decided by the whole
+    swarm right after it (`settle`), before what is left is merged."""
     while True:
         n, stage = flow["pass"], flow["stage"]
         if stage == f"{prefix}pass":
             with clock(f"{prefix}pass-{n}"):
-                await owners_turn(swarm, FIXERS, among, work, f"{prefix}pass-{n}",
-                                  lambda name: given(name))
+                if proposals is not None:
+                    proposals.open(n)
+                try:
+                    await owners_turn(swarm, FIXERS, among, work, f"{prefix}pass-{n}",
+                                      lambda name: given(name))
+                finally:
+                    if proposals is not None:
+                        proposals.shut()
+            if proposals is not None:
+                await proposals.settle(n)
             flow["left"] = merged_left(swarm, among)
             flow["stage"] = f"{prefix}asked-after-pass"
             if not flow["left"]:

@@ -523,11 +523,12 @@ def test_an_edit_of_a_built_word_is_the_same_edit_of_the_script():
     assert any("JARVIS sets it from the script" in w for w in sv.script_edits(script, retyped)[1])
 
 
-def test_the_deck_source_makes_a_built_word_s_edit_in_the_script(tmp_path):
-    from jarvis import package_deck
+def test_the_deck_source_puts_a_built_word_s_edit_to_the_swarm_never_applying_it(tmp_path):
+    from jarvis import deck_words, package_deck
     held = sources(tmp_path)
     assert held
-    run = ps.Run(doc={"folder": str(tmp_path), "request": {"questions": [{"id": "lunch"}]}},
+    run = ps.Run(doc={"folder": str(tmp_path), "package": "package-words", "run": "run-1",
+                      "request": {"questions": [{"id": "lunch"}]}},
                  place=pe.Place(None, "p1"), rows=[], marked={})
     script_.write(run.script, a_script())
     package_deck.source_of(run).parent.mkdir(parents=True)
@@ -539,33 +540,67 @@ def test_the_deck_source_makes_a_built_word_s_edit_in_the_script(tmp_path):
         package_deck.from_script(run)
         builds.append(1)
         return object()
-    source = package_deck.DeckSource(run, build)
+    kept: dict = {}
+    words = deck_words.DeckWords(run, kept, build=build, tool=lambda: {}, layout=lambda s: None)
+    source = package_deck.DeckSource(run, build, words)
     text = source.text()
     old = "Nobody pays at the table."
     at = text.index(old)
-    after, applied, refused = source.edit([{"start": at, "end": at + len(old), "old": old,
-                                            "new": "Nobody pays at the till.", "reason": "r",
-                                            "source": ""}])
-    assert refused == [] and applied[0]["in"] == "script.yaml"
+    edit = {"start": at, "end": at + len(old), "old": old, "new": "Nobody pays at the till.",
+            "reason": "r", "source": ""}
+    # Outside a review pass's turn it is refused: never applied, never raised.
+    _, applied, refused = source.edit([edit], by="editor")
+    assert applied == [] and refused[0]["why"] == deck_words.NOT_IN_A_PASS
+    assert words.proposals == []
+    # In a pass's turn it is put to the whole swarm as a proposal; the
+    # script keeps the passed words until the swarm decides.
+    words.open(1)
+    after, applied, refused = source.edit([edit], by="editor")
+    words.shut()
+    assert applied == [] and refused == [] and source.put == [edit]
+    [proposal] = words.proposals
+    assert (proposal["slide"], proposal["passed"], proposal["proposers"]) == (
+        "how", old, ["editor"])
+    assert [w["words"] for w in proposal["wordings"]] == [old, "Nobody pays at the till."]
+    assert script_.read(run.script)["slides"][1]["on_screen"][1]["says"] == old
+    assert old in after
+    # Decided (here, all five agreed in round 1), the words are written into
+    # the script and only that slide is written again.
+    proposal["end"] = {"how": deck_words.AGREED, "round": 1, "wording": "w1",
+                       "words": "Nobody pays at the till."}
+    assert words._close(proposal) is True
     assert script_.read(run.script)["slides"][1]["on_screen"][1]["says"] == \
         "Nobody pays at the till."
-    # The deck step works from the script as it stands: its plan re-read,
-    # only the slide whose script changed is written again.
     plan = package_deck.Plan(run, a_script())
     plan.parts = {"costs": {"slide": {}}, "how": {"slide": {}}}
     was = {sid: u.key for sid, u in plan.source_units.items()}
     assert plan.refresh() == ["how"] and list(plan.parts) == ["costs"]
     assert plan.source_units["costs"].key == was["costs"] != plan.source_units["how"].key
-    assert "Nobody pays at the till." in after and old not in after
-    # A number its source does not hold is not put in the script, so it is
-    # not applied.
+    assert "Nobody pays at the till." in source.text()
+    # The decided words are closed for the rest of the run: any later edit
+    # or proposal on them is refused, saying how they were decided.
+    text = source.text()
+    at = text.index("Nobody pays at the till.")
+    words.open(2)
+    _, applied, refused = source.edit([{"start": at, "end": at + 6, "old": "Nobody",
+                                        "new": "No one", "reason": "r", "source": ""}],
+                                      by="context_owner")
+    words.shut()
+    assert applied == [] and "decided by the swarm" in refused[0]["why"]
+    assert "agreed by all five in round 1" in refused[0]["why"]
+    assert "Decided by the swarm, not for review" in deck_words.marked_note(kept)
+    # A number its source does not hold would not check, so it is refused at
+    # once, never debated.
     text = source.text()
     at = text.index("14.0") if "14.0" in text else text.index(": 14")
     old = text[at:at + 4]
+    words.open(2)
     _, applied, refused = source.edit([{"start": at, "end": at + 4, "old": old,
                                         "new": old.replace("14", "15"), "reason": "r",
-                                        "source": ""}])
-    assert applied == [] and "not applied" in refused[0]["why"]
+                                        "source": ""}], by="editor")
+    words.shut()
+    assert applied == [] and "refused at once" in refused[0]["why"]
+    assert words.proposals[-1]["end"]["how"] == deck_words.REFUSED
     assert script_.read(run.script)["slides"][0]["on_screen"][1]["rows"][1]["values"][1][
         "value"] == "14"
     # An edit of the arrangement stays the deck's.
@@ -1008,3 +1043,61 @@ def test_a_cue_naming_an_id_the_svg_does_not_have_is_refused(tmp_path):
     [problem] = script_.problems(script, ["lunch"], held)
     assert "element 'kettle' of the picture 'files/kitchen.png'" in problem
     assert problem.endswith("parts: it has none.")
+
+
+def test_a_later_run_keeps_the_swarm_s_decided_words_unless_its_slide_is_named(tmp_path):
+    from jarvis import deck_words, package_deck, step_cache
+    sources(tmp_path)
+    old, new = "Nobody pays at the table.", "Nobody pays at the till."
+    field = next(u.field for u in script_.units(a_script())
+                 if u.slide == "how" and u.text == old)
+
+    def run_of(n: int, revisions: list[dict]) -> ps.Run:
+        (tmp_path / f"run-{n}").mkdir()
+        run = ps.Run(doc={"folder": str(tmp_path), "package": "package-words",
+                          "run": f"run-{n}", "inputs": {"revisions": revisions},
+                          "request": {"questions": [{"id": "lunch"}]}},
+                     place=pe.Place(None, "p1"), rows=[], marked={})
+        script_.write(run.script, a_script())
+        return run
+    # The first run's swarm decided the words of slide `how`.
+    first = run_of(1, [])
+    decided = {"id": "p1", "pass": 1, "slide": "how", "field": field, "at": [0, len(old)],
+               "passed": old, "proposers": ["editor"], "rounds": [], "run": "run-1",
+               "wordings": [{"id": "passed", "words": old, "by": None},
+                            {"id": "w1", "words": new, "by": "editor", "round": 0}],
+               "revisions_at": 0,
+               "end": {"how": "agreed", "round": 1, "wording": "w1", "words": new,
+                       "applied": True}}
+    step_cache.computed(step_cache.Unit(deck_words.KIND, "how", {"slide": "how"}), first.doc,
+                        0.0, value=[decided])
+
+    def restored(revisions: list[dict]) -> tuple[list[str], dict, ps.Run]:
+        run = run_of(len(list(tmp_path.glob("run-*"))) + 1, revisions)
+        kept: dict = {}
+        words = deck_words.DeckWords(run, kept, build=lambda: object(), tool=lambda: {},
+                                     layout=lambda s: None)
+        return words.restore(a_script()), kept, run
+    # A later run keeps them: put back in its script and closed.
+    back, kept, run = restored([{"by": "sender", "words": "The costs slide needs a total.",
+                                 "run": "run-1"}])
+    assert back == ["how"]
+    assert script_.read(run.script)["slides"][1]["on_screen"][1]["says"] == new
+    assert kept["deck_words"]["proposals"][0]["kept_from"] == "run-1"
+    assert "decided by the swarm" in deck_words.closed_why(
+        kept, script_.read(run.script), "how", field, 0, 6)
+    assert deck_words.decisions_text(kept["deck_words"]["proposals"]) == ""
+    # Unless the sender's or the user's own words since name that slide: by
+    # its id, its number or its title.
+    title = a_script()["slides"][1]["title"]
+    for said in ("Change the how slide.", "Slide 2 is wrong.", f"{title} misses the point."):
+        for by in ("sender", "tim"):
+            back, kept, run = restored([{"by": by, "words": said, "run": "run-1"}])
+            assert back == [] and kept["deck_words"]["decided"] == []
+            assert script_.read(run.script)["slides"][1]["on_screen"][1]["says"] == old
+    # Words given before the decision do not count against it.
+    decided["revisions_at"] = 1
+    step_cache.computed(step_cache.Unit(deck_words.KIND, "how", {"slide": "how"}), first.doc,
+                        0.0, value=[decided], replace=True)
+    back, _, _ = restored([{"by": "sender", "words": "Slide 2 is wrong.", "run": "run-1"}])
+    assert back == ["how"]

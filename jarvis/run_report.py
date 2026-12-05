@@ -580,7 +580,7 @@ def quality(doc: dict, *, mapper: Optional[LabelMapper] = None, embed=None) -> d
     """The run's quality report, made from swarm-result.json, swarm.json,
     script.yaml and the deck review the run already holds, written to
     quality.json; its verdict kept from an earlier write."""
-    from jarvis import package_script, package_swarm
+    from jarvis import deck_words, package_script, package_swarm
     folder = Path(doc["folder"])
     result = _read(folder / package_swarm.RESULT)
     kept = _read(folder / package_swarm.STATE)
@@ -637,7 +637,9 @@ def quality(doc: dict, *, mapper: Optional[LabelMapper] = None, embed=None) -> d
                              "merges": [m for g in asking.get("groups") or []
                                         for m in g.get("merges") or []]},
         "deck_review": {"result": deck.get("result"), "passes": deck.get("deck_passes"),
-                        "stages": deck_passes, "findings": deck.get("findings") or []}
+                        "stages": deck_passes, "findings": deck.get("findings") or [],
+                        # How the swarm's wording proposals at the deck ended.
+                        "wording": deck_words.counts(deck.get("wording") or [])}
                        if deck else None,
         "verdict": old.get("verdict"),
     }

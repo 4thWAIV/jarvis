@@ -2320,7 +2320,8 @@ Each owner's prompt is owner-prompts.md's word for word (`role_prompts`,
 pre-approved first round), and its concerns are `package_swarm.concerns`
 (Tim's four judge questions word for word, read from the prompts, Tim's
 reader's "Can the user even understand this?" (`understands`, Tim
-2026-12-02), and the editor's language). Nobody votes: each owner fixes its concern by editing
+2026-12-02), and the editor's language). Nobody votes (but on a wording change
+at the deck, below): each owner fixes its concern by editing
 what it touches (each edit at its slide and field with its offsets, its
 reason and source, applied by the program only where its old text is
 exactly there: at its offsets, else the one place its field holds it,
@@ -2560,14 +2561,55 @@ and the editor, in parallel, each edit the deck source (`DeckSource`: each
 edit by its offsets in presentation.yaml, applied only where its old text
 is exactly there and only while the deck still builds and proves with it;
 an edit of anything built from the script, an object's words or data or a
-slide's title, is made in script.yaml by each built word's origin in it,
-`script_visuals.script_edits` over `Built.origins`, through
-`package_script.ScriptFile.edit`, and applied only once it is in the
-script, the slide then built from it again; an edit of the arrangement
-stays the deck's, and one that needs a change of the script slide itself,
-a part added or removed, is said with `script_visuals.SCRIPT_ITEM`: an
-item, never a dead end)
-and sign off each of its other questions (`DECK_CONCERNS`); what is left is merged
+slide's title, found in script.yaml by each built word's origin in it,
+`script_visuals.script_edits` over `Built.origins`, is a wording change,
+never applied by the reviewer who gives it (below); an edit of the
+arrangement (a layout, a slot, the narration's cues, the header, a
+decision's recommendation, reason and option pictures) stays the deck's,
+and one that needs a change of the script slide itself, a part added or
+removed, is said with `script_visuals.SCRIPT_ITEM`: an item, never a dead
+end)
+and sign off each of its other questions (`DECK_CONCERNS`). A wording change
+at the deck is the whole swarm's decision (`deck_words.py`, the deck-words
+design approved 2026-12-04): raised in a review pass's turn (anywhere else
+refused, `NOT_IN_A_PASS`) it is a proposal (`DeckWords.propose`: its slide
+and field, the passed words, the new words, why and source), refused at
+once when with the new words the script would not check or the slide would
+not build or fit (`write_words`, put back either way), two on the same
+words joined into one; right after the pass (`fix_passes`' `proposals`,
+`package_deck.Proposals`) every proposal of the pass is debated in the same
+rounds by all five, the author, Tim's reader, the context owner, the
+structure and decision owner and the editor (`DeckWords.debate`, one
+parallel turn a participant a step, `BrainSwarmSession.together`, JARVIS's
+own words for each round, `ROUND_NOTES`, `VOTE_NOTE`): round 1 the other
+four accept, keep the passed words or counter; round 2 all five back a
+wording on the table or give one counter each, any may call the vote, the
+proposer may withdraw (the passed words kept); round 3 the last word, no
+new wordings. After every round the program counts: all five backing the
+same wording (the passed words one of them) decides it there. Else the
+vote, after round 2 when called, after round 3 otherwise: the passed words
+or the challenger (the new wording most backed in the last round, a tie
+to the one raised first), three of five for the challenger (`MAJORITY`)
+win, a tie or missing votes keep the passed words, each vote with its
+reason; at most 19 turns a pass. Decided (`_close`), the words are written
+into the script and only that slide rebuilt; words that do not check,
+build or fit once written leave the passed words, said so, no second
+debate; the rebuilt slides are reviewed again by every owner and the
+editor for every deck concern (`deck-decided-<n>`). Decided words are
+closed for the rest of the run (`closed_why`: any later edit or proposal
+on them refused, saying when and how, and the script stage's edits and
+the author's slides too, `slides_problems`), each reviewer's material
+marking them "decided by the swarm, not for review" (`marked_note`); each
+slide's decisions are kept for the package (`deck-words` units, by
+slide), and a later run, or this one after it went on, puts them back
+(`restore`) unless the sender's or Tim's words given since name that
+slide (`names_slide`: its id, "slide N" or its title). Every proposal, with
+every wording, who stood where in each round, the vote's tally and how it
+ended, is `wording` in deck-review.json and in the briefing's
+signoffs.json; each debate step is a `deck-words-round` unit and timed;
+quality.json's `deck_review` counts how they ended. The sender is not
+asked about wording: its check message lists the decisions
+(`decisions_text`). Everywhere else nobody votes. What is left is merged
 into one list, the author revises the deck, and each owner re-checks its
 own items; never the author on its own deck. Every author turn at the deck
 (`author_form`) may give script slides, whole, in `slides`, changed visual
@@ -4776,6 +4818,9 @@ No new npm or Python dependencies. When rendering arbitrary LLM and file content
   a deck owner's edit of a built word turned into the same edit of the
   script, what needs the script slide itself said as an item (see "A
   package's evidence")
+- `deck_words.py` — A wording change at the deck as the whole swarm's
+  decision: proposals, the three rounds and the vote, the decided words
+  written, closed and kept for later runs (see "A package's evidence")
 - `speech.py` — Sentence splitting and the scheduler that owns every
   utterance JARVIS speaks
 - `tts.py` — Fish Audio synthesis, one request per sentence chunk; the one
