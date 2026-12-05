@@ -1275,7 +1275,7 @@ def test_subagents_under_the_second_root_are_still_counted(tmp_path):
 
 def test_a_symlinked_data_dir_does_not_turn_the_brain_into_a_conversation(
         tmp_path, monkeypatch):
-    """`_is_own_brain` compared paths textually. A symlinked
+    """`_is_jarvis_own` once compared paths textually. A symlinked
     `JARVIS_DATA_DIR` — the ordinary shape when data lives on another
     volume — spells the same directory two ways, and the brain then appeared
     in the roster as one of the user's own conversations.
@@ -1300,6 +1300,22 @@ def test_a_symlinked_data_dir_does_not_turn_the_brain_into_a_conversation(
 
     assert snap.sessions == [], (
         "JARVIS's own brain was listed as one of the user's conversations")
+
+
+def test_a_package_role_session_is_never_a_conversation(tmp_path, monkeypatch):
+    """The role sessions a package is made with (author, editor ...) run in
+    a package run's folder inside JARVIS's data folder. Listed, they were
+    hundreds of agents named after their roles."""
+    data = tmp_path / "data"
+    monkeypatch.setenv("JARVIS_DATA_DIR", str(data))
+    run = data / "work" / "work-1" / "packages" / "package-1" / "runs" / "run-1"
+    run.mkdir(parents=True)
+    root = tmp_path / ".claude"
+    write_roster(root, pid=os.getpid(), session_id="a-role", cwd=str(run),
+                 name="editor", entrypoint="sdk-cli")
+    write_transcript(root, cwd=str(run), session_id="a-role", title="T", last_prompt="P")
+
+    assert sw.build_snapshot(roots=[root]).sessions == []
 
 
 # ── names and badges are re-derived once the runs are gone ────────────────

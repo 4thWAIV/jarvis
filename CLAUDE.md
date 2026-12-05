@@ -4943,6 +4943,11 @@ No new npm or Python dependencies. When rendering arbitrary LLM and file content
   up to tell two apart), and only the user's `rename_agent` changes it, for
   good, but that an agent he never named still under its project's name
   takes the name its session is given since (`run_store._sync_one`, from `server._running_agents`' project and own name).
+  Never an agent: a Codex side chat or subagent (`codex_sessions.is_session`),
+  nor a Claude Code process JARVIS started in its data folder (its brain, a
+  package's role sessions, `session_watch._is_jarvis_own`). A `codex resume`
+  that names no thread takes its folder's latest thread no other process has,
+  one the app server has loaded first (`codex_sessions._thread_for`).
   Two agents may share a name: they are kept apart by session id, and a name
   that fits both is asked about (`server._ask_which`: the name with a fact
   beside it and the session id). A rename is refused only for a name a

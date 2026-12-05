@@ -112,6 +112,20 @@ def test_a_thread_s_own_name_is_the_session_s_name(tmp_path):
     assert (by[T2].given_name, sw.agent_name(by[T2])) == ("", "denice")
 
 
+def test_two_sessions_resumed_in_one_folder_are_two_agents(tmp_path):
+    """`codex resume` with no id names no thread. Both were taken to be the
+    folder's latest: one session listed twice, the other lost with its name."""
+    home = _home(tmp_path, [
+        {"id": T1, "cwd": "/w/denice", "name": "Designer", "created": NOW - 7200},
+        {"id": T2, "cwd": "/w/denice", "name": "Style", "created": NOW - 3600}],
+        sources=True, names=True)
+    provider = cs.CodexSessions(home=home, processes=_procs(
+        cs.CodexProcess(11, NOW - 600, ["/x/codex", "resume"], "/w/denice"),
+        cs.CodexProcess(12, NOW - 500, ["/x/codex", "resume"], "/w/denice")))
+    found = {s.session_id: s.given_name for s in provider.discover(NOW)}
+    assert found == {T1: "Designer", T2: "Style"}
+
+
 def test_a_side_chat_is_never_a_session_of_its_own(tmp_path):
     """A side chat opened inside a Codex session is a thread attached to it
     that copies its name: listed, it was a second "Designer" nobody could

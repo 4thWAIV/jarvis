@@ -218,7 +218,13 @@ def is_session(thread: dict) -> bool:
         and not thread.get("attached_to")
 
 
-def _thread_for(proc: CodexProcess, threads: dict[str, dict]) -> Optional[dict]:
+def _thread_for(proc: CodexProcess, threads: dict[str, dict],
+                taken: frozenset = frozenset(), loaded: frozenset = frozenset()) -> Optional[dict]:
+    """The thread a Codex process has open. `codex resume` with no id (the
+    picker) says nothing of which it chose: it is taken to be the folder's
+    latest thread no other process has (`taken`), one the app server has
+    loaded (`loaded`) before any other, so two sessions resumed in one
+    folder are two agents, never one listed twice and one lost."""
     hint = proc.thread_hint
     if hint and hint in threads:
         return threads[hint]
@@ -233,7 +239,8 @@ def _thread_for(proc: CodexProcess, threads: dict[str, dict]) -> Optional[dict]:
     if newer and hint is None and "--last" not in proc.args:
         return min(newer, key=lambda t: t["created_at_ms"] or 0)
     # `codex resume --last`, or a picker choice: the folder's latest.
-    return max(here, key=lambda t: t["updated_at_ms"] or 0)
+    free = [t for t in here if t["id"] not in taken] or here
+    return max(free, key=lambda t: (t["id"] in loaded, t["updated_at_ms"] or 0))
 
 
 # Each transcript's tail as it was last read, by path, with the size and
@@ -501,8 +508,11 @@ class CodexSessions:
             return []
         threads = _threads(self.home)
         grouped: dict[str, list[CodexProcess]] = {}
-        for proc in procs:
-            thread = _thread_for(proc, threads)
+        loaded = frozenset(runtime_rows) if runtime_fresh else frozenset()
+        # Processes that name their thread first, then the rest oldest first,
+        # each taking a thread no process before it took.
+        for proc in sorted(procs, key=lambda p: (p.thread_hint not in threads, p.started)):
+            thread = _thread_for(proc, threads, frozenset(grouped), loaded)
             if thread:
                 grouped.setdefault(thread["id"], []).append(proc)
         if runtime_fresh:
