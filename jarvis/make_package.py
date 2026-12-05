@@ -10,6 +10,7 @@
     python -m jarvis.make_package --status JOB --session ID
     python -m jarvis.make_package --answer JOB --reply ID=TEXT [--reply ID=TEXT ...] --session ID
     python -m jarvis.make_package --amend JOB --text "CORRECTION" --session ID
+    python -m jarvis.make_package --cancel JOB --session ID
     python -m jarvis.make_package --rerun JOB --session ID
     python -m jarvis.make_package --withdraw INBOX_ID --session ID
 
@@ -782,7 +783,7 @@ def withdraw(inbox_id: str, session: str, base: str = dp.LIVE) -> int:
 
 
 def _job_command(parser, args) -> int:
-    """--start, --status, --answer, --amend and --rerun: the sender's calls to JARVIS
+    """--start, --status, --answer, --amend, --rerun and --cancel: the sender's calls to JARVIS
     (package_request.py), signed with the session's own key, as the agent
     MCP server's tools make them, printed as JSON."""
     from jarvis import package_request
@@ -794,6 +795,8 @@ def _job_command(parser, args) -> int:
             result = package_request.status(args.status, session=session)
         elif args.rerun:
             result = package_request.rerun(args.rerun, session=session)
+        elif args.cancel:
+            result = package_request.cancel(args.cancel, session=session)
         elif args.amend:
             if not args.text.strip():
                 parser.error("--amend takes --text \"<the correction>\"")
@@ -888,13 +891,17 @@ def main(argv: list[str] | None = None, prog: str = "python -m jarvis.make_packa
                              "the swarm acts on it in its next turn, or a fix pass follows; "
                              "the run keeps everything it made")
     parser.add_argument("--text", default="", help="the correction --amend adds")
+    parser.add_argument("--cancel", metavar="JOB", default="",
+                        help="call off a package job that is queued, running or waiting on "
+                             "you, when the package is no longer wanted: it ends cancelled, "
+                             "never in Error, and nothing reaches the user")
     parser.add_argument("--reply", action="append", default=[], metavar="ID=TEXT",
                         help="one answer to --answer's job, by the question's id")
     parser.add_argument("--deliver-to", default=dp.LIVE, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.withdraw:
         return withdraw(args.withdraw, args.session, args.deliver_to)
-    if args.status or args.answer or args.rerun or args.amend or args.start:
+    if args.status or args.answer or args.rerun or args.amend or args.cancel or args.start:
         return _job_command(parser, args)
     if len(args.document) != len(args.revision):
         parser.error("--document and --revision go together")

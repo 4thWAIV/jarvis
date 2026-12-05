@@ -307,3 +307,24 @@ def test_each_decision_name_over_its_share_of_the_answers_slide_is_named(tmp_pat
     for n in range(1, 6):
         assert f"choice-{n}'s name there" in said
     assert "where each of the 5 has about" in said
+
+
+def test_three_decisions_whose_names_wrap_inside_their_buttons_are_each_named(tmp_path):
+    # package-27ac543268ef: three titles of about 55 characters wrap to 8
+    # lines inside the row's button (its padding taken off the column), 6
+    # at the bare column; counted at the bare column no name looked over
+    # its share, so only "the tallest row" was said and the author could
+    # not tell which titles to shorten. Each is named with its share.
+    titles = ["The conversation replaces the page inside the same panel",
+              "Move the live transcript into the window while it is open",
+              "Where the four-line strip goes when both views are shown"]
+    three = [_decision(f"pick-{n}", short=t,
+                       options=[{"id": f"a-{n}", "name": "Move the strip", "says": "Move it."},
+                                {"id": f"b-{n}", "name": "Keep both views", "says": "Keep."}],
+                       recommended=f"a-{n}") for n, t in enumerate(titles, 1)]
+    with pytest.raises(DeckCompileError) as refused:
+        read_source(_write(tmp_path / "three", _with_decisions(three)))
+    said = str(refused.value)
+    for n in range(1, 4):
+        assert f"pick-{n}'s name there" in said
+    assert "The tallest row" not in said

@@ -81,6 +81,7 @@ import json
 import importlib
 import logging
 import os
+import signal
 import secrets
 import subprocess
 import sys
@@ -101,9 +102,12 @@ QUEUED, RUNNING, WAITING = "queued", "running", "waiting_on_sender"
 DELIVERED, ERROR = "delivered", "error"
 # The swarm failed and the sender answered its findings: a new run follows.
 FAILED = "failed"
-STATES = (QUEUED, RUNNING, WAITING, DELIVERED, ERROR, FAILED)
+# Its sender called it off (make_package --cancel, package_cancel): ended for
+# good, never in Error, nothing told to Tim; nothing writes it after.
+CANCELLED = "cancelled"
+STATES = (QUEUED, RUNNING, WAITING, DELIVERED, ERROR, FAILED, CANCELLED)
 GOING = (QUEUED, RUNNING)
-ENDED = (DELIVERED, ERROR, FAILED)
+ENDED = (DELIVERED, ERROR, FAILED, CANCELLED)
 # What a round asked the sender: questions the swarm voted it needs, a
 # failed swarm's findings (workflow.yaml swarm ask_sender, when_it_fails),
 # or its check of the finished package (deliver sender_check).
@@ -267,6 +271,9 @@ def _change(job_id: str, change: str, fn: Callable[[dict], Optional[bool]]) -> d
         if rec is None:
             raise JobError(f"There is no package job {job_id}.")
         doc = rec.data
+        if doc.get("state") == CANCELLED:       # called off: nothing writes it after,
+            fn(copy.deepcopy(doc))              # and its caller goes on as it would
+            return doc
         if fn(doc) is False:
             return doc
         doc["updated_at"] = time.time()
@@ -329,7 +336,7 @@ def asked_before(session: str, request: dict, *, work: str = "", general: bool =
         latest = packages.get(d["package"])
         if latest is None or _run_number(d) > _run_number(latest):
             packages[d["package"]] = d
-    open_ones = [d for d in packages.values() if d["state"] != DELIVERED]
+    open_ones = [d for d in packages.values() if d["state"] not in (DELIVERED, CANCELLED)]
     return min(open_ones, key=lambda d: d.get("requested_at") or 0) if open_ones else None
 
 
@@ -594,6 +601,46 @@ def amend(job_id: str, text: str, *, session: str = "") -> dict:
     if package_evidence.gathered(place) is not None:
         package_evidence.add_sender_correction(place, doc["amendments"][-1]["n"], words)
     return doc
+
+
+CANCELLING = (QUEUED, RUNNING, WAITING)
+
+
+def cancel(job_id: str, *, session: str = "") -> dict:
+    """The sender calls its job off while it is queued, running or waiting
+    on it (make_package --cancel, package_cancel), when the package is no
+    longer wanted: recorded `cancelled`, for good (no step, answer or Error
+    writes it after), then its process and everything it started (its own
+    process group, `start_new_session`) stopped. Never in Error and nothing
+    told to Tim: it is the sender's own act. Only its own sender; a job
+    that has ended is refused naming its state. The next queued run takes
+    the place it held (`start_next`)."""
+    doc = status(job_id, session)
+    if doc["state"] not in CANCELLING:
+        raise JobError(f"Job {job_id} is {doc['state']}: only a job that is queued, running or "
+                       f"waiting on you is cancelled.")
+
+    def write(d):
+        if d["state"] not in CANCELLING:
+            raise JobError(f"Job {job_id} is {d['state']}: only a job that is queued, running "
+                           f"or waiting on you is cancelled.")
+        d.update(state=CANCELLED, cancelled={"at": time.time(), "by": d["requested_by"],
+                                              "step": d.get("step"), "pid": d.get("pid")})
+        d["pid"] = None
+    doc = _change(job_id, CANCELLED, write)
+    _stop(doc["cancelled"]["pid"])
+    return doc
+
+
+def _stop(pid) -> None:
+    """The cancelled run's process and everything it started, stopped: its
+    process group (it leads its own session), SIGTERM."""
+    if not _alive(pid):
+        return
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def pending_amendments(doc: dict) -> list[dict]:

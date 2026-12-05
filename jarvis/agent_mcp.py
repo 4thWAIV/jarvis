@@ -330,6 +330,13 @@ PACKAGE_SPECS: tuple[dict, ...] = (
      "inputSchema": {"type": "object", "properties": {
          "job": _STR, "text": {**_STR, "description": "The correction, in words."}},
          "required": ["job", "text"]}},
+    {"name": "package_cancel",
+     "description": "Call off a package job that is queued, running or waiting on you, when "
+                    "the package is no longer wanted (for example the user has already "
+                    "decided what it asks): it ends cancelled, never in Error, its process "
+                    "stops and nothing reaches the user. A job that has ended is refused, "
+                    "naming its state.",
+     "inputSchema": {"type": "object", "properties": {"job": _STR}, "required": ["job"]}},
     {"name": "package_rerun",
      "description": "Ask for a package again after its run ended in Error or failed, with no "
                     "new answers: the next run goes on from the step that failed, reusing "
@@ -355,6 +362,8 @@ def _package(name: str, arguments: dict) -> tuple[bool, str, None]:
         elif name == "package_amend":
             result = package_request.amend(str(arguments.get("job") or ""),
                                            str(arguments.get("text") or ""), session=session)
+        elif name == "package_cancel":
+            result = package_request.cancel(str(arguments.get("job") or ""), session=session)
         elif name == "package_rerun":
             result = package_request.rerun(str(arguments.get("job") or ""), session=session)
         else:

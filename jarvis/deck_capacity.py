@@ -815,10 +815,11 @@ def answers_problems(decisions) -> list[tuple[str, str]]:
                               f"(about {int((room - pick_pad) // deck.char)} characters). "
                               f"Shorten that option's name."))
         go_w = first - (indent if d.id in parents else 0) - 2 * deck.button_pad - 2
-        go = deck.lines(d.short or d.id, go_w) * deck.body_line + deck.button_h - deck.body_line
+        name_lines = deck.lines(d.short or d.id, go_w)
+        go = name_lines * deck.body_line + deck.button_h - deck.body_line
         state = deck.lines("Not asked yet", last) * deck.body_line if d.id in parents else 0
-        rows.append((max(go, deck.button_h, state), d))
-    listed = sum(h for h, _ in rows) + css_units(".slide.tight .answer-list", "gap")[0] * u * (len(rows) - 1)
+        rows.append((max(go, deck.button_h, state), d, name_lines, go_w))
+    listed = sum(r[0] for r in rows) + css_units(".slide.tight .answer-list", "gap")[0] * u * (len(rows) - 1)
     n = len(decisions)
     kicker = f"Your answers · {n} of {n} answered"
     confirm = (f"Record the recommended option for the {n} decision{'' if n == 1 else 's'} with "
@@ -837,8 +838,9 @@ def answers_problems(decisions) -> list[tuple[str, str]]:
                              * u * (len(rows) - 1)) / len(rows) - deck.button_h
                             + deck.body_line) // deck.body_line))
         named = False
-        for h, row in rows:
-            lines = deck.lines(row.short or row.id, first)
+        # A name is drawn in its row's button, its padding taken off the
+        # column (the row's own width, `go_w`), so its lines are counted there.
+        for _, row, lines, _ in rows:
             if lines > share:
                 named = True
                 out.append((row.id, f"The answers slide is over what it holds at {where}: its "
@@ -848,10 +850,10 @@ def answers_problems(decisions) -> list[tuple[str, str]]:
                                     f"{share}. Give it a shorter title."))
         if named:
             return out
-        tallest, d = max(rows, key=lambda r: r[0])
+        _, d, lines, _ = max(rows, key=lambda r: r[0])
         out.append((d.id, f"The answers slide is over what it holds at {where}: its {n} "
                           f"decisions, a row each, need {_over(needed, deck.height)}. The tallest "
                           f"row is {d.id}'s, its name in the list (`short`, else its id) "
-                          f"{deck.lines(d.short or d.id, first)} lines. Give each decision a "
+                          f"{lines} lines. Give each decision a "
                           f"shorter `short`, or ask fewer decisions in one package."))
     return out

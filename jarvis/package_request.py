@@ -35,7 +35,7 @@ JSON object of exactly these fields:
 `conclusion` and `audience` are refused (the sender's view is its labelled
 recommendation; the audience is always Tim), as is any structure for the
 briefing. `check` is the one reader, run by JARVIS as it accepts the
-request (package_jobs.accept); `start`, `status`, `answer`, `amend` and `rerun` are the
+request (package_jobs.accept); `start`, `status`, `answer`, `amend`, `rerun` and `cancel` are the
 sender's calls, signed with its own key (make_package --start, --status,
 --answer and --rerun, and the agent MCP server's package tools, call them).
 """
@@ -318,6 +318,16 @@ def rerun(job: str, *, session: str) -> dict:
     stopped. The new run's job."""
     with _client(session) as client:
         return _answer(client.post(f"{ROUTE}/{urllib.parse.quote(job, safe='')}/rerun", {}))
+
+
+def cancel(job: str, *, session: str) -> dict:
+    """Call off the job while it is queued, running or waiting on its
+    sender, when the package is no longer wanted (package_jobs.cancel): it
+    ends `cancelled`, never in Error, and its process stops. The job's
+    record, or Refused naming why (a job that has ended is refused with its
+    state)."""
+    with _client(session) as client:
+        return _answer(client.post(f"{ROUTE}/{urllib.parse.quote(job, safe='')}/cancel", {}))
 
 
 def amend(job: str, text: str, *, session: str) -> dict:

@@ -772,3 +772,37 @@ async def test_tims_reader_answers_in_its_form_on_its_real_prompt_and_form(monke
     assert sessions.FORM_RULE in turns[0] and turns[0].rstrip().endswith(json.dumps(form))
     kept = (tmp_path / "rejected-replies.jsonl").read_text()
     assert "I read the outline in order as the user." in kept
+
+
+def test_a_script_that_checks_is_said_to_fit_so_owners_sign_off_on_content():
+    """package-fc7d8e2abdc0, runs 1 to 4: the structure owner held "Does
+    each slide show its point?" open asking for a layout check it cannot
+    run. A script that checks is said, as JARVIS's own turn, to fit by the
+    program's check, so the owners sign off on what it says and shows."""
+    import asyncio
+    from jarvis import package_swarm as ps
+    said = []
+
+    class Swarm:
+        author = "author"
+
+        async def answer(self, who, timeout, add, form):
+            return {}
+
+        def ask(self, *a):
+            pass
+
+        def say(self, who, words):
+            said.append((who, words))
+
+    class Work:
+        key = "script"
+
+        def take(self, answer):
+            return []
+
+    import unittest.mock as m
+    with m.patch.object(ps, "author_form", lambda work: {"type": "object", "properties": {}}), \
+         m.patch.object(ps, "forms_changed", lambda *a: None):
+        assert asyncio.run(ps.author_writes(Swarm(), Work(), "fill", ""))
+    assert said == [(ps.PROGRAM, ps.SCRIPT_FITS)]
