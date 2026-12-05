@@ -781,6 +781,47 @@ html, body {
 
 /* The Brains section: a card per brain, then who runs each kind of agent. */
 .brain-engines { margin-top: 18px; }
+.engine-paces { display: flex; flex-wrap: wrap; gap: 4px 24px; align-items: baseline; }
+.engine-pace { margin: 0; }
+.engine-pace-ahead { color: #34d058; font-variant-numeric: tabular-nums; }
+.engine-pace-behind { color: #ff6b6b; font-variant-numeric: tabular-nums; }
+.engine-switch-row { display: flex; gap: 12px; align-items: flex-start; margin: 12px 0; }
+.engine-switch-row .settings-hint { margin: 2px 0 0; }
+.engine-switch {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--ui-divider);
+  border-radius: 12px;
+  background: var(--ui-surface);
+  cursor: pointer;
+}
+.engine-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--ui-raised);
+  transition: left 0.15s ease;
+}
+.engine-switch[aria-checked="true"] { background: rgba(14, 165, 233, 0.45); border-color: rgba(14, 165, 233, 0.8); }
+.engine-switch[aria-checked="true"]::after { left: 22px; background: #fff; }
+.engine-table { width: 100%; border-collapse: collapse; }
+.engine-table th, .engine-table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ui-divider);
+  vertical-align: middle;
+}
+.engine-table th { color: var(--ui-muted); font-weight: 500; }
+.engine-now { display: inline-block; margin-right: 8px; font-weight: 600; }
+.engine-why { color: var(--ui-muted); }
+.engine-why.moved { color: #ffb84d; }
 .brain-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -1375,6 +1416,7 @@ html, body {
 
 .weekly-left.ahead, .weekly-ahead.ahead { color: #4ade80; }
 .weekly-left.behind, .weekly-ahead.behind { color: #f87171; }
+.weekly-left.near, .weekly-ahead.near { color: #facc15; }
 .weekly-left.none, .weekly-ahead.none { color: var(--ui-muted); }
 
 /* As tall as both rows and the gap between them: the days left on top, the
@@ -1400,6 +1442,7 @@ html, body {
 }
 .weekly-days.ahead, .weekly-reset.ahead { color: #4ade80; }
 .weekly-days.behind, .weekly-reset.behind { color: #f87171; }
+.weekly-days.near, .weekly-reset.near { color: #facc15; }
 .weekly-chart {
   flex: 1;
   min-height: 0;
@@ -1424,11 +1467,13 @@ html, body {
 
 .weekly-actual.ahead { stroke: #4ade80; }
 .weekly-actual.behind { stroke: #f87171; }
+.weekly-actual.near { stroke: #facc15; }
 
 /* The gap between the path and the straight line: solid, vivid. */
 .weekly-gap { stroke: none; }
 .weekly-gap.ahead { fill: #22c55e; }
 .weekly-gap.behind { fill: #ef4444; }
+.weekly-gap.near { fill: #eab308; }
 
 .weekly-now {
   stroke: rgba(var(--ui-accent-rgb), 0.5);
@@ -4548,10 +4593,12 @@ select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
 .usage-gap { opacity: 0.4; }
 .usage-dot.ahead { fill: #4ade80; }
 .usage-dot.behind { fill: #f87171; }
+.usage-dot.near { fill: #facc15; }
 .usage-reset { stroke: rgba(var(--ui-accent-rgb), 0.5); stroke-width: 1; }
 .usage-left { font-weight: 600; margin-right: 8px; }
 .usage-left.ahead, .usage-pace.ahead { color: #4ade80; }
 .usage-left.behind, .usage-pace.behind { color: #f87171; }
+.usage-left.near, .usage-pace.near { color: #facc15; }
 .usage-pace { font-variant-numeric: tabular-nums; font-family: ui-monospace, monospace; }
 .usage-hover line { stroke: rgba(var(--ui-text-rgb), 0.45); stroke-width: 1; }
 .usage-hover circle { fill: var(--ui-accent); stroke: var(--ui-ground); stroke-width: 2; }

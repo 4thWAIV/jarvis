@@ -43,7 +43,7 @@ class _Executor:
     async def spawn(self, prompt, project_name, project_path, origin,
                     resume_from=None, timeout_sec=0, model=None,
                     folder_id=None, package_id=None, project_id=None, work_id=None,
-                    engine="claude"):
+                    engine="claude", level=None):
         if self.boom:
             raise RuntimeError("no slots")
         run_id = self.store.create_run(prompt, project_name, project_path,
@@ -54,7 +54,7 @@ class _Executor:
                              "project_path": project_path, "origin": origin,
                              "model": model, "folder_id": folder_id,
                              "project_id": project_id, "work_id": work_id,
-                             "engine": engine})
+                             "engine": engine, "level": level})
         return run_id
 
 
@@ -135,13 +135,46 @@ async def test_with_nothing_named_his_setting_for_agent_runs_decides(ready):
     server, _store, ex = ready
     out = await server.tool_spawn_run({"project": "chitauri", "prompt": "fix it"})
     assert ex.spawned[-1]["engine"] == "claude" and "Codex" not in out
+    # Claude at Default, level 3: the newest Sonnet.
+    assert (ex.spawned[-1]["model"], ex.spawned[-1]["level"]) == ("sonnet", 3)
     brains_config.add("openai")
-    engine_choice.set_kind("run", "fixed", "codex", "gpt-test")
+    engine_choice.set_kind("run", "codex", "1")
     await server.tool_spawn_run({"project": "chitauri", "prompt": "fix it"})
-    assert (ex.spawned[-1]["engine"], ex.spawned[-1]["model"]) == ("codex", "gpt-test")
-    # A model names its engine: "opus" is Claude's, whatever the setting.
+    assert (ex.spawned[-1]["engine"], ex.spawned[-1]["model"], ex.spawned[-1]["level"]) == \
+        ("codex", "gpt-6.2-astra", 1)
+    # A model names its engine and level: "opus" is Claude's level 2.
     await server.tool_spawn_run({"project": "chitauri", "prompt": "fix it", "model": "opus"})
-    assert (ex.spawned[-1]["engine"], ex.spawned[-1]["model"]) == ("claude", "opus")
+    assert (ex.spawned[-1]["engine"], ex.spawned[-1]["model"], ex.spawned[-1]["level"]) == \
+        ("claude", "opus", 2)
+    # A Codex family said by name is its level on Codex.
+    await server.tool_spawn_run({"project": "chitauri", "prompt": "fix it", "model": "Sol"})
+    assert (ex.spawned[-1]["engine"], ex.spawned[-1]["model"]) == ("codex", "gpt-6.2-sol")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pick", [("claude", "2", "opus"), ("codex", "3", "gpt-6.1-terra")])
+async def test_the_runs_route_and_spawn_run_make_the_same_choice(ready, monkeypatch, tmp_path,
+                                                                  pick):
+    """One Settings choice for agent runs, however a run is started: the
+    page's POST /api/runs and the brain's spawn_run both go through
+    `_engine_for`."""
+    from fastapi.testclient import TestClient
+    from jarvis import brains_config, engine_choice
+    server, _store, ex = ready
+    brains_config.add("openai")
+    engine_choice.set_kind("run", pick[0], pick[1])
+
+    await server.tool_spawn_run({"project": "chitauri", "prompt": "fix it"})
+    by_voice = ex.spawned[-1]
+    with TestClient(server.app, headers={"Origin": "http://localhost:5173"}) as client:
+        monkeypatch.setattr(server, "run_executor_instance", ex)
+        r = client.post("/api/runs", json={"prompt": "fix it",
+                                           "project_path": str(tmp_path / "chitauri")})
+    assert r.status_code == 200, r.text
+    by_route = ex.spawned[-1]
+
+    assert (by_voice["engine"], by_voice["model"]) == (pick[0], pick[2])
+    assert (by_route["engine"], by_route["model"]) == (pick[0], pick[2])
 
 
 @pytest.mark.asyncio
@@ -278,15 +311,18 @@ async def test_a_run_is_recorded_and_the_model_is_spoken(ready, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_the_model_spoken_is_the_one_persisted_not_the_argument(ready):
-    """With no model asked for, the executor's own default decides. JARVIS
-    must name what was actually recorded against the run, not guess."""
+async def test_the_model_spoken_is_the_one_persisted_not_the_argument(ready, monkeypatch):
+    """JARVIS names what was actually recorded against the run, not what it
+    asked for: the executor's record is the truth."""
     server, store, ex = ready
-    ex.model = "haiku"
+
+    async def spawn(*a, model=None, **kw):
+        return await type(ex).spawn(ex, *a, model="haiku", **kw)
+    monkeypatch.setattr(ex, "spawn", spawn)
 
     out = await server.tool_spawn_run({"project": "chitauri", "prompt": "go"})
 
-    assert ex.spawned[0]["model"] is None
+    assert ex.spawned[0]["model"] == "haiku"
     assert "haiku" in out
 
 

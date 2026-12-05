@@ -280,25 +280,28 @@ def _listed(engine: str) -> list[str]:
 
 def role_tool(name: str, doc: Optional[dict], *, author_engine: Optional[str] = None,
               had: Optional[dict] = None, keyed: bool = False) -> dict:
-    """A model role as a key names it: the role (tier, effort, kind,
-    lifetime, release), its approved prompt (system and material, word for
-    word, hashed), and the engine and model that run it. A participant
+    """A model role as a key names it: the role (effort, kind, lifetime,
+    release) and its level, its approved prompt (system and material, word
+    for word, hashed), and the engine and model that run it. A participant
     resumed on the session it had (`had`, its kept engine and model) runs
     on that model, whatever a pick says now; any other, model_tiers.pick
     for the run's requester, as the sessions pick it (the owners on the
-    other brain from the author's when Settings says so), the tier
+    other brain from the author's when their row says so), the level
     resolved to its model on that brain (on Codex the newest its live list
     holds), the models this package's runs found refused passed over. Why
     it was picked is not named: a model picked and the same model resumed
     are one key. With `keyed`, the key's own form (Tim, 2026-11-23: the
     model is recorded with a finished output, never part of its key): the
-    role and its prompt alone, no pick made, so a different model for a
+    role, its level and its prompt alone, no pick made, so a different model for a
     later run reuses what was finished."""
-    from jarvis import model_tiers, role_prompts, roles
+    from jarvis import engine_choice, model_tiers, role_prompts, roles
     role = roles.role(name)
     prompt = role_prompts.PROMPTS.get(name)
     if keyed:
+        # The level stands where the role's tier stood (the tier is keyed,
+        # the model is not): his level in Settings, Brains.
         return {"role": dataclasses.asdict(role),
+                "level": engine_choice.level_of(role.kind),
                 "prompt": digest(dataclasses.asdict(prompt)) if prompt is not None else None}
     requester = (doc or {}).get("engine")
     unreadable = None
@@ -306,7 +309,7 @@ def role_tool(name: str, doc: Optional[dict], *, author_engine: Optional[str] = 
         engine, model = had["engine"], had["model"]
     else:
         try:
-            pick = model_tiers.pick(role.kind, role.tier, requester=requester,
+            pick = model_tiers.pick(role.kind, requester=requester,
                                     author_engine=author_engine, listed=_listed,
                                     refused=refused(doc) if doc else None)
             engine, model = pick.engine, pick.model

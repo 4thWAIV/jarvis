@@ -1969,9 +1969,14 @@ another Work item, his answers in a package), none of Part 1's Work items,
 each with the terms it was found for. The file's knowledge state is knows.
 Each row's knowledge state is set by program from where it came
 (`package_evidence.knowledge_state`: knows, had access, probably does not
-know). The evidence is then read into the engine at once by the content
+know; an earlier package is had access at most, never knows, opened,
+answered or signed off, `_package_state`, Tim 2026-12-02: prior packages
+are never assumed read). The evidence is then read into the engine at once by the content
 child's own reader (`package_evidence.index_now`, `knowledge_content.
-Indexer`), its vectors ahead of the background build and going on while the
+Indexer`; a read that lost its write to another writer of the same path,
+the watcher noting a new folder, is read again, `read_now`, at most
+`READ_ATTEMPTS`), its words read while the pace holds as well
+(`knowledge_content.EVIDENCE_READERS`, below), its vectors ahead of the background build and going on while the
 pace holds it (`vectors.build_rank`'s `URGENT`, `knowledge.paths.
 is_urgent_evidence`: everything under the evidence folder but the mark
 step's output `mark/`, whose words-only items are background work;
@@ -2169,39 +2174,66 @@ engine with the run's own patience (`work_research.engine_search`,
 Settings' `run_timeout_sec`, never the brain's short search deadline;
 `SEARCH`). Then the author's first turn in its own long-lived ChatSession
 (tier 1, at medium effort for that turn alone, `RESEARCH_EFFORT`, through
-`build`'s `effort`), in the run's folder: its approved prompt
-(`package_swarm.system_of`) and its material (`_Firsts`,
-`working_set.build`; construction-drafts.md "The author works from a
-prioritized working set and calls back for more", Tim 2026-11-21): the
-sender's two answers, the handoff's questions with the sender's options
-labelled, a legend of the marks (`working_set.legend`: the handoff's
-questions as q1, q2 ...), a table of contents of the evidence (each stored
-file, its type, size, Tim's knowledge state and its first heading or
-sentence, `working_set.contents`, no model call), the program's searches
-as short hits (`short_hits`; whole in `research-searches.md`,
-`work_research.markdown`), and the prioritized working set, always, whether or not the evidence whole
-would fit the room (Tim 2026-11-21; the later "whole files when they fit"
-undid it, measured on package-1e99ffdfe127 at author turns of 344,000 to
-1,907,379 tokens, and is gone): for each question the sentences and facts
-bearing on it at 0.5 or more (only the handoff's own questions count,
-never classification's `background`), highest first, then by their label
-scores, under the file each is in, each with its mark short before its
-words once (`prioritized`; `[s4 q1 .9 evidence .8]`: its id, each of the
-handoff's questions it bears on and each label at `working_set.BEARS` (0.5)
-or more; no position repeated), sized to the room the model's window leaves
-(`working_set.room` over `pages.Budget`: never over half the window, the
-answer's most and the margin inside it, less the system prompt, the brain's
-starting context and the turn's words), the lowest priority cut first, the
-set saying how much was left out and how to read it (`<left_out>`). A file
-is read whole only on request, through its tools. Measured on
-package-870e45145b2d's evidence (253 KB whole, 330 KB with marks in place,
-110,586 tokens): the working set is 179 KB (59,610 tokens) holding all
-1,204 sentences that bear on its question. Then the program's words saying where it
+`build`'s `effort`), in the run's folder: the sender's request first,
+whole and labelled as the sender's (`package_swarm.sender_request`: its
+two answers, purpose, questions with its options and recommendation, one
+block at the top of every participant's first message, never tiered), its
+approved prompt (`package_swarm.system_of`) and its material (`_Firsts`,
+`working_set.build`; construction-drafts.md "The author's material in
+tiers, ordered by source", Tim 2026-12-02, a stop gap until the document
+language replaces the evidence format; it replaced the working set's
+question filter of 2026-11-21, which dropped every sentence bearing on no
+single question): the evidence in tiers (`evidence_tiers.py`), every
+marked sentence and fact in one, none cut (`tier_of`), its tier from
+its labels and questions only, never the knowledge state, which stays on
+every item as a separate mark (an earlier package had access at most):
+High, Tim's own record on the work (Part 1 of `jarvis/tim.md`), anything
+bearing on a handoff question unless it has a remove label, anything with
+a keep or fix label (background included); Medium, unlabelled prose, the
+program's facts from logs, CI and test results, a question-bearing
+sentence with a remove label; Low, a remove-labelled sentence bearing on
+no question. The first
+message holds a legend (`working_set.legend`: the marks, the handoff's
+questions as q1, q2 ..., what each tier holds), the map (`map_text`, from
+`Evidence.map`: each stored file with its type, size, state, whose and
+first heading or sentence, and the items and tokens each tier holds in
+it, then the same per question and for no question), its share's High in
+source order (each file's items together in the file's order, the files
+in the evidence's order, under the file's heading with its state, an
+item's state only where it differs; each with its mark short before its
+words, `[s4 q1 .9 evidence .8]`: its id, each of the handoff's questions
+it bears on and each label at `evidence_tiers.BEARS` (0.5) or more, only
+the handoff's own questions, never classification's `background`), the
+program's searches as short hits (`short_hits`; whole in
+`research-searches.md`, `work_research.markdown`), and a note on what
+Medium and Low hold and how to read them (`<left_out>`), sized to the
+room the model's window leaves (`working_set.room` over `pages.Budget`:
+never over half the window, the answer's most and the margin inside it,
+less the system prompt, the brain's starting context, the sender's
+request and the turn's words); High past the room is counted in the map
+(`high_not_given`) and said. Never a file whole. The author's approved
+material no longer names the sender's answers and questions (they are in
+the request above); the approved prompts say what each tier means and
+what to do with each label kind (tier-instructions-proposal.md, approved
+to try 2026-12-03). Measured 2026-12-02 (Claude room 100,000):
+package-d8fb6f073dbe High 379 items, 10,012 tokens, Medium 174 / 3,598,
+Low 415 / 11,569, the first turn 20,454 tokens in all; package-870e45145b2d
+High 1,714 / 59,277, Medium 600 / 14,033, Low 304 / 9,724, 83,618 in all;
+package-1e99ffdfe127 High 597 / 32,404, Medium 387 / 12,789, Low 553 /
+26,546, 44,310 in all: High fits whole in every one. Then the program's words saying where it
 starts from (`research_note`: the Work item's research folder, the marked
 evidence, the evidence path, its tools) and that `research.md` and
 `prep.md` are written together in that turn. When it needs more it calls
-back during that turn through its own tool server: `read_package_file`
-and `search_package_files`, `knowledge_search` under the evidence, the
+back during that turn through its own tool server: the tagged evidence
+tools (`roles.EVIDENCE_TOOLS`, `evidence_tiers.SPECS` over `--evidence`
+and its `--share`: `evidence_overview` the map, `evidence_items` by tier,
+file, question or label in source order, `evidence_search`,
+`evidence_around`; every item with its tier, labels, scores and state;
+every swarm participant has them, Tim's reader within knows and had access
+only), `read_package_file`
+and `search_package_files` (a file the mark step labelled comes back
+tagged, each item in place, `Evidence.tagged`, a search hit as the items
+on its line, never plain text), `knowledge_search` under the evidence, the
 research tools and `search_at_once` (`role_search.py`, `roles.BATCH_SEARCH`:
 at most 12 searches at once, `work_research.at_once` over
 `engine_search` with the run's patience, each hit short). What it was
@@ -2236,8 +2268,9 @@ decision owner (`structure_owner`: is the most relevant information
 first, is the decision properly prepared); and the editor (the language).
 Each owner's prompt is owner-prompts.md's word for word (`role_prompts`,
 pre-approved first round), and its concerns are `package_swarm.concerns`
-(Tim's four judge questions word for word, read from the prompts, and the
-editor's language). Nobody votes: each owner fixes its concern by editing
+(Tim's four judge questions word for word, read from the prompts, Tim's
+reader's "Can the user even understand this?" (`understands`, Tim
+2026-12-02), and the editor's language). Nobody votes: each owner fixes its concern by editing
 what it touches (each edit at its slide and field with its offsets, its
 reason and source, applied by the program only where its old text is
 exactly there: at its offsets, else the one place its field holds it,
@@ -2327,9 +2360,8 @@ labels, Tim's material by `package_mark.tim_known`). Each participant's
 first message is made at its first turn (`_Firsts`): its share of the
 evidence (`sessions.SHARES`: Tim's reader what he knows and had access
 to, kept apart; everyone else everything, marked), given as the author's
-is (`material_set`): every file of the share whole with its marks in place
-while it fits the participant's window with what goes with it, else the
-working set of that share (Tim's reader's knows and had access each its
+is (`material_set`): the sender's request whole, then the share's High in
+source order and its map (Tim's reader's knows and had access each its
 own), the
 prep for the context and structure owners and the editor (`gets_prep`;
 again in a later turn when it changed, `_work_text`), the editor its share
@@ -3498,7 +3530,13 @@ ctypes on CoreServices, a GCD queue) from the last event handled (the
 engine's `content` watermark) writes path entries at once; dropped events
 scan their subtree; a stat-only backup scan runs at start, after wake and
 every six hours; reading waits while the pace holds and happens only when
-a file's bytes changed. It is started again `CONTENT_RESTART_SEC` after it
+a file's bytes changed, but for package evidence (`paths.is_package_evidence`,
+the mark step's output too, whose words a run waits for): read first,
+whatever the pace, at normal priority with no rest, on at most
+`EVIDENCE_READERS` (2, the urgent vectors' limit) threads
+(`ContentService._next`; measured on job-c4cd11547bd7's mark step: the
+run's own read raced the watcher's note of the new `mark/` folder and the
+file then waited 530 s on the held reader). It is started again `CONTENT_RESTART_SEC` after it
 ends; its starts within `CONTENT_CRASH_WINDOW_SEC` and its last exit are on
 its health, which Diagnostics' knowledge row judges (see "Subsystem
 diagnostics"). The brain's memory, journal, project notes,
@@ -4275,38 +4313,77 @@ a finished run's prompt again, resuming from it on the same engine, a
 folder run re-checked through the folder service.
 
 ## Which engine each kind of agent goes on
-His design (`engine_choice.py`): every kind of agent JARVIS starts has its
-own "preferred provider and model": the package author (make_package's
-fresh author, `package_author.author`), agent runs (`spawn_run`), builds
-(`start_build`) and agent packages (`run_package_agent`); a retry keeps its
-run's own engine. Each is a brain and one of its models (`fixed`; no model is
-the engine's own default), the same as the requester (`requester`: the agent
-calling make_package, or the brain for what he asks of it), or the least in
-token stress (`least_stress`); and one setting across them, "override if the
-selected agent is in token stress", which moves a choice off a stressed brain
-to the least stressed one. Token stress is the brain board's plus/minus,
-`usage_store.week`'s `ahead` (expected use minus actual, points, seven-day
-window): stressed below 0, least stressed the highest; a brain not measured
-is neither. Each role of a package's making is a kind too
+His design (`engine_choice.py`, simpler model selection approved
+2026-12-03, `.agents/in-progress/model-selection/`): every kind of agent
+JARVIS starts has two settings, its brain and its level. The kinds are the
+package author (make_package's fresh author, `package_author.author`),
+agent runs (`spawn_run`, and the runs route, `POST /api/runs`, whose
+optional `engine` and `model` are taken as the tools' are: both through the
+one async `server._engine_for`, kind `run`, given to `spawn` by
+`_on_choice`), builds (`start_build`), agent packages
+(`run_package_agent`), and each role of a package's making
 (`engine_choice.ROLE_KINDS`: editor, owners, Tim's reader (`tims_reader`),
-retrieval, marking, classification, extraction, summarization; the author
-is `package_author`), each on the requester's engine by default, its model
-its tier's (model_tiers.pick); and "Run the owners on the other brain from
-the author's" (`owners_other_brain`, `other_brain_for_owners`; the judges'
-option, carried to the owners who took their place) moves the owners off
-the author's brain, ignored while there is only one brain. A file saved
+retrieval, marking, classification, extraction, summarization). The brain
+(`provider`) is the same as the asker (`requester`: the agent calling
+make_package, or the brain for what he asks of it), `claude`, `codex`, the
+least in token stress (`least_stress`), or, on the owners' row only, the
+other brain from the author's (`other_than_author`; that brain itself while
+there is only one); the level is `default` or 1 (the strongest) to 4
+(`engine_choice.DEFAULT_LEVEL`: the author, the editor and Tim's reader at
+2, every other kind at 3). A level is a tier (model_tiers): JARVIS runs the
+newest model of that level's family on that brain (`model_tiers.pick`), for
+every kind; Settings names no model. One switch across them, "Move off a
+brain in token stress" (`override_stressed`), moves an agent off a brain
+behind its pace to the least stressed one, keeping its level; it wins over
+a brain or model named for that one agent (the tools' `engine`, or a model:
+"opus" is Claude at level 2, "gpt-..." Codex at its family's level, a Codex
+family said by name, "Sol", Codex at its level), but never moves a run held
+to its own model (`kept`: a retry, a resumed session, the marking pin).
+Token stress is the brain board's plus/minus, `usage_store.week`'s `ahead`
+(expected use minus actual, points, seven-day window): stressed at or
+below -2 (`usage_store.STRESSED_AT`, Tim 2026-12-03: where the board turns
+red; a fraction under the line is not behind; the page's `usage.ts`
+`STRESSED_AT` the same, `week`'s `stressed`; the board is yellow from
+there to under +4, `usage.ts` `COMFORTABLE_AT`, green above), least
+stressed the highest,
+so between two stressed brains the less stressed; a brain not measured is
+neither. Nothing fails
+for want of a model (`model_tiers.order`, `replacement`): a model the brain
+refuses or does not list is replaced by the next stronger level on the same
+brain, then the same level on the other brain, then the next weaker level
+on the same brain (within a level newest first), for a role session
+(sessions.ChatSession), the fresh author (`package_author`) and a run alike
+(`run_executor.ModelRefused`: a Claude run refused its model with nothing
+done, or a Codex thread or turn refused it, is started again on the
+replacement, its row's `engine` and `requested_model` updated, a Claude try
+after the first in a new session kept as `engine_session`, a move to the
+other brain starting fresh); `NoModel` is left only for no model at any of
+them. A run keeps the `level` it was chosen at (run_store). A retry starts
+from its own run's brain and level, on the exact model it ran on while its
+brain still offers it, else the first of the same order
+(`server._retry_model`; resuming only on the same brain); the stress
+switch moves a retry as it moves a new agent, to the calmer brain at the
+same level (`engine_choice.moved_by_stress`, the one test both use).
+`run_executor._DEFAULT_MODEL` (sonnet) and a Codex run's fallback to the
+Codex brain card's model (`codex_engine.resolve_model`) are only the last
+guard, for a caller that names no model. engines.json is moved once to this
+form (`engine_choice.migrate`, `VERSION` 2), the old file copied first to
+`engines.v1.json`: requester and least_stress kept with Default, a fixed
+brain that brain at its model's tier (Default with `was_model` when the
+model is in no family), the old `owners_other_brain` (or the judges') check
+box the owners' `other_than_author`, the switch as it was. A file saved
 before reads its judges' and Theory of Mind reader's entries as the
-owners' and Tim's reader's (`engine_choice.WAS`). An engine he names for one agent (the tools' `engine`, or a model
-that names its engine: "opus" is Claude's, "gpt-..." Codex's,
-`server._engine_for`) is kept, override or not. The defaults are what JARVIS
-did before (the author on the requester's engine, the rest on Claude). Kept
-in `<data>/jarvis/engines.json` beside brains.json, so make_package (another
-process) reads the same. Settings, Brains shows each kind and the override
-with each brain's plus/minus (`BrainsSection.tsx` `EngineChoices`,
-`GET`/`POST /api/settings/engines`, the owners' option beside the
-override); the brain's `engine_settings` and acting `set_engine_setting`
-(`owners_other_brain` too) call the same `engine_choice.view` and
-`server._change_engine_setting`.
+owners' and Tim's reader's (`engine_choice.WAS`). Kept in
+`<data>/jarvis/engines.json` beside brains.json, so make_package (another
+process) reads the same. Settings, Brains shows each brain's plus/minus, the
+switch and a table of every kind with its brain, its level ("Default (level
+N)", 1 to 4) and what runs right now by brain and level and why
+(`BrainsSection.tsx` `EngineChoices`, `GET`/`POST /api/settings/engines`:
+`{"kind", "provider"?, "level"?}` or `{"override_stressed"}`); the brain's
+`engine_settings` (which also names each level's family, for the brain
+alone) and acting `set_engine_setting` call the same `engine_choice.view`
+and `server._change_engine_setting`. The voice brain's own model is the
+brains' cards', untouched by this.
 
 ## The sessions a package is made with
 The new package system's sessions (`sessions.py`, the design's
@@ -4400,8 +4477,8 @@ its brain wrote, `heard_at` on the provider session), and a call past
 either is `SessionFailed` naming the setting, its process closed, so a
 package run always reaches a terminal state (a marking call of a real run
 once waited all night on an open connection).
-Each role (`roles.py`) has its tier, effort, engines.json kind, lifetime
-and its `Release`: every role on either brain starts locked down (no tool,
+Each role (`roles.py`) has its effort, engines.json kind (whose level is
+its tier, `engine_choice.level_of`), lifetime and its `Release`: every role on either brain starts locked down (no tool,
 no server, no shell, no file) and is released for its run to exactly
 its release, the one definition both brains read (Tim, 2026-11-20; no role
 is exclusive to one brain, and no role has exec or a shell on either): its
@@ -4423,8 +4500,9 @@ by the content child, so no search returns it. The author has the research tools
 research right's with `search_history` and `read_history`), the file tools,
 the batch search (`search_at_once`) and Write and Edit; the editor the evidence search (`knowledge_search`) and
 the file tools; the context owner and the structure and decision owner
-the research tools and the file tools; Tim's reader nothing (its material,
-only what Tim knows and had access to, is in its prompt); retrieval its read tools for Work items, packages,
+the research tools and the file tools; each of them and Tim's reader the
+tagged evidence tools (`roles.EVIDENCE_TOOLS`), Tim's reader nothing else
+(its share, only what Tim knows and had access to, `--share`); retrieval its read tools for Work items, packages,
 messages, workflows and runs and its GitHub lookups (`role_lookups.py`:
 lists and searches of pull requests, CI runs, issues and commits, one pull
 request, CI run or issue by its number and a commit by its hash, each
@@ -4484,14 +4562,18 @@ GPT-6.1 Terra, GPT-6 Luna) and each tier resolves. The approved
 prompts are `role_prompts.py`, word for word, each split into its system
 prompt and its closing material, every `{...}` filled by `fill`.
 Models come from the four tiers (`model_tiers.py`, a code file: Fable /
-Astra, Opus / Sol, Sonnet / Terra, Haiku / Luna, one line a family): a
-Claude family is its alias, the latest; a Codex family the newest in the
-live `model/list` by the version in its name (`PINNED` names an older one
-in full). `pick` takes the role's brain from engines.json (the main
-brains' method, the override included) and its tier's model there, unless
-its entry names a model; the sweep (`sweep`) goes down the family newest
-to oldest, then up to the next model, its versions oldest to newest, and
-no further; none is `NoModel`, the job's Error. Claude's models are the tiers' families
+Astra, Opus / Sol, Sonnet / Terra, Haiku / Luna, one line a family; a tier
+is a level, see "Which engine each kind of agent goes on"): a Claude family
+is its alias, the latest; a Codex family the newest in the live
+`model/list` by the version in its name (`PINNED` names an older one in
+full; each brain's list read at most once a minute in a process,
+`listed_models`). `pick` takes the role's brain and level from engines.json
+(the stress switch included) and that level's newest model there; a model
+refused or missing is replaced in the approved order (`order`: the next
+stronger level on the same brain, the same level on the other brain, the
+next weaker level on the same brain); none at all is `NoModel`, the job's
+Error. `sweep` (a tier, then the next one up, on one brain) is kept only for
+Codex's fallback model. Claude's models are the tiers' families
 (Fable among them); Codex's fallback is the sweep's first for the
 default tier (`DEFAULT_TIER`, 3) over its live list
 (`codex_provider.fallback_model`), Codex's own default when it lists
@@ -4534,9 +4616,10 @@ No new npm or Python dependencies. When rendering arbitrary LLM and file content
   window with room for the answer, files grouped by type, folder and
   meaning, and the pages asked in parallel, one session a worker (marking,
   classification and the script's marking; see "A package's evidence")
-- `working_set.py` / `role_search.py` — What a swarm participant is
-  given of the evidence (always the prioritized working set, never the
-  files whole), and the author's batch search
+- `evidence_tiers.py` / `working_set.py` / `role_search.py` — The
+  evidence in tiers, in source order, and the tagged tools every swarm
+  participant reads it through; what a participant is given of it (High
+  and the map, never the files whole); and the author's batch search
   (see "A package's evidence")
 - `package_swarm.py` / `research_log.py` — The research and swarm steps:
   the author's research turn, the cooperative swarm's outline, fill and
@@ -4980,7 +5063,9 @@ or the section's own tool where one is named.
   `usage_poll` (starts and stops the poll at once). The brain and its model
   are the brains' cards (brains.json), read by `brains_settings` and changed
   by the acting `set_brain` through `server._change_brain`, the routes' own;
-  a run's model is the engine choice (engines.json).
+  each kind of agent's brain and level, and
+  the stress switch, are the engine choice (engines.json, `engine_settings`,
+  `set_engine_setting`).
 - Agents: `run_timeout_sec`, `run_idle_sec`, `skip_permissions` (passes
   `--dangerously-skip-permissions` to runs, which have no TTY),
   `steer_cancel_window`, `claude_config_dirs`, `codex_sessions_home`,

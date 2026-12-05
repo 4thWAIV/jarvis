@@ -14,6 +14,7 @@ for another turn, three turns for one refusal, so a cap of two failed a page
 that needed it (package-a64901a9b0a6's mark step).
 """
 import asyncio
+import dataclasses
 import json
 import stat
 import sys
@@ -27,10 +28,15 @@ from jarvis import (brain, brain_provider, claude_provider, model_tiers, role_mc
 FORM = {"type": "object", "properties": {"message": {"type": "string"}, "n": {"type": "integer"}},
         "required": ["message", "n"], "additionalProperties": False}
 ANSWER = roles.tool_name(roles.ANSWER_TOOL)
+# A long-lived role released to no tool of its own (Tim's reader before it
+# read the evidence through the tagged tools, 2026-12-02).
+LOCKED = dataclasses.replace(roles.role("tims_reader"), release=roles.LOCKDOWN)
+TAGGED = {roles.tool_name(t) for t in roles.EVIDENCE_TOOLS}
 
 
 def _config(tmp_path, role, **kw):
-    launch = roles.Launch(role=roles.role(role), mcp_config=tmp_path / "mcp.json",
+    role = role if isinstance(role, roles.Role) else roles.role(role)
+    launch = roles.Launch(role=role, mcp_config=tmp_path / "mcp.json",
                           reads=(tmp_path / "evidence",), **kw)
     return brain.BrainConfig(home=tmp_path, provider="anthropic", model="opus", effort="high",
                              role=launch)
@@ -44,7 +50,11 @@ def test_a_long_lived_claude_role_is_released_to_its_tools_and_the_answer_tool(t
     assert reader[reader.index("--tools") + 1] == "", "still no built-in tool"
     assert "--mcp-config" in reader
     allowed = reader[reader.index("--allowedTools") + 1:reader.index("--model")]
-    assert allowed == [ANSWER], "Tim's reader has no tool but the answer tool"
+    assert set(allowed) == TAGGED | {ANSWER}, \
+        "Tim's reader has the tagged evidence tools and the answer tool, no other"
+    locked = claude_provider.role_command(
+        "claude", _config(tmp_path, LOCKED, session_id="u", answer_form=tmp_path / "f"), "R")
+    assert locked[locked.index("--allowedTools") + 1:locked.index("--model")] == [ANSWER]
     editor = claude_provider.role_command(
         "claude", _config(tmp_path, "editor", session_id="u", answer_form=tmp_path / "f"), "R")
     allowed = editor[editor.index("--allowedTools") + 1:editor.index("--model")]
@@ -54,7 +64,7 @@ def test_a_long_lived_claude_role_is_released_to_its_tools_and_the_answer_tool(t
 def test_a_role_with_no_answer_form_gets_no_answer_tool(tmp_path):
     cmd = claude_provider.role_command("claude", _config(tmp_path, "editor", session_id="u"), "R")
     assert ANSWER not in cmd
-    reader = claude_provider.role_command("claude", _config(tmp_path, "tims_reader"), "R")
+    reader = claude_provider.role_command("claude", _config(tmp_path, LOCKED), "R")
     assert "--allowedTools" not in reader and "--mcp-config" not in reader
 
 
@@ -75,9 +85,11 @@ def server(tmp_path, monkeypatch):
 
 
 def test_the_server_offers_the_answer_tool_only_where_it_has_a_form_file(server, monkeypatch):
-    assert [s["name"] for s in role_mcp.tool_specs("tims_reader")] == [roles.ANSWER_TOOL]
+    assert [s["name"] for s in role_mcp.tool_specs("tims_reader")] == [
+        roles.ANSWER_TOOL, *roles.EVIDENCE_TOOLS]
     monkeypatch.setattr(role_mcp, "ANSWER_FORM", None)
-    assert role_mcp.tool_specs("tims_reader") == [], "a Codex role has no answer tool"
+    assert [s["name"] for s in role_mcp.tool_specs("tims_reader")] == list(
+        roles.EVIDENCE_TOOLS), "a Codex role has no answer tool"
 
 
 def test_the_server_checks_a_call_against_the_turn_s_form(server):
@@ -256,9 +268,13 @@ def test_the_session_launches_a_long_lived_claude_role_with_the_answer_tool(monk
 
 
 def test_codex_and_one_shot_roles_get_no_answer_tool(monkeypatch, tmp_path):
-    fake, chat = _chat(monkeypatch, tmp_path, "tims_reader", [], engine="codex")
+    fake, chat = _chat(monkeypatch, tmp_path, "tims_reader", [], engine="codex",
+                       role_spec=LOCKED)
     asyncio.run(chat.open())
     assert fake.configs[0].role.answer_form is None and fake.configs[0].role.mcp_config is None
+    fake, chat = _chat(monkeypatch, tmp_path, "tims_reader", [], engine="codex")
+    asyncio.run(chat.open())
+    assert fake.configs[0].role.answer_form is None, "its tagged tools' server, no answer tool"
     fake, chat = _chat(monkeypatch, tmp_path, "marking", [])
     asyncio.run(chat.open())
     assert fake.configs[0].role.answer_form is None

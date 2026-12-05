@@ -34,7 +34,7 @@ import { PROVIDERS } from "./providers";
 import { spokenAgo } from "./timeFormat";
 import { bind, bindingProps } from "./uiNavigation";
 import { useUiTarget } from "./uiRegistry";
-import { usageHistory, usageWeek, type UsageHistory, type UsagePoint, type UsageWeek } from "./usage";
+import { paceState, usageHistory, usageWeek, type UsageHistory, type UsagePoint, type UsageWeek } from "./usage";
 import { daysLeft, magnitude, resetDay, sign } from "./WeeklyUsage";
 
 type PartRef = (el: Element | null) => void;
@@ -138,7 +138,7 @@ function Reading({ history, week, current, partRef }: {
     : lastPoint ? { at: lastPoint.at, used: lastPoint.used! } : null;
   if (!reading) return <p className="usage-latest" data-measured="false" ref={partRef}>{t("main.usage.notMeasured")}</p>;
   const pace = ahead(reading.at, reading.used, week, history.week_sec);
-  const state = pace >= 0 ? "ahead" : "behind";
+  const state = paceState(pace);
   return (
     <p className="usage-latest" data-measured="true" ref={partRef}>
       <span className={`usage-left ${state}`}>
@@ -173,7 +173,7 @@ function Chart({ history, week, current, partRef }: {
   const xy = (at: number, used: number) => `${x(at).toFixed(1)},${y(used).toFixed(1)}`;
   const ideal = (at: number) => 100 * Math.min(Math.max((at - start) / span, 0), 1);
   const lastPoint = measured[measured.length - 1];
-  const state = lastPoint && ahead(lastPoint.at, lastPoint.used!, week, history.week_sec) < 0 ? "behind" : "ahead";
+  const state = lastPoint ? paceState(ahead(lastPoint.at, lastPoint.used!, week, history.week_sec)) : "ahead";
   const line = measured.map((p) => xy(p.at, p.used!)).join(" ");
   const days = Array.from({ length: 8 }, (_, i) => start + i * 86_400).filter((d) => d <= end);
 

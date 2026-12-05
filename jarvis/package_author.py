@@ -20,15 +20,21 @@ import re
 import sys
 import time
 import tempfile
+import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
 
 from jarvis import settings_service
-from jarvis import brain_provider, data_paths, engine_choice, session_skill
+from jarvis import brain_provider, data_paths, model_tiers, session_skill
 from jarvis.brain import BrainConfig
 from jarvis.decision_package import Refused
 
 ENGINES = brain_provider.ENGINES
+
+
+def _model_refused(error: str) -> bool:
+    from jarvis.sessions import model_refused
+    return model_refused(error)
 SKILL = data_paths.PACKAGE_DIR / "session_skills" / "human-package-author" / "SKILL.md"
 GUIDE = data_paths.SOURCE_ROOT / "docs" / "making-a-package.md"
 # The fresh author's first words: which skill it uses.
@@ -168,14 +174,15 @@ class FreshSession:
     author's own session (package_jobs: its sender answered its questions),
     never another's; `mcp_config` is the servers it may use (agent_mcp)."""
 
-    def __init__(self, folder: Path, choice: engine_choice.Choice, transcript: Path, *,
+    def __init__(self, folder: Path, choice: model_tiers.Pick, transcript: Path, *,
                  resume: str | None = None, mcp_config: Path | None = None):
         self.folder, self.choice, self.transcript = folder, choice, transcript
         self.identity: str | None = None
         self.model: str | None = None
         provider = brain_provider.provider(ENGINES[choice.engine])
         settings_service.load()     # this command's own process: his saved program paths
-        config = BrainConfig(home=folder, provider=provider.name, model=choice.model, effort=None,
+        config = BrainConfig(home=folder, provider=provider.name, model=choice.model or None,
+                             effort=None,
                              authoring=True, resume=resume, mcp_config=mcp_config,
                              warmup_timeout=60, turn_timeout=60,
                              claude_path=settings_service.value("claude_path") or None,
@@ -340,8 +347,10 @@ async def author(handoff: Path, engine: str, out: Path, *, source: Path | None =
     resuming = job.resuming if job is not None else None
     if resuming:
         # The same author goes on, on its own engine and in its own folder.
-        choice = engine_choice.Choice(resuming["author_engine"], resuming.get("author_model"),
-                                      "resumed")
+        model = resuming.get("author_model") or ""
+        choice = model_tiers.Pick(resuming["author_engine"], model,
+                                  model_tiers.tier_of(resuming["author_engine"], model) or 0,
+                                  "resumed", [model] if model else [])
         folder = Path(resuming["source_folder"])
         try:
             receipt = json.loads((folder / "author-receipt.json").read_text(encoding="utf-8"))
@@ -352,13 +361,17 @@ async def author(handoff: Path, engine: str, out: Path, *, source: Path | None =
     else:
         # The author goes on his setting for package authors (Settings, Brains):
         # the caller's own engine unless he chose otherwise, or a brain in token
-        # stress gives way (engine_choice).
-        choice = engine_choice.choose("package_author", requester=engine)
+        # stress gives way, at its level (engine_choice, model_tiers.pick).
+        try:
+            choice = model_tiers.pick("package_author", requester=engine)
+        except model_tiers.NoModel as e:
+            raise Refused([f"No model for the author: {e}"]) from None
         folder = out / "author"
         # A rerun must not accidentally deliver stale output from a failed author.
         folder.mkdir(parents=True, exist_ok=True)
         folder = Path(tempfile.mkdtemp(prefix="source-", dir=folder))
-        receipt = {"engine": choice.engine, "requester_engine": engine, "chosen_by": choice.why,
+        receipt = {"engine": choice.engine, "level": choice.tier, "requester_engine": engine,
+                   "chosen_by": choice.why,
                    "origin_session": session, "work": work,
                    "workflow": workflow, "handoff": str(handoff), "started_at": time.time(),
                    "source_folder": str(folder), "status": "started"}
@@ -446,14 +459,34 @@ async def author(handoff: Path, engine: str, out: Path, *, source: Path | None =
 
     try:
         mcp_config = agent_mcp_config(folder, session)
-        child = FreshSession(folder, choice, folder / "author-response.txt",
-                             resume=resuming["author_session"] if resuming else None,
-                             mcp_config=mcp_config)
-        if job is not None:
-            job.researching(folder=str(folder), author_engine=choice.engine,
-                            author_model=choice.model)
-        await watched(child.start(INSTRUCTIONS, resuming["message"] if resuming else prompt,
-                                  timeout))
+        # A model the brain refuses (its words say so; nothing is answered)
+        # is replaced in the approved order (model_tiers.order: the next
+        # stronger level, the other brain at this level, the next weaker
+        # level); a resumed author stays on its own model.
+        tries = [] if resuming else choice.candidates
+        while True:
+            child = FreshSession(folder, choice, folder / "author-response.txt",
+                                 resume=resuming["author_session"] if resuming else None,
+                                 mcp_config=mcp_config)
+            if job is not None:
+                job.researching(folder=str(folder), author_engine=choice.engine,
+                                author_model=choice.model)
+            try:
+                await watched(child.start(INSTRUCTIONS,
+                                          resuming["message"] if resuming else prompt, timeout))
+                break
+            except OSError as error:
+                tries = tries[1:]
+                if not tries or not _model_refused(str(error)):
+                    raise
+                receipt.setdefault("refused", []).append(
+                    {"engine": choice.engine, "model": choice.model, "error": str(error)})
+                await child.close()
+                child = None
+                took = tries[0]
+                choice = dataclasses.replace(choice, engine=took.engine, model=took.model,
+                                             tier=took.tier)
+                receipt.update(engine=choice.engine, level=choice.tier)
         receipt["author_session"], receipt["model"] = child.identity, child.model
         if not child.identity or child.identity == session:
             raise OSError("Author did not report a distinct fresh session identity.")

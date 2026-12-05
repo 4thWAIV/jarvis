@@ -142,7 +142,7 @@ def test_dotenv_is_copied_once_into_settings_and_never_into_the_environment(monk
     assert settings_service.value("fish_api_key") == "fishkey1"
     assert settings_service.value("knowledge_enabled") is False
     assert brains_config.load()["default"] == "openai"
-    assert engine_choice.view()["kinds"]["run"]["model"] == "opus"
+    assert engine_choice.view()["kinds"]["run"] == {"provider": "claude", "level": 2}   # opus
     assert "JARVIS_TEST_UNKNOWN" not in os.environ and "USER_NAME" not in os.environ
     copied = settings_import.imported()["copied"]
     assert "USER_NAME" in copied and "JARVIS_TEST_UNKNOWN" not in copied

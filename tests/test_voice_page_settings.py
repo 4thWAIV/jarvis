@@ -84,12 +84,23 @@ class _Server:
         self.language, self.spanish_installed = "en", False
         # Laid over the start file's own view (start_settings.status): a trial, a going back.
         self.start: dict = {}
-        self.engines = {"kinds": {"package_author": {"pick": "requester"},
-                                  "run": {"pick": "fixed", "engine": "claude", "model": None},
-                                  "build": {"pick": "fixed", "engine": "claude", "model": None},
-                                  "agent_package": {"pick": "fixed", "engine": "claude",
-                                                    "model": None}},
-                        "kinds_order": ["package_author", "run", "build", "agent_package"],
+        self.engines = {"kinds": {"package_author": {"provider": "requester", "level": "default"},
+                                  "run": {"provider": "claude", "level": "default"},
+                                  "build": {"provider": "claude", "level": "default"},
+                                  "agent_package": {"provider": "claude", "level": "default"},
+                                  "owners": {"provider": "other_than_author",
+                                             "level": "default"}},
+                        "kinds_order": ["package_author", "run", "build", "agent_package",
+                                        "owners"],
+                        "default_levels": {"package_author": 2, "run": 3, "build": 3,
+                                           "agent_package": 3, "owners": 3},
+                        "now": {"package_author": {"engine": "claude", "level": 2,
+                                                   "why": "requester"},
+                                "run": {"engine": "codex", "level": 3, "why": "override"},
+                                "build": {"engine": "claude", "level": 3, "why": "claude"},
+                                "agent_package": {"engine": "claude", "level": 3, "why": "claude"},
+                                "owners": {"engine": "codex", "level": 3,
+                                           "why": "other_than_author"}},
                         "override_stressed": False, "least_stressed": "codex",
                         "engines": [{"engine": "claude", "provider": "anthropic", "ahead": -20.0,
                                      "stressed": True},
@@ -204,7 +215,8 @@ class _Server:
                     self.engines["override_stressed"] = body["override_stressed"]
                 else:
                     setting = dict(body)
-                    self.engines["kinds"][setting.pop("kind")] = setting
+                    kind = setting.pop("kind")
+                    self.engines["kinds"][kind] = {**self.engines["kinds"][kind], **setting}
             await route.fulfill(status=200, content_type="application/json",
                                 body=json.dumps(self.engines))
 
@@ -456,28 +468,44 @@ async def test_codex_is_added_signed_in_from_the_page_and_chosen_to_start_with(p
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_each_kind_of_agent_has_its_engine_and_the_override(page_playwright, page_url):
+async def test_each_kind_of_agent_has_its_brain_level_and_the_switch(page_playwright, page_url):
+    """The approved picture (model-selection/settings-mockup.html): a table of
+    each kind's brain, level and what runs right now, by brain and level and
+    never a model's name; the owners alone offer the other brain from the
+    author's; one switch."""
     server = _Server(codex_added=True, codex_signed_in=True)
     async with page_playwright as p:
         browser, page = await _open(p, page_url, server)
         await _open_settings(page)
         runs = page.locator("#engine-run")
         await runs.wait_for()
-        assert await runs.input_value() == "fixed:claude:"
+        assert await runs.input_value() == "claude"
         assert await page.locator("#engine-package_author").input_value() == "requester"
-        await runs.select_option("fixed:codex:other-model")
-        assert await until_async(lambda: ("engines", {"kind": "run", "pick": "fixed",
-                                                      "engine": "codex", "model": "other-model"})
+        owners = await page.locator("#engine-owners option").evaluate_all(
+            "os => os.map(o => o.value)")
+        assert owners == ["other_than_author", "requester", "claude", "codex", "least_stress"]
+        assert "other_than_author" not in await runs.locator("option").evaluate_all(
+            "os => os.map(o => o.value)")
+        levels = page.locator(".engine-table tbody tr").nth(0).locator("select").nth(1)
+        assert await levels.locator("option").first.text_content() == "Default (level 2)"
+        await runs.select_option("codex")
+        assert await until_async(lambda: ("engines", {"kind": "run", "provider": "codex"})
                                  in server.posts), server.posts
-        await page.locator("#engine-build").select_option("least_stress")
-        assert await until_async(lambda: ("engines", {"kind": "build", "pick": "least_stress"})
+        await page.locator(".engine-table tbody tr", has=runs).locator("select").nth(1) \
+            .select_option("1")
+        assert await until_async(lambda: ("engines", {"kind": "run", "level": 1})
                                  in server.posts), server.posts
-        await page.locator("#engine-override").click()          # checked once the server takes it
+        await page.locator("#engine-override").click()
         assert await until_async(lambda: ("engines", {"override_stressed": True})
                                  in server.posts), server.posts
-        hint = await page.locator(".brain-engines .settings-hint").text_content()
-        assert "Claude: -20.0 against its pace this week, in token stress." in hint
-        assert "OpenAI (Codex): +12.5 against its pace this week." in hint
+        table = await page.locator(".engine-table").text_content()
+        assert "OpenAI (Codex) · level 3" in table and "moved" in table
+        assert "the other brain from the author's (Claude)" in table
+        for family in ("Fable", "Opus", "Sonnet", "Haiku", "Astra", "Sol", "Terra", "Luna",
+                       "gpt-"):
+            assert family not in table, family
+        paces = await page.locator(".engine-paces").text_content()
+        assert "-20.0" in paces and "+12.5" in paces
         await browser.close()
 
 

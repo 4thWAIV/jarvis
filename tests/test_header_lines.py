@@ -514,16 +514,30 @@ EXEMPT = {
         "it writes the summaries of what was looked up for a Work item into its research file, "
         "data/work/<id>/research/summaries.md, indexed as material, as markdown writes queries.md; "
         "never a brain header, never said"),
-    "working_set._sentences": (
-        "it reads the mark step's own marks of one evidence file (each sentence's or fact's id, "
-        "words, position and scores) into the material a package role session is given, inside "
-        "its tagged items; never a brain header, never said"),
+    "working_set.line": (
+        "it gives one marked sentence or fact of the package's evidence (its id, the program's "
+        "short mark and its words) inside the tagged material a package role session is given; "
+        "never a brain header, never said"),
+    "working_set.map_text": (
+        "it builds the map of a package's evidence (each stored file's name, type, size, state, "
+        "summary line and tier counts) inside tagged elements of a package role session's "
+        "material; never a brain header, never said"),
+    "evidence_tiers._items_of": (
+        "it reads the mark step's own marks of one evidence file (ids, words, positions and "
+        "scores) into the items a package role session reads through its tagged tools; never a "
+        "brain header, never said"),
+    "evidence_tiers.tagged": (
+        "it gives a labelled evidence file to a package role session on its own tool server, "
+        "each marked item inside a tagged element with its tier, labels, scores and state; never "
+        "a brain header, never said"),
+    "evidence_tiers.call": (
+        "the tagged evidence tools on a package role's own tool server: the items it gives are "
+        "JSON for that role session alone; never a brain header, never said"),
     "working_set.build": (
-        "it builds what a package role session is given of the evidence: the working set "
-        "of its files (the sentences bearing on the questions, with the program's short marks), "
-        "the contents and the "
-        "search hits, all inside tagged items of that session's material; never a brain header, "
-        "never said"),
+        "it builds what a package role session is given of the evidence: the legend, the map, "
+        "its share's High items in source order with the program's short marks, and the search "
+        "hits, all inside tagged items of that session's material; never a brain header, never "
+        "said"),
     "role_search.run": (
         "the author's batch search on its own tool server: what the engine found is given back "
         "to that role session as its tool's answer, short, and kept in the run's search log; "
@@ -1771,6 +1785,19 @@ EXEMPT = {
         "it reads his own engine settings (engines.json, written only by the "
         "Settings route and the brain's set_engine_setting from fixed choices); "
         "its refusal names an engine the caller gave, never a session field"),
+    "engine_choice.set_kind": (
+        "it checks his kind, brain and level against fixed lists (KINDS, "
+        "PROVIDERS, LEVELS); a refusal repeats the value it was given only as "
+        "the caller's own argument, returned to the page or the brain that "
+        "sent it, never spoken or put in a header"),
+    "engine_choice.migrate": (
+        "it moves his own engines.json to levels once; the only words it "
+        "builds are a log line naming a kind and the model his file held, "
+        "written to the server's log, never to a header, the brain or the voice"),
+    "run_executor._refused": (
+        "it only tests a run's own result text and the child's stderr for the "
+        "brain's words of a refused model (sessions.model_refused) and returns "
+        "True or False; it builds no sentence"),
     "server._engine_for": (
         "it reads the brain's own `engine` and `model` arguments, mapped to "
         "fixed engine names and the checked model shapes of `_normalise_model` "

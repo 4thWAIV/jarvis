@@ -285,3 +285,16 @@ async def test_each_figure_has_a_half_size_percent_and_the_sign_on_its_left(page
     assert left["sign"] is None, got
     text, off_size, gap, top = ahead["sign"]
     assert text == "-" and off_size < 0.5 and 0 <= gap < 3 and top < 0.5, got
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("ahead, colour, gap", [
+    (-1.9, "rgb(250, 204, 21)", "rgb(234, 179, 8)"),     # just under the line: yellow, not red
+    (3.9, "rgb(250, 204, 21)", "rgb(234, 179, 8)"),      # just ahead: still yellow
+    (-2.0, "rgb(248, 113, 113)", "rgb(239, 68, 68)"),    # -2: red
+    (4.0, "rgb(74, 222, 128)", "rgb(34, 197, 94)"),      # +4: green
+])
+async def test_from_minus_two_to_plus_four_is_yellow(page_playwright, page_url, ahead, colour, gap):
+    shown = await _shown(page_playwright, page_url, _week(ahead, 50.0 - ahead))
+    assert shown["colour"] == shown["leftColour"] == colour
+    assert shown["gapFill"] == gap

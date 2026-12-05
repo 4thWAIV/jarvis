@@ -27,6 +27,7 @@ import type { TargetRef } from "./uiContract";
 import { useUiTarget } from "./uiRegistry";
 import { targetProblem } from "./uiValidate";
 import { bind, bindingProps, runBinding } from "./uiNavigation";
+import { paceState, type PaceState } from "./usage";
 
 /** What makes a box open its own brain's usage history: a click, or Enter
  *  or Space. Nothing while the box's brain is not known yet. */
@@ -162,7 +163,7 @@ export function WeeklyUsage({ provider, role }: { provider?: string;
   }
 
   const ahead = week.ahead!;
-  const good = ahead >= 0;
+  const state = paceState(ahead);
   const left = Math.max(0, 100 - week.used!);
   return (
     <section className={box} data-provider={provider} ref={ui.whole}
@@ -174,7 +175,7 @@ export function WeeklyUsage({ provider, role }: { provider?: string;
       <div className="account-rows">
         <div className="account-row available" ref={ui.part("remaining")}>
           <WorkerTotal provider={provider ?? week?.provider?.service} compact />
-          <span className={`weekly-left ${good ? "ahead" : "behind"}`}>
+          <span className={`weekly-left ${state}`}>
             <span className="weekly-group">
               <span className="weekly-figure">{Math.round(left)}</span>
               <Percent />
@@ -183,7 +184,7 @@ export function WeeklyUsage({ provider, role }: { provider?: string;
         </div>
         <div className="account-row pace" ref={ui.part("pace")}>
           <Provider provider={week.provider} partRef={ui.part("name")} />
-          <div className={`weekly-ahead ${good ? "ahead" : "behind"}`}>
+          <div className={`weekly-ahead ${state}`}>
             <span className="weekly-group">
               <span className={`weekly-sign ${sign(ahead) === "+" ? "plus" : "minus"}`}>{sign(ahead)}</span>
               <span className="weekly-figure">{magnitude(ahead)}</span>
@@ -192,7 +193,7 @@ export function WeeklyUsage({ provider, role }: { provider?: string;
           </div>
         </div>
       </div>
-      <BurnDown week={week} good={good} partRef={ui.part("reset")} />
+      <BurnDown week={week} state={state} partRef={ui.part("reset")} />
     </section>
   );
 }
@@ -244,13 +245,12 @@ export function resetDay(at: number): string {
 }
 
 /** The burn-down with the days left above it and the reset day below it. */
-function BurnDown({ week, good, partRef }: { week: Week; good: boolean; partRef: PartRef }) {
+function BurnDown({ week, state, partRef }: { week: Week; state: PaceState; partRef: PartRef }) {
   useT();   // drawn again in a new language: daysLeft and resetDay say it in the one in force
-  const state = good ? "ahead" : "behind";
   return (
     <div className="weekly-burn" ref={partRef}>
       <span className={`weekly-days ${state}`}>{daysLeft(week.resets_at!)}</span>
-      <Chart week={week} good={good} />
+      <Chart week={week} state={state} />
       <span className={`weekly-reset ${state}`}>{resetDay(week.resets_at!)}</span>
     </div>
   );
@@ -258,7 +258,7 @@ function BurnDown({ week, good, partRef }: { week: Week; good: boolean; partRef:
 
 /** Remaining (100% down to 0%) across the week: the straight line, and the
  *  readings so far. */
-function Chart({ week, good }: { week: Week; good: boolean }) {
+function Chart({ week, state }: { week: Week; state: PaceState }) {
   const tr = useT();
   const W = 280, H = 40;
   const start = week.week_start!, end = week.resets_at!;
@@ -271,7 +271,6 @@ function Chart({ week, good }: { week: Week; good: boolean }) {
   // straight line's y at any x is x * H / W.
   const lastX = x(readings[readings.length - 1].at);
   const gap = `${path} ${lastX.toFixed(1)},${(lastX * H / W).toFixed(1)}`;
-  const state = good ? "ahead" : "behind";
   return (
     <svg className="weekly-chart" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none"
          aria-label={tr("left.usage.burnDown")}>

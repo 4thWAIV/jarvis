@@ -4005,32 +4005,27 @@ async def api_brain_start():
 
 async def _change_engine_setting(change: dict) -> dict:
     """One change to the engine settings, from the page or the brain:
-    `{"kind", "pick", "engine"?, "model"?}`, `{"override_stressed"}` or
-    `{"owners_other_brain"}`.
-    A model is checked against its brain's own list. Raises
-    engine_choice.Refused."""
+    `{"kind", "provider"?, "level"?}` (a kind's brain, its level, or both;
+    the one not given stays as it was) or `{"override_stressed"}`, the
+    stress switch. Raises engine_choice.Refused."""
     if "override_stressed" in change:
         await asyncio.to_thread(engine_choice.set_override, _truthy(change["override_stressed"]))
-    elif "owners_other_brain" in change:
-        await asyncio.to_thread(engine_choice.set_owners_other_brain,
-                                _truthy(change["owners_other_brain"]))
     else:
-        engine = change.get("engine") or None
-        model = str(change.get("model") or "").strip() or None
-        models = None
-        if model and engine in engine_choice.ENGINES:
-            models = await asyncio.to_thread(
-                brain_provider.provider(engine_choice.ENGINES[engine]).models)
-        await asyncio.to_thread(engine_choice.set_kind, str(change.get("kind") or ""),
-                                str(change.get("pick") or ""), engine, model, models)
-    return await asyncio.to_thread(engine_choice.view)
+        provider = change.get("provider")
+        level = change.get("level")
+        await asyncio.to_thread(
+            engine_choice.set_kind, str(change.get("kind") or ""),
+            str(provider).strip().lower() if provider not in (None, "") else None,
+            str(level).strip().lower() if level not in (None, "") else None)
+    return await asyncio.to_thread(engine_choice.view, _brain_engine())
 
 
 @app.get("/api/settings/engines")
 async def api_engine_settings():
-    """Each kind of agent's engine setting, the override, and every brain's
-    plus/minus this week (engine_choice.view)."""
-    return await asyncio.to_thread(engine_choice.view)
+    """Each kind of agent's brain and level, its Default, what it runs on
+    now, the stress switch, and every brain's plus/minus this week
+    (engine_choice.view)."""
+    return await asyncio.to_thread(engine_choice.view, _brain_engine())
 
 
 @app.post("/api/settings/engines")
@@ -4117,6 +4112,12 @@ class RunRequest(BaseModel):
     project_name: str = ""
     resume_from: str | None = None
     timeout_sec: float = 0
+    # What the caller named for this one run, a preference as the brain's
+    # spawn_run takes it (`_engine_for`: the stress switch may still move
+    # it, keeping its level); with neither, Settings, Brains' brain and
+    # level for agent runs (engine_choice, kind "run") decide.
+    engine: str = ""
+    model: str = ""
 
 
 @app.get("/api/runs/stats")
@@ -9792,7 +9793,7 @@ async def tool_run_package_agent(args: dict) -> str:
     package, problem = _package_or_problem(args, work_packages.AGENT)
     if package is None:
         return f"{problem} Nothing was started."
-    choice, problem = _engine_for("agent_package", args)
+    choice, problem = await _engine_for("agent_package", args)
     if choice is None:
         return problem
     if run_executor_instance is None:
@@ -9817,8 +9818,7 @@ async def tool_run_package_agent(args: dict) -> str:
     try:
         run_id = await run_executor_instance.spawn(
             compose_run_prompt(brief + _handed_text(handed)), package.id, str(package.folder),
-            "voice", package_id=package.id, **_on_engine(choice.engine),
-            **({"model": choice.model} if choice.model else {}))
+            "voice", package_id=package.id, **_on_choice(choice))
     except Exception as e:
         log.error(f"run_package_agent failed for {package.id}: {e}", exc_info=True)
         return f"I couldn't start {package.id}, sir."
@@ -12655,28 +12655,42 @@ def _brain_engine() -> str:
     return brain_provider.ENGINE_OF.get(getattr(provider, "name", ""), "claude")
 
 
-def _engine_for(kind: str, args: dict) -> tuple[Optional[engine_choice.Choice], str]:
-    """The engine and model one agent of `kind` goes on: what he named for
-    it (`engine`, or a model that names its engine: "opus" is Claude's,
-    "gpt-..." Codex's), else his setting for the kind (engine_choice), the
-    brain asking being the requester. (the choice, "") or (None, why not)."""
+async def _engine_for(kind: str, args: dict) -> tuple[Optional[model_tiers.Pick], str]:
+    """The brain, level and model one agent of `kind` goes on (approved
+    2026-12-03): what he named for it (`engine`; a model that names its
+    engine: "opus" is Claude's at level 2, "gpt-..." Codex's; a Codex
+    family said by name, "Sol", is Codex at its level), else his setting
+    for the kind (engine_choice), the brain asking being the requester; the
+    stress switch moving it off a brain behind its pace, keeping the level;
+    the level made the newest model of its family on that brain
+    (model_tiers.pick; its later models are found if the brain refuses it).
+    Off the loop: a brain's list may start its app server. (the pick, "")
+    or (None, why not)."""
     named = " ".join(str(args.get("engine") or "").split()).lower()
     engine = _ENGINE_WORDS.get(named) if named else None
     if named and engine is None:
         return None, "Claude or Codex, sir?"
     words = str(args.get("model") or "")
     claude, codex = _normalise_model(words), _codex_model(words)
+    family = " ".join(words.split()).lower()
+    level = model_tiers.FAMILY_TIER["codex"].get(family) if not (claude or codex) else None
+    if level and engine in (None, "codex"):
+        engine = "codex"
+    else:
+        level = None
     if engine is None and (claude or codex):
         engine = "claude" if claude else "codex"
     model = claude if engine == "claude" else codex if engine == "codex" else None
     try:
-        return engine_choice.choose(kind, engine=engine, model=model,
-                                    requester=_brain_engine()), ""
+        return await asyncio.to_thread(model_tiers.pick, kind, engine=engine, model=model,
+                                       level=level, requester=_brain_engine(), lazy=True), ""
     except engine_choice.Refused as e:
         return None, f"{e}, sir."
+    except model_tiers.NoModel as e:
+        return None, f"There is no model to run it on, sir: {e}."
 
 
-def _engine_said(choice: engine_choice.Choice) -> str:
+def _engine_said(choice: model_tiers.Pick) -> str:
     """" on Codex", and why when his setting moved it; nothing for Claude
     as he set it, so a Claude run is said as before."""
     if choice.why == "override":
@@ -12717,7 +12731,7 @@ def _last_run_to_resume(project_name: str, project_path: str,
 async def _spawn_placed(prompt: str, name: str, path: str, folder_id: Optional[str],
                         binding: Optional[dict], origin: str, *, model: Optional[str] = None,
                         resume_from: Optional[str] = None, with_context: bool = True,
-                        engine: Optional[str] = None) -> str:
+                        engine: Optional[str] = None, level: Optional[int] = None) -> str:
     """Start a run already placed (where, and for which project and work):
     the brain's spawn_run and the Work view's Start an agent here alike.
     The user's own words, framed for a process nobody can answer (see
@@ -12733,7 +12747,8 @@ async def _spawn_placed(prompt: str, name: str, path: str, folder_id: Optional[s
             context = ""
     run_id = await run_executor_instance.spawn(
         compose_run_prompt(prompt, context), name, path, origin, resume_from=resume_from,
-        model=model, folder_id=folder_id, **_bound(binding), **_on_engine(engine))
+        model=model, folder_id=folder_id, **_bound(binding), **_on_engine(engine),
+        **({"level": level} if level is not None else {}))
     # "cancel that" and "how's it going" have to work: nobody can say a UUID
     # out loud, so the run JARVIS just started is remembered as the referent
     # for a back-reference. Same idea as `last_mentioned_session`.
@@ -12770,7 +12785,7 @@ async def tool_spawn_run(args: dict) -> str:
                 "Which should it run in?")
     if not (reference or in_folder or by_record):
         return "Which project should I start that in, sir?"
-    choice, problem = _engine_for("run", args)
+    choice, problem = await _engine_for("run", args)
     if choice is None:
         return problem
     model = choice.model
@@ -12823,7 +12838,7 @@ async def tool_spawn_run(args: dict) -> str:
         run_id = await _spawn_placed(prompt + _handed_text(handed), name, path, folder_id, binding,
                                      "voice", model=model, resume_from=resume_from,
                                      with_context=args.get("context", True) is not False,
-                                     engine=choice.engine)
+                                     engine=choice.engine, level=choice.tier)
     except Exception as e:
         log.error(f"spawn_run failed for {name}: {e}", exc_info=True)
         return f"I couldn't start that in {name}, sir."
@@ -13338,24 +13353,32 @@ _KIND_SAID = {"package_author": "The package author", "run": "Agent runs",
               "summarization": "Summarization"}
 
 
+_PROVIDER_SAID = {"requester": "the same brain as the asker", "claude": "Claude",
+                  "codex": "Codex", "least_stress": "whichever brain is least in token stress",
+                  "other_than_author": "the other brain from the author's"}
+
+
 def _engine_settings_said(view: dict) -> str:
-    """The settings as the brain reads them: JARVIS's own words and numbers."""
+    """The settings as the brain reads them: JARVIS's own words and numbers.
+    Each level's model family on the brain it runs on now is named for the
+    brain alone (Settings shows no model names)."""
     lines = []
     for kind in engine_choice.KINDS:
-        setting = view["kinds"][kind]
-        if setting["pick"] == "requester":
-            how = "the same engine as the agent asking"
-        elif setting["pick"] == "least_stress":
-            how = "whichever brain is least in token stress"
-        else:
-            how = (f"{ENGINE_SAID[setting['engine']]}, "
-                   + (setting["model"] or "its default model"))
-        lines.append(f"{_KIND_SAID[kind]}: {how}.")
-    lines.append("Override when the chosen brain is in token stress: "
+        setting, now = view["kinds"][kind], view["now"][kind]
+        default = view["default_levels"][kind]
+        level = (f"Default, which is level {default}" if setting["level"] == "default"
+                 else f"level {setting['level']}")
+        family = model_tiers.family_of(now["engine"], now["level"]).capitalize()
+        lines.append(f"{_KIND_SAID[kind]}: {_PROVIDER_SAID[setting['provider']]}, {level}; "
+                     f"now {ENGINE_SAID[now['engine']]} at level {now['level']} "
+                     f"(the newest {family})"
+                     + (", moved off a brain in token stress" if now["why"] == "override" else "")
+                     + ".")
+    lines.append("Move off a brain in token stress (the level is kept): "
                  + ("on." if view["override_stressed"] else "off."))
-    lines.append("Owners on the other brain from the author's: "
-                 + ("on" if view["owners_other_brain"] else "off")
-                 + ("" if len(view["engines"]) > 1 else ", ignored with only one brain") + ".")
+    if len(view["engines"]) < 2:
+        lines.append("With only one brain, the owners' other brain from the author's is that "
+                     "brain.")
     for e in view["engines"]:
         ahead = e["ahead"]
         lines.append(f"{ENGINE_SAID[e['engine']]} this week: "
@@ -13368,13 +13391,14 @@ def _engine_settings_said(view: dict) -> str:
 
 
 async def tool_engine_settings(args: dict) -> str:
-    """Settings, Brains: which engine each kind of agent goes on."""
-    return _engine_settings_said(await asyncio.to_thread(engine_choice.view))
+    """Settings, Brains: which brain and level each kind of agent goes on."""
+    return _engine_settings_said(await asyncio.to_thread(engine_choice.view, _brain_engine()))
 
 
 async def tool_set_engine_setting(args: dict) -> str:
-    """Change one kind's engine setting, or the override, as the page's
-    route does. An ACTING tool: it changes a setting; it starts nothing."""
+    """Change one kind's brain, its level, or both, or the stress switch,
+    as the page's route does. An ACTING tool: it changes a setting; it
+    starts nothing."""
     try:
         view = await _change_engine_setting(args)
     except engine_choice.Refused as e:
@@ -16334,7 +16358,8 @@ async def tool_start_build(args: dict) -> str:
       design survives a compaction, a replaced session, and JARVIS's own
       context rotation — the artifact is the point;
     * the model is never asked for. The user has ordered JARVIS to stop asking,
-      so an absent model is Sonnet; Opus only when the caller passes it.
+      so an absent model is his setting for builds (its brain and level);
+      another only when the caller passes it.
 
     Not time-boxed: `timeout_sec` stays 0. Runtime was never the constraint.
     """
@@ -16345,12 +16370,12 @@ async def tool_start_build(args: dict) -> str:
     if not reference:
         return "Which project should I build that in, sir?"
 
-    # Its engine: what he named, else his setting for builds. On Claude, no
-    # model, or one that is nothing like a model, is Sonnet — never a question.
-    choice, problem = _engine_for("build", args)
+    # Its brain and level: what he named, else his setting for builds, the
+    # level made its newest model (model_tiers) — never a question.
+    choice, problem = await _engine_for("build", args)
     if choice is None:
         return problem
-    model = choice.model or ("sonnet" if choice.engine == "claude" else None)
+    model = choice.model
 
     name, path, problem = _resolve_project_or_explain(reference)
     if problem:
@@ -16391,7 +16416,7 @@ async def tool_start_build(args: dict) -> str:
 
     try:
         run_id = await run_executor_instance.spawn(composed, name, path, "voice",
-                                                   model=model, **_on_engine(choice.engine))
+                                                   **_on_choice(choice))
     except Exception as e:
         log.error(f"start_build failed for {name}: {e}", exc_info=True)
         return (f"I couldn't start the build in {name}, sir — the spec is "
@@ -18280,9 +18305,14 @@ async def api_create_run(req: RunRequest):
         return JSONResponse(
             status_code=400,
             content={"error": "project_name must be an ordinary name"})
+    # The engine and model: the same choice the brain's spawn_run makes,
+    # by the same function.
+    choice, problem = await _engine_for("run", {"engine": req.engine, "model": req.model})
+    if choice is None:
+        return JSONResponse(status_code=400, content={"error": problem})
     run_id = await run_executor_instance.spawn(
         req.prompt, name, req.project_path, "api",
-        resume_from=req.resume_from, timeout_sec=req.timeout_sec)
+        resume_from=req.resume_from, timeout_sec=req.timeout_sec, **_on_choice(choice))
     return {"run_id": run_id, "status": "spawned"}
 
 
@@ -18321,6 +18351,13 @@ def _on_engine(engine: Optional[str]) -> dict:
     return {"engine": engine} if engine and engine != "claude" else {}
 
 
+def _on_choice(choice: model_tiers.Pick) -> dict:
+    """A pick (`_engine_for`) as `spawn`'s keywords: its engine as
+    `_on_engine` gives it, its model, and the level it was chosen at, which
+    a refused model's replacement and a retry start from."""
+    return {**_on_engine(choice.engine), "model": choice.model, "level": choice.tier}
+
+
 async def _retry_run(original: dict, origin: str) -> tuple[Optional[str], Optional[str]]:
     """Run a finished run's prompt again, resuming from it, for the page's
     retry route and the brain's `retry_run` alike: (the new run's id, None),
@@ -18346,13 +18383,43 @@ async def _retry_run(original: dict, origin: str) -> tuple[Optional[str], Option
         if problem:
             return None, problem
     # The same engine it ran on: a run is picked up where it left off,
-    # which only its own engine can do.
+    # which only its own engine can do; and the model and level it ran on
+    # (as it recorded them), never Settings' choice of now. When that exact
+    # model is gone, the approved order from its own brain and level
+    # (model_tiers.order) gives the one it starts on.
+    engine, model, level, problem = await asyncio.to_thread(_retry_model, original)
+    if problem:
+        return None, problem
     new_id = await run_executor_instance.spawn(
         original["prompt"], original["project_name"], path, origin,
-        resume_from=original["id"], folder_id=folder_id,
+        resume_from=original["id"] if engine == (original.get("engine") or "claude") else None,
+        folder_id=folder_id, model=model, level=level,
         package_id=original.get("package_id"), **_bound(binding),
-        **_on_engine(original.get("engine")))
+        **_on_engine(engine))
     return new_id, None
+
+
+def _retry_model(original: dict) -> tuple[str, Optional[str], int, Optional[str]]:
+    """A retry's brain, model and level (approved 2026-12-03): its own
+    run's brain and level, on the exact model it ran on while its brain
+    still offers it, unless the stress switch moves it to the calmer brain
+    at the same level; when that model is gone, the first of the approved
+    order from that brain and level. (engine, model, level, None) or with
+    why not. On a worker thread: a brain's list may start its app server."""
+    engine = original.get("engine") or "claude"
+    model = original.get("requested_model") or None
+    level = original.get("level") or (model_tiers.tier_of(engine, model) if model else None) \
+        or engine_choice.DEFAULT_LEVEL["run"]
+    # The stress switch moves a retry too, keeping its level (approved
+    # 2026-12-03): on the calmer brain it takes that level's newest model.
+    calmer = engine_choice.moved_by_stress(engine)
+    if calmer:
+        engine, model = calmer, None
+    took = model_tiers.replacement(engine, int(level), (), other=engine_choice.other_engine(engine),
+                                   model=model)
+    if took is None:
+        return engine, None, int(level), "There is no model left to run it again on, sir."
+    return took.engine, took.model, took.tier, None
 
 
 @app.post("/api/runs/{run_id}/retry")

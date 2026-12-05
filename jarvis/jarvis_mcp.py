@@ -624,8 +624,8 @@ TOOL_SPECS = [
             "available, never a session history or notes folder. "
             "Write the prompt as a complete instruction: the run "
             "is unattended and cannot ask a follow-up. NEVER ASK WHICH MODEL OR "
-            "ENGINE: omit both and his setting for agent runs decides (Claude on "
-            "Sonnet unless he set otherwise); pass a model only if the user named "
+            "ENGINE: omit both and his setting for agent runs decides (its brain "
+            "and level); pass a model only if the user named "
             "it, or Opus with a short reason stated up front. Returns as soon as the run has started; the user is "
             "told when it finishes."),
         "inputSchema": {
@@ -669,7 +669,7 @@ TOOL_SPECS = [
                                           "WHENEVER the user names one ('opus', "
                                           "'opus 5', 'sonnet'); say it back as "
                                           "you heard it and it is normalised "
-                                          "for you. Omit it for Sonnet, "
+                                          "for you. Omit it for his setting, "
                                           "never ask.")},
                 "engine": _ENGINE_PROPERTY,
                 "resume": {"type": "boolean",
@@ -706,7 +706,7 @@ TOOL_SPECS = [
             "explicitly out of scope, and which of two or three approaches he "
             "wants. THEN confirm, and only then call this. "
             "NEVER ASK WHICH MODEL OR ENGINE: omit both and his setting for "
-            "builds decides (Claude on Sonnet unless he set otherwise). Pass "
+            "builds decides (its brain and level). Pass "
             "Opus only with a short reason stated up front, or the model or "
             "engine the user named. "
             "`spec` is everything the two of you settled, written out properly — "
@@ -2372,13 +2372,16 @@ TOOL_SPECS = [
     {
         "name": "engine_settings",
         "description": (
-            "Settings, Brains: which engine and model each kind of agent JARVIS starts goes on "
+            "Settings, Brains: which brain and level each kind of agent JARVIS starts goes on "
             "(the package author, agent runs, builds, agent packages, and a package's editor, "
-            "owners, reader for Tim, retrieval, marking, classification and "
-            "extraction): a brain and model, the same as the agent asking, or the least in "
-            "token stress; whether a brain in token stress is overridden; whether the owners "
-            "run on the other brain from the author's; and each brain's plus or minus against "
-            "its pace this week (token stress is below zero)."),
+            "owners, reader for Tim, retrieval, marking, classification, extraction and "
+            "summarization): its brain (the same as the asker, Claude, Codex, the least in "
+            "token stress, or for the owners the other brain from the author's), its level "
+            "(Default, which names its number, or 1, the strongest, to 4), what it runs on "
+            "now with the newest model family at that level (for you; Settings shows no model "
+            "names), whether an agent moves off a brain in token stress keeping its level, "
+            "and each brain's plus or minus against its pace this week (token stress is below "
+            "zero)."),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -2410,9 +2413,11 @@ TOOL_SPECS = [
     {
         "name": "set_engine_setting",
         "description": (
-            "Change one kind of agent's engine setting, the override, or whether the owners "
-            "run on the other brain, only when he asks. It starts nothing; it applies to the "
-            "next agent of that kind."),
+            "Change one kind of agent's brain, its level, or both, or the switch that moves an "
+            "agent off a brain in token stress, only when he asks. It starts nothing; it "
+            "applies to the next agent of that kind. A level is a strength, never a model: "
+            "JARVIS runs the newest model of that level on that brain. The switch wins over a "
+            "brain or model named for one agent and keeps the level."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2420,23 +2425,23 @@ TOOL_SPECS = [
                          "enum": ["package_author", "run", "build", "agent_package", "editor",
                                   "owners", "tims_reader", "retrieval", "marking",
                                   "classification", "extraction", "summarization"]},
-                "pick": {"type": "string", "enum": ["fixed", "requester", "least_stress"],
-                         "description": ("fixed: the engine and model given; requester: the "
-                                         "same engine as the agent asking; least_stress: the "
-                                         "brain with the most plan left against its pace.")},
-                "engine": {"type": "string", "enum": ["claude", "codex"],
-                           "description": "With fixed: the brain."},
-                "model": {"type": "string",
-                          "description": "With fixed: one of that brain's models; omit for its default."},
+                "provider": {"type": "string",
+                             "enum": ["requester", "claude", "codex", "least_stress",
+                                      "other_than_author"],
+                             "description": ("With kind: requester, the same brain as the "
+                                             "asker; claude or codex, that brain; "
+                                             "least_stress, the brain with the most plan left "
+                                             "against its pace; other_than_author, the owners "
+                                             "only: the other brain from the author's.")},
+                "level": {"type": "string", "enum": ["default", "1", "2", "3", "4"],
+                          "description": ("With kind: default (the kind's own level) or 1, "
+                                          "the strongest and fastest on the plan, to 4, the "
+                                          "lightest.")},
                 "override_stressed": {"type": "boolean",
-                                      "description": ("Alone, instead of a kind: whether a "
-                                                      "chosen brain in token stress gives way "
-                                                      "to the least stressed.")},
-                "owners_other_brain": {"type": "boolean",
-                                       "description": ("Alone, instead of a kind: whether a "
-                                                       "package's owners run on the other "
-                                                       "brain from its author's (ignored "
-                                                       "with only one brain).")},
+                                      "description": ("Alone, instead of a kind: whether an "
+                                                      "agent whose brain is behind its pace "
+                                                      "moves to the least stressed brain, at "
+                                                      "the same level.")},
             },
         },
     },

@@ -635,7 +635,8 @@ def test_retry_run_resumes_a_finished_run_and_refuses_a_live_one(wired, monkeypa
     server = wired.server
     spawned = []
 
-    async def fake_spawn(prompt, name, path, origin, resume_from=None, folder_id=None, package_id=None):
+    async def fake_spawn(prompt, name, path, origin, resume_from=None, folder_id=None, package_id=None,
+                         **_kw):
         spawned.append((prompt, name, path, origin, resume_from, folder_id))
         return "new-run"
 
@@ -940,7 +941,7 @@ def test_jarvis_settings_read_and_change_through_the_route_s_one_change(wired):
 
 def test_engine_settings_are_the_brains_section_s(wired):
     """The brain reads and changes what Settings, Brains shows, through the
-    route's own call: a kind's engine and model, the override, and each
+    route's own call: a kind's brain and level, the stress switch, and each
     brain's plus or minus this week."""
     import time
     from jarvis import brains_config, data_paths, usage_store
@@ -949,25 +950,35 @@ def test_engine_settings_are_the_brains_section_s(wired):
         "utilization": 0.7, "resetsAt": time.time() + 3.5 * 24 * 3600}}},
         provider={"service": "anthropic", "subscription": "max"})
     read = _call(wired, "engine_settings")
-    assert read["ok"] and "Agent runs: Claude, its default model." in read["text"]
-    assert "The package author: the same engine as the agent asking." in read["text"]
+    assert read["ok"] and ("Agent runs: Claude, Default, which is level 3; now Claude at "
+                           "level 3 (the newest Sonnet).") in read["text"]
+    assert ("The package author: the same brain as the asker, Default, which is level 2"
+            in read["text"])
     assert "Claude this week: -20.0 points against its pace, in token stress." in read["text"]
     assert "Codex this week: not measured." in read["text"]
-    changed = _call(wired, "set_engine_setting", kind="build", pick="least_stress")
+    changed = _call(wired, "set_engine_setting", kind="build", provider="least_stress",
+                    level="1")
     assert changed["ok"] and changed["text"].startswith("Saved. ")
     page = wired.client.get("/api/settings/engines").json()
-    assert page["kinds"]["build"] == {"pick": "least_stress"}
+    assert page["kinds"]["build"] == {"provider": "least_stress", "level": 1}
+    assert page["now"]["build"]["level"] == 1 and "model" not in page["now"]["build"]
+    assert page["default_levels"]["package_author"] == 2
     assert [e["engine"] for e in page["engines"]] == ["claude", "codex"]
     assert page["engines"][0]["stressed"] is True
     token = {"Authorization": f"Bearer {data_paths.ensure_tool_token()}"}
     posted = wired.client.post("/api/settings/engines", json={"override_stressed": True},
                                headers=token)
     assert posted.status_code == 200 and posted.json()["override_stressed"] is True
-    assert "token stress: on." in _call(wired, "engine_settings")["text"]
-    refused = wired.client.post("/api/settings/engines", json={"kind": "lunch", "pick": "fixed"},
+    assert "token stress (the level is kept): on." in _call(wired, "engine_settings")["text"]
+    refused = wired.client.post("/api/settings/engines", json={"kind": "lunch",
+                                                               "provider": "claude"},
                                 headers=token)
     assert (refused.status_code, refused.json()["detail"]["code"]) == (400, "unknown-kind")
-    said = _call(wired, "set_engine_setting", kind="lunch", pick="requester")
+    owners_only = wired.client.post("/api/settings/engines",
+                                    json={"kind": "editor", "provider": "other_than_author"},
+                                    headers=token)
+    assert owners_only.json()["detail"]["code"] == "owners-only"
+    said = _call(wired, "set_engine_setting", kind="lunch", provider="requester")
     assert said["text"].startswith("Nothing was changed, sir: no kind of agent called")
 
 

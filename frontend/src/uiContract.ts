@@ -3244,7 +3244,9 @@ export const UI_CONTRACT = {
       "entity": null,
       "label": "One control or reading in Settings, by its name",
       "parts": [
-        "label"
+        "label",
+        "level",
+        "now"
       ],
       "keys": [
         "name",
@@ -3328,7 +3330,6 @@ export const UI_CONTRACT = {
         "engineExtraction",
         "engineSummarization",
         "engineOverride",
-        "engineOwnersOtherBrain",
         "weatherLocationLabel",
         "weatherLatitude",
         "weatherLongitude",

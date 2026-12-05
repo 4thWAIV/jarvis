@@ -1,8 +1,9 @@
 """
-roles.py — each role of a package's making: its tier, its effort, its
-engines.json entry, how long it lives, and what it is released to.
+roles.py — each role of a package's making: its effort, its engines.json
+entry (whose brain and level Settings choose, engine_choice.py), how long
+it lives, and what it is released to.
 
-Every value here is the design's (sessions.yaml role_tiers_v1, effort_v1
+Every value here is the design's (sessions.yaml effort_v1
 and launch_v1, participants.md, workflow.yaml swarm tools and
 tim_knowledge), approved by Tim on 2026-11-18 and 2026-11-19. A role is
 launched the way the main brains are (no more setup than theirs, his word
@@ -48,6 +49,15 @@ RETRIEVAL_TOOLS: tuple[str, ...] = (
 # shell, never exclusive to one brain).
 FILE_READ_TOOLS: tuple[str, ...] = ("list_package_files", "read_package_file", "search_package_files")
 
+# Every swarm participant reads the package's evidence through one tagged
+# interface (construction-drafts.md "The author's material in tiers,
+# ordered by source", Tim 2026-12-02; evidence_tiers.py): the map, the items
+# by tier, file, question or label in source order, a search and what is
+# around an item, each item with its tier, labels, scores and state, on its
+# own tool server, read only, within its share of what Tim knows.
+EVIDENCE_TOOLS: tuple[str, ...] = ("evidence_overview", "evidence_items", "evidence_search",
+                                   "evidence_around")
+
 # And GitHub, read only, for pull requests, CI runs, commits, issues and
 # branches: each a fixed `gh` lookup on its own tool server, never a shell
 # (Tim, 2026-11-20; role_lookups.py).
@@ -90,9 +100,10 @@ WRITE_TOOLS = ("Write", "Edit")
 @dataclass(frozen=True)
 class Role:
     name: str
-    tier: int                       # role_tiers_v1
     effort: str                     # effort_v1
-    kind: str                       # its engines.json entry (engine_choice.KINDS)
+    # Its engines.json entry (engine_choice.KINDS): its brain and its level,
+    # whose Default replaced role_tiers_v1 (Tim 2026-12-03).
+    kind: str
     lifetime: str                   # ONE_SHOT or LONG_LIVED
     release: Release = LOCKDOWN     # what it is released to for its run
 
@@ -104,28 +115,31 @@ class Role:
 ROLES: dict[str, Role] = {r.name: r for r in (
     # The swarm, cooperative (construction-drafts.md "Cooperative swarm", Tim
     # 2026-11-21): the author, the editor and three owners. The owners take
-    # the judges' tier and effort, Tim's reader the Theory of Mind reader's.
-    Role("author", 1, "high", "package_author", LONG_LIVED,
-         Release(builtins=WRITE_TOOLS, tools=RESEARCH_TOOLS + FILE_READ_TOOLS + BATCH_SEARCH,
+    # the judges' effort, Tim's reader the Theory of Mind reader's.
+    Role("author", "high", "package_author", LONG_LIVED,
+         Release(builtins=WRITE_TOOLS,
+                 tools=RESEARCH_TOOLS + FILE_READ_TOOLS + BATCH_SEARCH + EVIDENCE_TOOLS,
                  writes=True)),
-    Role("editor", 1, "medium", "editor", LONG_LIVED,
-         Release(tools=EVIDENCE_SEARCH + FILE_READ_TOOLS)),
-    # Given only what Tim knows and had access to, in the prompt, and no
-    # tools (the cares judge's and the reader's, Tim 2026-11-20).
-    Role("tims_reader", 1, "high", "tims_reader", LONG_LIVED),
-    Role("context_owner", 2, "medium", "owners", LONG_LIVED,
-         Release(tools=RESEARCH_TOOLS + FILE_READ_TOOLS)),
-    Role("structure_owner", 2, "medium", "owners", LONG_LIVED,
-         Release(tools=RESEARCH_TOOLS + FILE_READ_TOOLS)),
+    Role("editor", "medium", "editor", LONG_LIVED,
+         Release(tools=EVIDENCE_SEARCH + FILE_READ_TOOLS + EVIDENCE_TOOLS)),
+    # Given only what Tim knows and had access to (the cares judge's and the
+    # reader's, Tim 2026-11-20), and reading only that share through the
+    # tagged evidence tools (Tim 2026-12-02): no other tool.
+    Role("tims_reader", "high", "tims_reader", LONG_LIVED,
+         Release(tools=EVIDENCE_TOOLS)),
+    Role("context_owner", "medium", "owners", LONG_LIVED,
+         Release(tools=RESEARCH_TOOLS + FILE_READ_TOOLS + EVIDENCE_TOOLS)),
+    Role("structure_owner", "medium", "owners", LONG_LIVED,
+         Release(tools=RESEARCH_TOOLS + FILE_READ_TOOLS + EVIDENCE_TOOLS)),
     # The reading steps (participants.md sections 1 to 4).
-    Role("retrieval", 3, "low", "retrieval", ONE_SHOT,
+    Role("retrieval", "low", "retrieval", ONE_SHOT,
          Release(tools=RETRIEVAL_TOOLS + RETRIEVAL_LOOKUPS)),
-    Role("marking", 3, "low", "marking", ONE_SHOT),
-    Role("classification", 3, "low", "classification", ONE_SHOT),
-    Role("extraction", 4, "low", "extraction", ONE_SHOT),
+    Role("marking", "low", "marking", ONE_SHOT),
+    Role("classification", "low", "classification", ONE_SHOT),
+    Role("extraction", "low", "extraction", ONE_SHOT),
     # Work item research's summaries (sessions.yaml SummarizationSession,
-    # role_tiers_v1 and effort_v1; Tim 2026-11-20): one call, no tools.
-    Role("summarization", 3, "low", "summarization", ONE_SHOT),
+    # effort_v1; Tim 2026-11-20): one call, no tools.
+    Role("summarization", "low", "summarization", ONE_SHOT),
 )}
 
 

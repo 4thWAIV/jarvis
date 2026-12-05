@@ -129,10 +129,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from jarvis import (briefing_labels, data_paths, model_tiers, package_evidence as pe,
-                    package_jobs, package_mark, package_script, pages, records, research_log,
-                    role_prompts, roles, run_report, script_visuals, sessions, step_cache,
-                    work_research, working_set)
+from jarvis import (briefing_labels, data_paths, engine_choice, model_tiers,
+                    package_evidence as pe, package_jobs, package_mark, package_script, pages,
+                    records, research_log, role_prompts, roles, run_report, script_visuals,
+                    sessions, step_cache, work_research, working_set)
 
 RESEARCH, SWARM = "research", "swarm"
 RESEARCH_MD, PREP_MD = "research.md", "prep.md"
@@ -147,8 +147,7 @@ AUTHOR, EDITOR = "author", "editor"
 SENDER, TIM = "sender", "tim"
 # The author's approved prompt's placeholder for its material
 # (role_prompts.PROMPTS["author"].material).
-AUTHOR_MATERIAL = ("{the evidence: every file whole with its marks when it fits, else the "
-                   "working set; the table of contents and the search hits}")
+AUTHOR_MATERIAL = "{the evidence: High in source order, the map, and the search hits}"
 READER, CONTEXT, STRUCTURE = "tims_reader", "context_owner", "structure_owner"
 # The participants, in the order their parallel turns go into the
 # conversation.
@@ -195,13 +194,15 @@ def _language() -> str:
 
 def concerns() -> list[sessions.Concern]:
     """Each concern and its owner (owner-prompts.md): Tim's four judge
-    questions word for word, the structure owner's "Does each slide show
+    questions word for word, Tim's reader's "Can the user even understand
+    this?" (Tim 2026-12-02), the structure owner's "Does each slide show
     its point?" (the visual plan, construction-drafts.md "The script
     describes each slide's visual"), and the editor's language."""
-    cares, = _asked_in(READER)
+    cares, understands = _asked_in(READER)
     background, = _asked_in(CONTEXT)
     order, decision, shows = _asked_in(STRUCTURE)
     return [sessions.Concern("cares", cares, READER),
+            sessions.Concern("understands", understands, READER),
             sessions.Concern("background", background, CONTEXT),
             sessions.Concern("order", order, STRUCTURE),
             sessions.Concern("decision_ready", decision, STRUCTURE),
@@ -209,7 +210,8 @@ def concerns() -> list[sessions.Concern]:
             sessions.Concern("language", _language(), EDITOR)]
 
 
-OUTLINE_CONCERNS = ("cares", "background", "order", "decision_ready", "shows_point")
+OUTLINE_CONCERNS = ("cares", "understands", "background", "order", "decision_ready",
+                    "shows_point")
 SCRIPT_CONCERNS = OUTLINE_CONCERNS + ("language",)
 
 
@@ -321,11 +323,14 @@ def evidence(run: Run) -> list[sessions.Known]:
 
 
 def _tools_note(run: "Run", name: str) -> str:
-    """How a participant reads what its working set leaves out."""
+    """How a participant reads what its first message leaves out."""
     tools = set(roles.role(name).tools)
     if not tools:
         return "you have no tools; work from what is here."
     said = []
+    if tools & set(roles.EVIDENCE_TOOLS):
+        said.append("evidence_overview, evidence_items, evidence_search and evidence_around "
+                    "for the evidence in its tiers, each item tagged")
     if tools & set(roles.FILE_READ_TOOLS):
         said.append(f"read_package_file and search_package_files in {run.place.folder}")
     if "knowledge_search" in tools:
@@ -340,10 +345,10 @@ def _tools_note(run: "Run", name: str) -> str:
 def material_set(run: Run, name: str, room_tokens: int,
                  states: Optional[tuple[str, ...]] = None) -> working_set.WorkingSet:
     """A participant's material of the evidence (working_set.build), its
-    share (`states`) of it, in `room_tokens`: always the prioritized working
-    set, never the evidence whole, even when it would fit. Only the
-    handoff's own questions rank a sentence (never classification's
-    background)."""
+    share (`states`) of it, in `room_tokens`: its High in source order and
+    the map of what Medium and Low hold, never the evidence whole (the
+    tiers, construction-drafts.md, Tim 2026-12-02). Only the handoff's own
+    questions are questions (never classification's background)."""
     return working_set.build(run.rows, run.texts, run.marked, question_ids(run.doc),
                              run.looked if name == AUTHOR else [], room_tokens,
                              reads=_tools_note(run, name), states=states)
@@ -373,6 +378,24 @@ def _handoff_questions(doc: dict) -> str:
         out.append(sessions._tag("question", q["text"] + (f"\n{shown}" if shown else ""),
                                  id=q["id"]))
     return "\n".join(out)
+
+
+def sender_request(doc: dict) -> str:
+    """The sender's request, whole and labelled as the sender's: its two
+    answers (plainly, why now), its purpose, its questions with its options
+    and its recommendation; one fixed block at the top of every
+    participant's first message, never tiered (construction-drafts.md "The
+    author's material in tiers, ordered by source", Tim 2026-12-02)."""
+    sender = (doc.get("request") or {}).get("from_the_sender") or {}
+    parts = [_sender_answers(doc)]
+    if sender.get("purpose"):
+        parts.append(sessions._tag("purpose", sender["purpose"]))
+    parts.append(_handoff_questions(doc))
+    if sender.get("recommendation"):
+        parts.append(sessions._tag("recommendation", sender["recommendation"]))
+    return sessions._tag("sender_request", "\n" + "\n".join(p for p in parts if p) + "\n",
+                         whose=sender.get("label") or "the sender's")
+
 
 
 def system_of(name: str) -> str:
@@ -479,12 +502,13 @@ def _read(path: Path) -> str:
 
 class _Firsts:
     """Each participant's first message, made when its first turn comes:
-    its approved prompt's closing material with its share, and where the
-    evidence is for one that searches it. Its share of the evidence is
-    the prioritized working set of that share, sized to its window with
-    what goes with it, never the files whole
-    (working_set.build; construction-drafts.md "The author works from a
-    prioritized working set and calls back for more")."""
+    the sender's request, whole (`sender_request`), then its approved
+    prompt's closing material with its share, and where the evidence is
+    for one that searches it. Its share of the evidence is that share's
+    High in source order and the map of what Medium and Low hold, sized to
+    its window with what goes with it, never the files whole
+    (working_set.build; construction-drafts.md "The author's material in
+    tiers, ordered by source", Tim 2026-12-02)."""
 
     def __init__(self, run: Run, material: list[sessions.Known]):
         self.run = run
@@ -502,7 +526,8 @@ class _Firsts:
         if pick is None:
             return 1 << 62
         given = (pages.tokens(getattr(chat, "prompt", "") or system_of(name))
-                 + pages.starting_context(pick.engine))
+                 + pages.starting_context(pick.engine)
+                 + pages.tokens(sender_request(self.run.doc)) + 1)
         if name == AUTHOR:
             given += pages.tokens(self.run.turn)
         else:
@@ -521,17 +546,20 @@ class _Firsts:
             # here.
             said = "\n".join([values["{the evidence, each item with its knowledge state}"],
                               values["{the prep}"]])
-        if roles.role(name).release.tools:
+        if "knowledge_search" in roles.role(name).release.tools:
+            # Where the evidence is, for one that searches it (Tim's reader
+            # reads only its share, through the tagged tools).
             said = f"{said}\n\n{evidence_note(self.run)}" if said else evidence_note(self.run)
         return said
 
     def __call__(self, name: str) -> str:
+        return f"{sender_request(self.run.doc)}\n\n{self._material(name)}"
+
+    def _material(self, name: str) -> str:
         run = self.run
         prep = sessions._tag("prep", _read(run.prep), file=PREP_MD)
         if name == AUTHOR:
-            values = {"{sender_answers: plainly, why_now}": _sender_answers(run.doc),
-                      "{the handoff's questions, each with the sender's options where it "
-                      "gives them}": _handoff_questions(run.doc), "{the prep}": prep}
+            values = {"{the prep}": prep}
             key = AUTHOR_MATERIAL
             fixed = pages.tokens(self._fill(name, {**values, key: ""}))
             ws = material_set(run, name, self._room(name) - fixed)
@@ -555,7 +583,11 @@ class _Firsts:
                 knows = material_set(run, name, left // 2, (sessions.KNOWS,))
                 access = material_set(run, name, left - left // 2, (sessions.HAD_ACCESS,))
             self.sizes[name] = {"working_set": True,
-                                "tokens": knows.tokens + access.tokens}
+                                "tokens": knows.tokens + access.tokens,
+                                "given": {k: knows.given[k] + access.given[k]
+                                          for k in knows.given},
+                                "total": {k: knows.total[k] + access.total[k]
+                                          for k in knows.total}}
             return self._fill(name, {**values, "{knows}": knows.text,
                                      "{had_access}": access.text})
         ws = material_set(run, name, left, sessions.SHARES[name])
@@ -565,14 +597,14 @@ class _Firsts:
     @staticmethod
     def _size(ws: working_set.WorkingSet) -> dict:
         return {"working_set": True, "tokens": ws.tokens, "given": ws.given,
-                "total": ws.total}
+                "total": ws.total, "tiers": ws.tiers}
 
 
 def build(run: Run, kept: dict, more: tuple[sessions.Concern, ...] = (),
           effort: Optional[dict[str, str]] = None) -> sessions.BrainSwarmSession:
     """The swarm: each participant on its role, its model picked (the
-    author first, the owners then on the other brain from it when Settings
-    says so), or resumed on the session it had, or, not spoken yet,
+    author first, the owners then on the other brain from it when their
+    row in Settings says so), or resumed on the session it had, or, not spoken yet,
     started on the model an earlier process of the run started it on;
     `more`, the concerns the deck review adds (package_deck); `effort`, a
     participant's effort for this launch in place of its role's (the
@@ -583,21 +615,29 @@ def build(run: Run, kept: dict, more: tuple[sessions.Concern, ...] = (),
     for name in NAMES:
         role = roles.role(name)
         had = (kept.get("participants") or {}).get(name) or {}
-        common = dict(reads=run.reads(name), search_log=run.log, on_log=_log, shown=WORKING)
+        share = sessions.SHARES.get(name)
+        common = dict(reads=run.reads(name), search_log=run.log, on_log=_log, shown=WORKING,
+                      evidence=run.place.folder,
+                      share=None if share is None or set(share) == set(sessions.STATES)
+                      else share)
         if name in (effort or {}):
             common["role_spec"] = dataclasses.replace(role, effort=effort[name])
         if had.get("session"):
-            pick = model_tiers.Pick(had["engine"], had["model"], role.tier, "resumed",
+            pick = model_tiers.Pick(had["engine"], had["model"],
+                                    model_tiers.tier_of(had["engine"], had["model"])
+                                    or engine_choice.level_of(role.kind), "resumed",
                                     [had["model"]])
             chat = CHAT(name, system_of(name), run.folder, pick=pick, resume=had["session"],
                         **common)
         elif _still_running(run.doc, (kept.get("models") or {}).get(name)):
             was = kept["models"][name]
-            pick = model_tiers.Pick(was["engine"], was["model"], role.tier, "kept",
+            pick = model_tiers.Pick(was["engine"], was["model"],
+                                    model_tiers.tier_of(was["engine"], was["model"])
+                                    or engine_choice.level_of(role.kind), "kept",
                                     [was["model"]])
             chat = CHAT(name, system_of(name), run.folder, pick=pick, **common)
         else:
-            pick = PICK(role.kind, role.tier, author_engine=author_engine,
+            pick = PICK(role.kind, author_engine=author_engine,
                         **package_mark.pick_args(run.doc))
             chat = CHAT(name, system_of(name), run.folder, pick=pick, **common)
         if name == AUTHOR:
@@ -728,7 +768,7 @@ def research_note(run: Run) -> str:
     and calls back for more"; workflow.yaml research start_from_work_item
     and output)."""
     lines = [f"JARVIS ran every research search at once for each of your questions; their "
-             f"hits are in your working set, short, and whole in {run.folder / SEARCHES_MD}."]
+             f"hits are in your material, short, and whole in {run.folder / SEARCHES_MD}."]
     if run.work_research is not None and run.work_research.is_dir():
         lines.append(f"The Work item's research is in {run.work_research}: what was looked up "
                      f"for it, each query with its hits ({work_research.QUERIES_MD}), and the "
@@ -738,8 +778,9 @@ def research_note(run: Run) -> str:
     lines.append(f"The marked evidence is in {run.place.folder / package_mark.MARK} "
                  f"({package_mark.INDEX} names each file's marks).")
     lines.append(evidence_note(run))
-    lines.append("When a question needs more than your working set holds, get it now, in "
-                 "this turn, with your tools: " + _tools_note(run, AUTHOR))
+    lines.append("Your material holds High in source order and a map of what Medium and Low "
+                 "hold for each file and question. When a question needs more than High "
+                 "holds, get it now, in this turn, with your tools: " + _tools_note(run, AUTHOR))
     lines.append(f"Write your research in {run.research}: each finding with its source path, "
                  f"for each question. Write the prep in {run.prep}. Write both in this turn.")
     return "\n".join(lines)
@@ -749,9 +790,10 @@ def research_note(run: Run) -> str:
 # the script's form and marking, the research log and the Work item's
 # research (step_cache.code).
 SWARM_CODE = ("jarvis.package_swarm", "jarvis.package_script", "jarvis.script_visuals",
-              "jarvis.working_set")
+              "jarvis.working_set", "jarvis.evidence_tiers")
 # Research's own: the author's turn and the material it is given.
-RESEARCH_CODE = ("jarvis.package_swarm", "jarvis.working_set", "jarvis.work_research")
+RESEARCH_CODE = ("jarvis.package_swarm", "jarvis.working_set", "jarvis.evidence_tiers",
+                 "jarvis.work_research")
 
 
 def tool_of(doc: dict, names: tuple[str, ...] = NAMES, more: tuple = (),
@@ -828,9 +870,8 @@ def research(doc: dict) -> None:
             given = (getattr(swarm._first, "sizes", None) or {}).get(AUTHOR)
             if given:
                 kept.setdefault("given", {})[AUTHOR] = given
-                what = "a working set"
-                _log(f"research: the author's material, {what}, {given['tokens']:,} tokens: "
-                     f"{given['given']} of {given['total']}")
+                _log(f"research: the author's material, High and the map, "
+                     f"{given['tokens']:,} tokens: {given['given']} of {given['total']}")
         finally:
             _keep(run, swarm, kept)
             await author.close()

@@ -1,9 +1,9 @@
-"""The author's working set and its batch search (working_set.py,
-role_search.py; construction-drafts.md "The author works from a prioritized
-working set and calls back for more", Tim 2026-11-21): packed to the
-model's window, never over it, the prioritized sentences first and the
-lowest priority cut first, saying what was left out; and several searches
-run at once."""
+"""A participant's first message of the evidence and the author's batch
+search (working_set.py, role_search.py; construction-drafts.md "The
+author's material in tiers, ordered by source", Tim 2026-12-02): High in
+source order and the map of what Medium and Low hold, packed to the model's
+window, never over it, saying what was left out; and several searches run
+at once."""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from jarvis import model_tiers, pages, role_mcp, role_search, roles, working_set
+from jarvis import evidence_tiers, model_tiers, pages, role_mcp, role_search, roles, working_set
 
 
 @dataclass
@@ -45,7 +45,7 @@ def _large(files: int = 40, sentences: int = 400):
     return rows, texts, {"files": entries}
 
 
-def test_the_working_set_never_exceeds_its_budget_on_a_large_evidence():
+def test_the_first_message_never_exceeds_its_budget_on_a_large_evidence():
     rows, texts, marked = _large()
     whole = sum(pages.tokens(t) for t in texts.values())
     for engine, model in (("claude", "opus"), ("codex", "gpt-6.2-astra")):
@@ -58,9 +58,10 @@ def test_the_working_set_never_exceeds_its_budget_on_a_large_evidence():
             {"path": f"/x/{n}.md", "score": 0.5, "text": "hit " * 400} for n in range(50)]}]
         ws = working_set.build(rows, texts, marked, ["q1"], looked, room, reads="its tools.")
         assert ws.tokens <= room
-        assert ws.cut and ws.given["sentences"] < ws.total["sentences"]
-        assert ws.given["contents"] == len(rows), "every file named"
-        assert "were left out" in ws.text and "its tools." in ws.text
+        assert ws.cut and ws.given["high"] < ws.total["high"]
+        assert ws.text.count("<file ") == len(rows), "the map names every file"
+        assert "high_not_given=" in ws.text and "The room did not hold" in ws.text
+        assert "its tools." in ws.text
 
 
 def _small():
@@ -87,55 +88,49 @@ def _small():
     return rows, texts, marked
 
 
-def test_only_the_handoff_s_questions_rank_a_sentence():
-    """Classification's background score is no question: a sentence that
-    bears only on background is never prioritized (measured on
-    package-870e45145b2d, 2,300 of 2,468 sentences got in through it)."""
-    rows, texts, marked = _small()
-    found = working_set.prioritized(marked, rows, ["q1"])
-    assert [(s.file, s.id) for s in found] == [
-        ("files/a.md", "s2"), ("files/a.md", "s1"), ("files/b.md", "s1")], \
-        "by question score, then label score; under 0.5 never, background never"
-    assert all("background" not in s.questions for s in found)
-
-
-def test_evidence_that_would_fit_whole_is_still_given_as_the_working_set():
-    """Tim 2026-11-21: never the evidence whole, fit or not (package-1e99ffdfe127
-    measured 344,000 to 1,907,379 tokens a turn with whole files)."""
+def test_the_first_message_is_high_in_source_order_and_the_map():
+    """Tim 2026-12-02: High in source order plus a map of what Medium and
+    Low hold per file and question; never the evidence whole."""
     rows, texts, marked = _small()
     ws = working_set.build(rows, texts, marked, ["q1"], [], 10_000, reads="its tools.")
     assert "<document" not in ws.text, "no file whole"
-    assert "Unmarked words." not in ws.text and "Not asked." not in ws.text
-    assert ws.text.index("<contents>") < ws.text.index("<prioritized")
-    assert ws.text.count("High one.") == 1, "its words once, under the question it bears on most"
-    assert "[s2 q1 .9 background .7] High one." in ws.text
-    assert ws.text.count('<from file="files/a.md">') == 1, "a file named once a question"
+    assert "Unmarked words." not in ws.text, "unmarked text is never given"
+    high = ws.text.split("<high>")[1]
+    assert high.index("Low one.") < high.index("High one."), "the file's own order"
+    assert "[s1 q1 .6 evidence .9] Low one." in high
+    assert "[s2 q1 .9 background .7] High one." in high
+    assert "Not asked." not in high, "a remove label on no question is Low"
+    assert "Known thing here." not in high, \
+        "bearing on a question with a remove label is Medium, whatever he knows"
+    assert '<from file="files/a.md" state="probably_does_not_know">' in high
+    assert ws.text.index("<map>") < ws.text.index("<high>")
+    assert '<file path="files/b.md" type="prose" size="0" state="knows" high="0" ' \
+           'medium="1" low="0"' in ws.text, "never tiered by what he knows"
+    assert '<question id="q1" high="2" medium="1" low="0"' in ws.text
+    assert '<question id="none" high="0" medium="0" low="1"' in ws.text
     assert "q1: Build it?" in ws.text, "the legend names the questions"
-    assert "start=" not in ws.text and "end=" not in ws.text, "no position repeated"
-    assert ws.given == ws.total and ws.tokens < 10_000 and "its tools." in ws.text
-    assert ws.tokens < sum(pages.tokens(t) for t in texts.values()), "smaller than the whole"
+    assert "High (given here, in source order)" in ws.text, "the legend says the tiers"
+    assert ws.given == {"high": 2, "hits": 0}
+    assert ws.total == {"high": 2, "medium": 1, "low": 1, "hits": 0}
+    assert ws.tokens < 10_000 and "its tools." in ws.text
 
 
-def test_the_working_set_is_cut_lowest_priority_first_to_its_room():
+def test_past_its_room_high_left_out_is_counted_in_the_map():
     rows, texts, marked = _small()
-    names = working_set.numbered(["q1"])
-    head = working_set.legend(names, {"q1": "Build it?"})
-    toc = sum(pages.tokens(line) + 1 for line in working_set.contents(rows, texts))
-    found = working_set.prioritized(marked, rows, ["q1"])
-    small = (pages.tokens(head) + 1 + toc + pages.tokens(found[0].line(names)) + 1
-             + pages.tokens('<from file="files/a.md">\n\n</from>') + 1 + working_set.NOTE_TOKENS)
+    whole = working_set.build(rows, texts, marked, ["q1"], [], 10_000, reads="x")
+    small = whole.tokens - 5 + working_set.NOTE_TOKENS - pages.tokens(
+        whole.text.split("<left_out>")[1])
     cut = working_set.build(rows, texts, marked, ["q1"], [], small, reads="x")
-    assert "High one." in cut.text and "Low one." not in cut.text
-    assert "Known thing here." not in cut.text.split("<prioritized")[1]
-    assert cut.given == {"contents": 2, "sentences": 1, "hits": 0}
-    assert "1 of 3 prioritized sentences" in cut.text and "were left out" in cut.text
+    assert "Low one." in cut.text and "High one." not in cut.text.split("<high>")[1]
+    assert cut.given["high"] == 1 and 'high_not_given="1"' in cut.text
+    assert "The room did not hold 1 High items" in cut.text
 
 
 def test_a_file_s_one_line_is_its_first_heading_else_its_first_sentence():
-    assert working_set.summary_line("intro\n## The plan ##\nmore") == "The plan"
-    assert working_set.summary_line('{\n  "x": 1,\n  "plainly": "It moves. Then"}') \
+    assert evidence_tiers.summary_line("intro\n## The plan ##\nmore") == "The plan"
+    assert evidence_tiers.summary_line('{\n  "x": 1,\n  "plainly": "It moves. Then"}') \
         .startswith('"x": 1')
-    assert working_set.summary_line("First one here. Second.") == "First one here."
+    assert evidence_tiers.summary_line("First one here. Second.") == "First one here."
 
 
 def test_the_batch_search_runs_its_searches_at_once():
@@ -181,14 +176,11 @@ def test_the_author_s_tool_server_offers_the_batch_search_and_logs_it(tmp_path, 
     assert not role_mcp.call("search_at_once", {"searches": [{"words": "a"}]})[0]
 
 
-def test_the_author_s_tools_still_read_a_whole_file_the_working_set_left_out(tmp_path):
+def test_the_author_s_tools_read_an_unlabelled_file_whole(tmp_path):
     from jarvis import role_files
-    rows, texts, marked = _small()
-    ws = working_set.build(rows, texts, marked, ["q1"], [], 10_000, reads="its tools.")
-    evidence = tmp_path / "evidence" / "files"
-    evidence.mkdir(parents=True)
-    (evidence / "a.md").write_text(texts["files/a.md"])
-    assert "Unmarked words." not in ws.text
-    ok, text = role_files.call(role_files.Files([tmp_path, evidence.parent]),
-                               "read_package_file", {"path": str(evidence / "a.md")})
-    assert ok and "Unmarked words." in text
+    folder = tmp_path / "evidence" / "files"
+    folder.mkdir(parents=True)
+    (folder / "a.md").write_text("Unmarked words. " * 20)
+    ok, text = role_files.call(role_files.Files([tmp_path, folder.parent]),
+                               "read_package_file", {"path": str(folder / "a.md")})
+    assert ok and "Unmarked words." in text and '"tagged"' not in text

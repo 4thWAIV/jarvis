@@ -286,6 +286,19 @@ def _week_history(stored: dict, seven_day: Optional[dict], when: float) -> dict:
     return {"week_resets_at": resets_at, "week_history": history}
 
 
+# Behind its pace: a brain whose `ahead` is at or below this many percentage
+# points (Tim, 2026-12-03: -2 is where the board shows red; a fraction of a
+# point under the line is not behind). The one line for the board's red,
+# `stressed` on a week, and engine_choice's token stress;
+# frontend/src/usage.ts STRESSED_AT says the same (tests/test_usage_store
+# holds them equal).
+STRESSED_AT = -2.0
+
+
+def is_stressed(ahead: Optional[float]) -> bool:
+    return ahead is not None and ahead <= STRESSED_AT
+
+
 def week(*, now: Optional[float] = None, service: Optional[str] = None) -> dict:
     """The seven-day window against a straight line across the week.
 
@@ -320,6 +333,7 @@ def week(*, now: Optional[float] = None, service: Optional[str] = None) -> dict:
         "expected_used": expected,
         "used": used,
         "ahead": round(expected - used, 1),
+        "stressed": is_stressed(round(expected - used, 1)),
         "points": [{"at": t, "used": u} for t, u in (history or [])],
     }
 

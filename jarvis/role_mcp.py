@@ -5,7 +5,9 @@ Built on the brain's own server (jarvis_mcp.py) and offering only the
 role's tools (`roles.Role.tools`), never a sending command. A GitHub lookup
 of retrieval's (`role_lookups.py`) runs here, one fixed `gh` call, and so
 do a file tool (`role_files.py`), read only inside the folders given with
-`--read` (the run folder first), and the author's batch search
+`--read` (the run folder first), a tagged evidence tool
+(`evidence_tiers.py`, over `--evidence` within the role's `--share`; a
+labelled file a file tool reads comes back tagged), and the author's batch search
 (`role_search.py`, several searches at once on the engine); every
 other call goes over JARVIS's own tool channel (`POST /internal/tool`, the tool token: the
 role acts as JARVIS) naming the role, and the server answers it only for a
@@ -16,6 +18,7 @@ workflow.yaml research log_searches).
 
     python -m jarvis.role_mcp --role <role> [--log <run folder>/research-log.jsonl]
                               [--read <folder> ...] [--show <name> ...]
+                              [--evidence <folder>] [--share <state> ...]
 """
 from __future__ import annotations
 
@@ -28,12 +31,15 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from jarvis import (jarvis_mcp, research_log, role_files, role_lookups, role_search,  # noqa: E402
-                    roles, schema_check)
+from jarvis import (evidence_tiers, jarvis_mcp, research_log, role_files,  # noqa: E402
+                    role_lookups, role_search, roles, schema_check)
 
 ROLE = ""
 LOG: Path | None = None
-FILES = role_files.Files([])
+# The tagged evidence tools (evidence_tiers.py), over the package's evidence
+# (`--evidence`) and the role's share of what Tim knows (`--share`).
+EVIDENCE = evidence_tiers.Tools()
+FILES = role_files.Files([], evidence=EVIDENCE)
 # The file the session writes each turn's form to, for a long-lived Claude
 # role that answers through ANSWER_TOOL (None: this server has no answer
 # tool, as for a Codex role).
@@ -69,7 +75,8 @@ def tool_specs(role: str) -> list[dict]:
     return ([ANSWER_SPEC] if ANSWER_FORM is not None else []) + ([s for s in jarvis_mcp.TOOL_SPECS if s["name"] in wanted]
             + [l.spec for name, l in role_lookups.LOOKUPS.items() if name in wanted]
             + [s for s in role_files.SPECS if s["name"] in wanted]
-            + [s for s in role_search.SPECS if s["name"] in wanted])
+            + [s for s in role_search.SPECS if s["name"] in wanted]
+            + [s for s in evidence_tiers.SPECS if s["name"] in wanted])
 
 
 def _answer(tool: str, arguments: dict) -> tuple[bool, str, dict | None]:
@@ -86,6 +93,9 @@ def _answer(tool: str, arguments: dict) -> tuple[bool, str, dict | None]:
         return ok, text, None
     if tool in role_search.NAMES:
         ok, text = role_search.call(arguments)
+        return ok, text, None
+    if tool in evidence_tiers.NAMES:
+        ok, text = evidence_tiers.call(EVIDENCE, tool, arguments)
         return ok, text, None
     return jarvis_mcp._forward(tool, arguments, role=ROLE)
 
@@ -132,14 +142,17 @@ def replay(role: str, tool: str, arguments: dict) -> tuple[bool, str]:
 
 
 def entry(role: str, log: Path | None = None, folders: tuple[Path, ...] = (),
-          shown: tuple[str, ...] | None = None, answer_form: Path | None = None) -> dict:
+          shown: tuple[str, ...] | None = None, answer_form: Path | None = None, *,
+          evidence: Path | None = None, share: tuple[str, ...] | None = None) -> dict:
     """This server for one role, as an MCP configuration names it: the
     brain's own server's way in (its URL and token file), this role, the
     run's search log it appends to (`log`), the folders its file tools
     read (`folders`, the run folder first) and the names it sees in the run
     folder (`shown`; None, everything there), and the file a turn's form is
     written to when the role answers through its answer tool
-    (`answer_form`). The server's address is the
+    (`answer_form`), and the package's evidence its tagged tools read
+    (`evidence`) with the role's share of it (`share`; None, all of it).
+    The server's address is the
     one it recorded, else this process's own (the server itself)."""
     from jarvis import data_paths
     url = server_url()
@@ -148,6 +161,8 @@ def entry(role: str, log: Path | None = None, folders: tuple[Path, ...] = (),
                      *(["--log", str(log)] if log is not None else []),
                      *(["--answer-form", str(answer_form)] if answer_form is not None else []),
                      *[arg for folder in folders for arg in ("--read", str(folder))],
+                     *(["--evidence", str(evidence)] if evidence is not None else []),
+                     *[arg for state in share or () for arg in ("--share", state)],
                      *([arg for name in shown for arg in ("--show", name)] or ["--show-none"]
                        if shown is not None else [])],
             "env": {"PYTHONPATH": str(data_paths.PACKAGE_DIR.parent),
@@ -164,9 +179,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--show", action="append", default=None)
     parser.add_argument("--show-none", action="store_true")
     parser.add_argument("--answer-form", type=Path)
+    parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--share", action="append", default=None)
     args = parser.parse_args(argv)
     ROLE, LOG, ANSWER_FORM = args.role, args.log, args.answer_form
     shown = () if args.show_none else (tuple(args.show) if args.show is not None else None)
+    tagged = evidence_tiers.Tools(args.evidence, tuple(args.share) if args.share else None)
+    EVIDENCE.folder, EVIDENCE.states = tagged.folder, tagged.states
     files = role_files.Files(args.read, shown)
     FILES.folders, FILES.shown = files.folders, files.shown
     jarvis_mcp.main(handle)

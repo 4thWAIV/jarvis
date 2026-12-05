@@ -24,6 +24,12 @@ from jarvis.knowledge.embedder import FakeEmbedder
 from tests.test_package_gather import checkout, gh, indexing, transcript  # noqa: F401
 from tests.test_package_mark import Roles, _gathered
 
+def _level(kind: str) -> int:
+    """A kind's level as JARVIS gives it (engine_choice, its Default)."""
+    from jarvis import engine_choice
+    return engine_choice.level_of(kind)
+
+
 # ── the search log ────────────────────────────────────────────────────────
 
 
@@ -93,6 +99,7 @@ class Plan:
     """What each participant does; every turn each is sent, by role."""
 
     def __init__(self, run_folder: Path):
+        self.evidence: dict = {}
         self.folder = run_folder
         self.sent: dict[str, list[str]] = {}
         self.forms: dict[str, list[dict]] = {}
@@ -152,9 +159,11 @@ class Plan:
 def _chat_factory(plan: Plan):
     class Chat:
         def __init__(self, role, prompt, folder, *, pick, reads=(), resume=None,
-                     search_log=None, on_log=None, role_spec=None, shown=None):
+                     search_log=None, on_log=None, role_spec=None, shown=None,
+                     evidence=None, share=None):
             self.name, self.role, self.prompt = role, role_spec or roles.role(role), prompt
             plan.shown[role] = shown
+            plan.evidence[role] = (evidence, share)
             plan.efforts.append((role, self.role.effort))
             self.pick, self.model, self.session = pick, pick.model, resume
             self.reads, self.search_log = reads, search_log
@@ -214,8 +223,8 @@ def marked(tmp_path, gh, checkout, transcript, monkeypatch):  # noqa: F811
 def plan(marked, monkeypatch):
     plan = Plan(Path(marked["folder"]))
     monkeypatch.setattr(ps, "CHAT", _chat_factory(plan))
-    monkeypatch.setattr(ps, "PICK", lambda kind, tier, **kw: model_tiers.Pick(
-        "claude", {1: "fable", 2: "opus"}.get(tier, "sonnet"), tier, "test", ["x"]))
+    monkeypatch.setattr(ps, "PICK", lambda kind, **kw: model_tiers.Pick(
+        "claude", {1: "fable", 2: "opus"}.get(_level(kind), "sonnet"), _level(kind), "test", ["x"]))
     monkeypatch.setattr(package_mark, "MARKING", lambda doc, **pin: Marking())
     plan.searched = []
 
@@ -270,17 +279,23 @@ def test_research_is_the_program_s_searches_then_the_author_s_one_turn(marked, p
     assert (question, None, None) in plan.searched
     assert (question, None, ["turn"]) in plan.searched
     first = plan.sent["author"][0]
-    # Its approved material: the sender's two answers, the questions, and
-    # the evidence: the prioritized working set even though it is small
-    # enough to fit whole, the contents of the evidence, each file with
-    # Tim's knowledge state, and the searches' short hits.
-    assert "PR 171 moves the Work items." in first and question in first
-    assert "<contents>" in first and '<file path="files/situation.md"' in first
-    assert "<document" not in first and "<prioritized" in first
+    # The sender's request first, whole and as the sender's; then its
+    # approved material: the evidence's High in source order even though it
+    # is small enough to fit whole, the map of every file with Tim's
+    # knowledge state and what each tier holds, and the searches' short hits.
+    assert first.startswith('<sender_request whose="the sender\'s">')
+    request = first.split("</sender_request>")[0]
+    assert "PR 171 moves the Work items." in request and question in request
+    assert first.count("PR 171 moves the Work items.") == 1, "the request is given once"
+    assert "{sender_answers" not in first and "Your questions:" not in first, \
+        "the request is given once, at the top, and the material names it nowhere else"
+    assert "<map>" in first and '<file path="files/situation.md"' in first
+    assert "<document" not in first and "<high>" in first
     assert "[s2 q1 .5 evidence .8] The Work items moved into folders on the copy." in first
     assert 'state="probably_does_not_know"' in first and 'state="knows"' in first
-    assert "a working set" in first and "search_at_once" in first
-    # What the searches found, short in the working set, and whole beside the run.
+    assert "High in source order" in first and "search_at_once" in first
+    assert "evidence_items" in first, "Medium and Low are read with the tagged tools"
+    # What the searches found, short in the material, and whole beside the run.
     assert f"Found for {question}." in first and "<hit " in first
     assert f"Found for {question}." in (folder / ps.SEARCHES_MD).read_text()
     # Where it starts from, and the one evidence path every search names.
@@ -403,7 +418,7 @@ def test_the_outline_then_the_script_then_a_pass_signed_off_by_every_owner(marke
     enums = {name: [f["properties"]["signoff"]["items"]["properties"]["concern"]["enum"]
                     for f in forms if "signoff" in f["properties"]]
              for name, forms in plan.forms.items()}
-    assert enums["tims_reader"] == [["cares"]] * 3
+    assert enums["tims_reader"] == [["cares", "understands"]] * 3
     assert enums["structure_owner"] == [["order", "decision_ready", "shows_point"]] * 3
     assert enums["editor"] == [["language"]]
     # The editor's edit applied where its old text is exactly there; the one
@@ -415,7 +430,8 @@ def test_the_outline_then_the_script_then_a_pass_signed_off_by_every_owner(marke
     assert any("editor's edits to script.yaml: 1 applied, 1 refused" in t for t in said)
     assert result["result"] == "passed" and result["passes"] == 1
     assert {c["id"]: c["state"] for c in result["concerns"]} == {
-        "cares": "resolved", "background": "resolved", "order": "resolved",
+        "cares": "resolved", "understands": "resolved", "background": "resolved",
+        "order": "resolved",
         "decision_ready": "resolved", "shows_point": "resolved", "language": "resolved"}
     assert {s["stage"] for s in result["signoffs"]} == {"outline", "outline-signoff", "pass-1"}
     assert [t["stage"] for t in result["times"]][:3] == ["research-searches", "research",
@@ -448,11 +464,10 @@ def test_each_participant_is_given_exactly_its_share(marked, plan):
     assert all(k.text == "" for k in knowledge if k.state == pe.PROBABLY_NOT)
 
 
-def test_a_share_too_large_whole_is_given_as_its_working_set(marked, plan, monkeypatch):
-    """construction-drafts.md "The author works from a prioritized working
-    set and calls back for more": an owner's share stays its share, but past
-    its window it comes as the working set of that share, read further with
-    its tools; Tim's reader's two kept apart."""
+def test_a_share_past_its_room_is_its_map_and_what_high_fits(marked, plan, monkeypatch):
+    """An owner's share stays its share: past its room it comes as the map
+    of that share and the High that fits, read further with the tagged
+    tools; Tim's reader's two kept apart, its tools held to its share."""
     real = ps._Firsts._room
     monkeypatch.setattr(ps._Firsts, "_room", lambda self, name: (
         real(self, name) if name == "author" else 300 if name == "tims_reader" else 1_500))
@@ -460,13 +475,18 @@ def test_a_share_too_large_whole_is_given_as_its_working_set(marked, plan, monke
     first = {name: sent[0] for name, sent in plan.sent.items()}
     secret = "FAILED tests/test_x.py::test_move"
     for name in ("context_owner", "structure_owner", "editor"):
-        assert "<left_out>" in first[name] and "This is a working set" in first[name], name
+        assert first[name].startswith("<sender_request"), name
+        assert "<left_out>" in first[name] and "<map>" in first[name], name
         assert secret not in first[name], "no file whole"
-        assert "read_package_file" in first[name], name
+        assert "read_package_file" in first[name] and "evidence_items" in first[name], name
         assert "Does Tim care: yes." in first[name], "the prep still given"
-    assert "<left_out>" in first["tims_reader"] and "you have no tools" in first["tims_reader"]
+        assert plan.evidence[name] == (pe.place_of(marked).folder, None), name
+    assert first["tims_reader"].startswith("<sender_request")
+    assert "<left_out>" in first["tims_reader"] and "evidence_items" in first["tims_reader"]
     assert secret not in first["tims_reader"] and "probably_does_not_know" not in \
         first["tims_reader"], "still only what he knows and had access to"
+    assert plan.evidence["tims_reader"] == (pe.place_of(marked).folder,
+                                            sessions.SHARES["tims_reader"])
 
 
 LEFT = [{"what": "The decision slide does not say what each choice does.",
@@ -516,7 +536,9 @@ def test_after_two_passes_what_is_left_goes_to_the_sender(marked, plan):
     result = json.loads((Path(marked["folder"]) / ps.RESULT).read_text())
     assert result["passes"] == 2 and result["result"] == "not passed"
     assert [s["stage"] for s in result["signoffs"] if s["owner"] == "tims_reader"] == [
-        "outline", "outline-signoff", "pass-1", "recheck-1", "pass-2", "recheck-2"]
+        stage for stage in ("outline", "outline-signoff", "pass-1", "recheck-1", "pass-2",
+                            "recheck-2")
+        for _ in ("cares", "understands")], "each of Tim's reader's two questions, each turn"
     assert [d["id"] for d in pj.to_tell_sender()] == [marked["id"]]
     done = pj.answer(marked["id"], {"left-1": "Lead with the decision."},
                      session=job["session"])
@@ -627,7 +649,8 @@ def test_a_stage_resumed_after_the_model_list_changed_is_kept_under_the_model_it
     from jarvis import step_cache
     now = ["m1"]
 
-    def pick(kind, tier, **kw):
+    def pick(kind, **kw):
+        tier = _level(kind)
         return model_tiers.Pick("claude", f"{now[0]}-t{tier}", tier, "test", [])
     monkeypatch.setattr(model_tiers, "pick", pick)
     monkeypatch.setattr(ps, "PICK", pick)
@@ -660,8 +683,8 @@ def test_a_stage_resumed_after_the_model_list_changed_is_kept_under_the_model_it
 
 def test_a_resumed_participant_s_key_names_its_session_s_model(marked, monkeypatch):
     from jarvis import step_cache
-    monkeypatch.setattr(model_tiers, "pick", lambda kind, tier, **kw: model_tiers.Pick(
-        "claude", "newer", tier, "test", []))
+    monkeypatch.setattr(model_tiers, "pick", lambda kind, **kw: model_tiers.Pick(
+        "claude", "newer", _level(kind), "test", []))
     kept = {"participants": {"author": {"session": "s", "engine": "codex", "model": "older"}},
             "models": {"editor": {"engine": "claude", "model": "kept"}}}
     # A key names no model: resumed on one or picked another, it is one key.
@@ -675,8 +698,8 @@ def test_a_resumed_participant_s_key_names_its_session_s_model(marked, monkeypat
 
 def test_a_model_found_refused_is_not_held_to(marked, monkeypatch):
     from jarvis import run_report, step_cache
-    monkeypatch.setattr(model_tiers, "pick", lambda kind, tier, **kw: model_tiers.Pick(
-        "claude", "newer", tier, "test", []))
+    monkeypatch.setattr(model_tiers, "pick", lambda kind, **kw: model_tiers.Pick(
+        "claude", "newer", _level(kind), "test", []))
     kept = {"models": {"marking": {"engine": "claude", "model": "old"}}}
     assert ps.marking_pin(marked, kept) == {"engine": "claude", "model": "old"}
     with run_report.step(marked, "test"):

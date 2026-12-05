@@ -349,7 +349,7 @@ class _Executor:
         self.spawned: list[dict] = []
 
     async def spawn(self, prompt, project_name, project_path, origin,
-                    resume_from=None, timeout_sec=0, model=None, engine="claude"):
+                    resume_from=None, timeout_sec=0, model=None, engine="claude", level=None):
         run_id = self.store.create_run(prompt, project_name, project_path,
                                        origin, resume_from, engine=engine)
         self.store.update_run(run_id, requested_model=model or self.model)
@@ -357,7 +357,7 @@ class _Executor:
                              "project_name": project_name,
                              "project_path": project_path,
                              "timeout_sec": timeout_sec, "model": model,
-                             "engine": engine})
+                             "engine": engine, "level": level})
         return run_id
 
 
@@ -554,11 +554,13 @@ async def test_a_build_goes_on_his_setting_for_builds(ready):
     from jarvis import brains_config, engine_choice
     server, _store, ex = ready
     brains_config.add("openai")
-    engine_choice.set_kind("build", "fixed", "codex", None)
+    engine_choice.set_kind("build", "codex")
     out = await server.tool_start_build({"project": "chitauri", "spec": SPEC})
-    assert (ex.spawned[0]["engine"], ex.spawned[0]["model"]) == ("codex", None)
+    # Codex at Default, level 3: the newest Terra.
+    assert (ex.spawned[0]["engine"], ex.spawned[0]["model"], ex.spawned[0]["level"]) == \
+        ("codex", "gpt-6.1-terra", 3)
     assert "on Codex" in out, out
-    # He names Claude for this one: kept, and on Sonnet as ever.
+    # He names Claude for this one: kept, at the kind's level.
     await server.tool_start_build({"project": "chitauri", "spec": SPEC, "engine": "claude"})
     assert (ex.spawned[1]["engine"], ex.spawned[1]["model"]) == ("claude", "sonnet")
 

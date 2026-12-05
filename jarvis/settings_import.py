@@ -176,9 +176,12 @@ def _copy_elsewhere() -> list[str]:
             log.warning("the brain in .env was not copied: %s", e)
     run_model = values.get("JARVIS_RUN_MODEL", "").strip()
     if run_model:
-        from jarvis import engine_choice
+        from jarvis import engine_choice, model_tiers
         try:
-            engine_choice.set_kind("run", "fixed", "claude", run_model)
+            # A model is no longer a setting: its brain and its level are
+            # (approved 2026-12-03); a name in no family keeps the Default.
+            level = model_tiers.tier_of("claude", run_model.lower())
+            engine_choice.set_kind("run", "claude", str(level) if level else None)
             out.append("JARVIS_RUN_MODEL")
         except Exception as e:  # noqa: BLE001
             log.warning("JARVIS_RUN_MODEL in .env was not copied: %s", e)

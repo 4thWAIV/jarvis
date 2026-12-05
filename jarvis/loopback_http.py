@@ -11,11 +11,18 @@ take the name from the address.
 """
 
 import http.server
+import socket
 import socketserver
 
 
 class LoopbackHTTPServer(http.server.HTTPServer):
-    """`http.server.HTTPServer` without the reverse DNS lookup on bind."""
+    """`http.server.HTTPServer` without the reverse DNS lookup on bind, and
+    with a listen queue the size of the system's (`socket.SOMAXCONN`):
+    socketserver's default of 5 is full as soon as a package run's research
+    searches open their connections at once, and macOS then drops the rest,
+    whose connect times out after about 75 s (Errno 60)."""
+
+    request_queue_size = socket.SOMAXCONN
 
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)

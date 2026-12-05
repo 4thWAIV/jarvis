@@ -1818,3 +1818,64 @@ async def test_live_partial_chunks_do_not_duplicate_permanent_transcript(env):
     events = store.get_events(run_id, limit=100)
     assert len(events) == 14
     assert all(event['kind'] != 'stream_event' for event in events)
+
+
+def _refusing_claude(tmp_path: Path, refused: tuple[str, ...]) -> str:
+    """A stand-in `claude` that refuses the models named, as Claude Code
+    does (nothing done, the model named in its words), and runs any other,
+    each try's arguments appended to tries.jsonl."""
+    tries = tmp_path / "tries.jsonl"
+    body = (
+        "import json\n"
+        f"open({str(tries)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "model = sys.argv[sys.argv.index('--model') + 1]\n"
+        f"if model in {refused!r}:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': True,\n"
+        "        'num_turns': 1, 'result': 'There is an issue with the selected model (' +\n"
+        "        model + '). It may not exist or you may not have access to it.',\n"
+        "        'usage': {'input_tokens': 0, 'output_tokens': 0}}))\n"
+        "    sys.exit(1)\n"
+        f"sys.stdout.write(open({str(FIXTURE)!r}).read())\n")
+    return _script(tmp_path, "refusing_claude.py", body)
+
+
+def _tries(tmp_path: Path) -> list[list[str]]:
+    return [json.loads(line) for line in (tmp_path / "tries.jsonl").read_text().splitlines()]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_model_is_replaced_by_the_next_stronger_level(env):
+    """Never fail for want of a model (approved 2026-12-03): Sonnet (level 3)
+    refused, the run goes on on Opus (level 2), in a new session."""
+    store, mod, tmp = env
+    ex = mod.RunExecutor(store, claude_path=_refusing_claude(tmp, ("sonnet",)))
+    run_id = await ex.spawn("do a thing", "proj", str(tmp), "api", model="sonnet", level=3)
+    run = await ex.wait_for(run_id, timeout=20)
+    assert run["status"] == store.RunStatus.SUCCEEDED, run
+    assert (run["requested_model"], run["level"]) == ("opus", 3)
+    first, second = _tries(tmp)
+    assert first[first.index("--model") + 1] == "sonnet"
+    assert second[second.index("--model") + 1] == "opus"
+    assert first[first.index("--session-id") + 1] == run_id
+    assert second[second.index("--session-id") + 1] == run["engine_session"] != run_id
+
+
+@pytest.mark.asyncio
+async def test_with_every_stronger_model_refused_the_weaker_level_is_taken(env):
+    store, mod, tmp = env
+    ex = mod.RunExecutor(store, claude_path=_refusing_claude(tmp, ("sonnet", "opus")))
+    run = await ex.wait_for(await ex.spawn("x", "proj", str(tmp), "api", model="sonnet",
+                                           level=3), timeout=20)
+    assert run["status"] == store.RunStatus.SUCCEEDED, run
+    assert [t[t.index("--model") + 1] for t in _tries(tmp)] == ["sonnet", "opus", "haiku"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_with_every_model_refused_fails_saying_so(env):
+    store, mod, tmp = env
+    ex = mod.RunExecutor(store, claude_path=_refusing_claude(
+        tmp, ("sonnet", "opus", "haiku")))
+    run = await ex.wait_for(await ex.spawn("x", "proj", str(tmp), "api", model="sonnet",
+                                           level=3), timeout=20)
+    assert run["status"] == store.RunStatus.FAILED
+    assert "selected model" in run["error"]

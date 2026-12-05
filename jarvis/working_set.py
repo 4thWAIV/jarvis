@@ -1,51 +1,44 @@
-"""What a swarm participant is given of the evidence (construction-drafts.md
-"The author works from a prioritized working set and calls back for more",
-approved by Tim 2026-11-21).
+"""What a swarm participant is given of the evidence in its first message
+(construction-drafts.md "The author's material in tiers, ordered by
+source", approved by Tim 2026-12-02; it replaces the working set's
+question filter of 2026-11-21, which dropped every sentence bearing on no
+single question).
 
-Every turn is given the prioritized working set, never the evidence
-whole, whether or not the whole would fit the room the model's window
-leaves (`room`: pages.Budget, never over half the window): measured on
-package-1e99ffdfe127, giving every file whole took author turns of 344,000
-to 1,907,379 tokens. A file is read whole only on request, through the
-tools. It holds, in this order:
+The evidence is tiered by evidence_tiers.py: every sentence and fact in
+one tier, none cut. A participant's first message holds its share's High
+in source order and a map of what Medium and Low hold per file and per
+question, never the evidence whole; Medium and Low, and every file, are
+read through the tagged tools. In this order:
 
-  legend       what a mark says: [s4 q1 .9 evidence .8] is sentence (or
-               fact) s4, bearing on question q1 at .9 and marked evidence
-               at .8; the handoff's questions numbered q1, q2 ... (only the
-               handoff's own questions: classification's `background` is no
-               question); every score shown is 0.5 or more (`BEARS`)
-  contents     a table of contents of the evidence: each stored file, its
-               type, size, Tim's knowledge state and a one-line summary
-               (its first heading, else its first sentence; no model call)
-  the working  set: for each question, the sentences (and
-               facts) bearing on it at BEARS or more, highest first, then
-               by their label scores, under the file they are in (named
-               once), each with its mark, its words given once (under the
-               question it bears on most); cut lowest priority first, the
-               set saying how much was left out and which tools read it
-  hits         the program's search results, each short (its path, score,
-               which index found it and the opening of its words)
+  legend   what a mark says: [s4 q1 .9 evidence .8] is sentence (or fact)
+           s4, bearing on question q1 at .9 and marked evidence at .8;
+           the handoff's questions numbered q1, q2 ... (only the handoff's
+           own questions: classification's `background` is no question);
+           every score shown is 0.5 or more (`evidence_tiers.BEARS`); and
+           what each tier holds
+  map      each stored file (its type, size, Tim's knowledge state, whether
+           it is the sender's, a one-line summary) with how many items and
+           tokens each tier holds in it, then the same per question
+  high     each file's High items together in the file's own order, the
+           files in the evidence's order, under the file's heading (its
+           state, and the sender's when it is); an item's state only where
+           it differs from its file's
+  hits     the program's search results (the author's), each short
+  note     what was given and how to read the rest
 """
 from __future__ import annotations
 
 import json
-import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
-from jarvis import pages, sessions
+from jarvis import evidence_tiers as et, pages, sessions
 
-# A sentence is prioritized for a question it bears on at least this much
-# (the classification score; the construction draft's "0.5 or more").
-BEARS = 0.5
-# The words of a search hit given, and of a file's one-line summary.
+BEARS = et.BEARS
+# The words of a search hit given.
 HIT_CHARS = 280
-SUMMARY_CHARS = 160
 # What the note saying what was left out may take.
 NOTE_TOKENS = 400
-
-_HEADING = re.compile(r"[ \t]{0,3}#{1,6}[ \t]+(.*?\S)[ \t]*#*[ \t]*")
-_SENTENCE = re.compile(r"(.+?[.!?])(?:\s|$)", re.DOTALL)
 
 
 # ── the room ──────────────────────────────────────────────────────────────
@@ -61,33 +54,6 @@ def room(budget: pages.Budget) -> int:
 
 # ── the parts ─────────────────────────────────────────────────────────────
 
-def summary_line(text: str) -> str:
-    """A file's one line: its first heading, else its first sentence."""
-    lines = (text or "").splitlines()
-    heading = next((match for line in lines if (match := _HEADING.fullmatch(line))), None)
-    if heading:
-        line = heading.group(1)
-    else:
-        lines = [l.strip() for l in lines if re.search(r"[^\W\d_]", l)]
-        first = " ".join(lines[:3])
-        found = _SENTENCE.match(first)
-        line = found.group(1) if found else first
-    line = " ".join(line.split())
-    return line if len(line) <= SUMMARY_CHARS else line[:SUMMARY_CHARS - 1] + "…"
-
-
-def contents(rows, texts: dict[str, str], states: Optional[tuple[str, ...]] = None) -> list[str]:
-    """The table of contents: one line a stored file."""
-    out = []
-    for r in rows:
-        if not r.stored or (states is not None and r.knowledge_state not in states):
-            continue
-        out.append(sessions._tag("file", summary_line(texts.get(r.stored, "")), path=r.stored,
-                                 type=r.file_type or r.type, size=r.size,
-                                 state=r.knowledge_state))
-    return out
-
-
 def _score(v: float) -> str:
     """A score in one or two figures: .7, .85, 1."""
     return "1" if v >= 1 else f"{v:.2f}".rstrip("0").rstrip(".").lstrip("0") or "0"
@@ -100,96 +66,74 @@ def numbered(question_order: list[str]) -> dict[str, str]:
 
 def mark(item_id: str, questions: dict, labels: dict, names: dict[str, str]) -> str:
     """One sentence's (or fact's) mark: its id, each question it bears on
-    and each label, at BEARS or more, highest first; "" when it has none."""
+    and each label, at BEARS or more, highest first; its id alone when it
+    has none."""
     said = [f"{names[q]} {_score(v)}" for q, v in
             sorted(questions.items(), key=lambda kv: -kv[1]) if q in names and v >= BEARS]
     said += [f"{k} {_score(v)}" for k, v in sorted(labels.items(), key=lambda kv: -kv[1])
              if isinstance(v, (int, float)) and v >= BEARS]
-    return f"[{item_id} {' '.join(said)}]" if said else ""
+    return f"[{' '.join([item_id] + said)}]"
 
 
-@dataclass
-class Sentence:
-    """One marked sentence (or fact) of a file, with its marks."""
-    id: str
-    file: str
-    start: Optional[int]
-    end: Optional[int]
-    text: str
-    state: str
-    labels: dict = field(default_factory=dict)
-    questions: dict = field(default_factory=dict)       # each handoff question, at BEARS or more
-    fact: bool = False          # a fact (a value within a line), not a sentence
-
-    @property
-    def question(self) -> str:
-        """The question it bears on most (the first given on a tie)."""
-        return max(self.questions, key=lambda q: self.questions[q])
-
-    @property
-    def priority(self) -> tuple[float, float]:
-        return (max(self.questions.values(), default=0.0),
-                max(self.labels.values(), default=0.0))
-
-    def mark(self, names: dict[str, str]) -> str:
-        return mark(self.id, self.questions, self.labels, names)
-
-    def line(self, names: dict[str, str]) -> str:
-        """Its mark and its words, one line of the working set."""
-        return f"{self.mark(names)} {' '.join(self.text.split())}".strip()
+def line(item: et.Item, names: dict[str, str], file_state: str) -> str:
+    """One item of High: its mark (its state where it differs from its
+    file's) and its words."""
+    shown = mark(item.id, item.questions, item.labels, names)
+    if item.state != file_state:
+        shown = shown[:-1] + f" state {item.state}]"
+    return f"{shown} {' '.join(item.text.split())}"
 
 
-def _sentences(entry: dict, file: str, state: str, question_order: list[str]) -> list[Sentence]:
-    """Every sentence and fact of one file's marks, each with the handoff's
-    questions it bears on at BEARS or more (never classification's
-    background) and its labels."""
-    asked = set(question_order)
-    marks = entry.get("marks") or {}
-    bears = {q.get("item"): {k: v for k, v in (q.get("scores") or {}).items()
-                             if k in asked and isinstance(v, (int, float)) and v >= BEARS}
-             for q in marks.get("questions") or []}
-    items = [(p.get("id"), p.get("segment") or "", p.get("position") or {},
-              p.get("scores") or {}, False) for p in marks.get("parts") or []]
-    items += [(f.get("id"), f"{f.get('field')}: {f.get('value')}" if f.get("field")
-               else str(f.get("value")), f.get("position") or {}, {}, True)
-              for f in marks.get("facts") or []]
-    return [Sentence(str(item_id), file, pos.get("start"), pos.get("end"), text, state,
-                     {k: v for k, v in labels.items() if isinstance(v, (int, float))},
-                     bears.get(item_id) or {}, fact)
-            for item_id, text, pos, labels, fact in items if text.strip()]
-
-
-def _entries(marked: dict, rows, states: Optional[tuple[str, ...]]):
-    """(entry, file, state) for each marked file of this share, in the
-    manifest's order."""
-    state_of = {r.stored: r.knowledge_state for r in rows if r.stored}
-    by_file = {e.get("file"): e for e in marked.get("files") or []}
-    for r in rows:
-        if r.stored in by_file and (states is None or state_of[r.stored] in states):
-            yield by_file[r.stored], r.stored, state_of[r.stored]
-
-
-def prioritized(marked: dict, rows, question_order: list[str],
-                states: Optional[tuple[str, ...]] = None) -> list[Sentence]:
-    """Every sentence and fact marking found bearing on one of the
-    handoff's questions (`question_order`; classification's background is
-    no question) at BEARS or more, highest first: by its question score,
-    then its label scores, then the question's order and where it is."""
-    out = [s for entry, file, state in _entries(marked, rows, states)
-           for s in _sentences(entry, file, state, question_order) if s.questions]
-    order = {q: n for n, q in enumerate(question_order)}
-    out.sort(key=lambda s: (-s.priority[0], -s.priority[1], order.get(s.question, len(order)),
-                            s.file, s.start if s.start is not None else 0))
-    return out
+# The tiers, in the program's words (the material's legend).
+TIERS_SAID = (
+    "The evidence is in three tiers; every sentence and fact is in one, none is cut. "
+    "High (given here, in source order): the current user's own record on the work; "
+    "anything bearing on a question unless it has a remove label; anything with a keep or "
+    "fix label. Medium: unlabelled prose; the facts the program read from logs, CI and test "
+    "results; a question-bearing sentence with a remove label. Low: a remove-labelled "
+    "sentence bearing on no question. "
+    "The map says what Medium and Low hold per file and per question; read them with "
+    "evidence_items, evidence_search and evidence_around.")
 
 
 def legend(names: dict[str, str], question_text: Optional[dict[str, str]] = None) -> str:
-    """What a mark says, and the questions by their short names."""
+    """What a mark says, the questions by their short names, and what each
+    tier holds."""
     said = "\n".join(f"{short}: {(question_text or {}).get(q) or q}" for q, short in names.items())
     return sessions._tag("marks", (
         "Each mark is the program's, never the file's words: [s4 q1 .9 evidence .8] is "
         "sentence s4, bearing on question q1 at .9 and marked evidence at .8. Every score "
-        "shown is 0.5 or more.\n" + said))
+        "shown is 0.5 or more.\n" + said + "\n" + TIERS_SAID))
+
+
+def _tier_attrs(counts: dict, prefix: str = "") -> dict:
+    return {f"{prefix}{t}": counts[t]["items"] for t in et.TIERS} | {
+        f"{prefix}{t}_tokens": counts[t]["tokens"] for t in (et.MEDIUM, et.LOW)}
+
+
+def map_text(evidence: et.Evidence, not_given: dict[str, int]) -> str:
+    """The map: each file with what each tier holds in it, then each
+    question; `not_given`, High items of a file the room did not hold."""
+    shown = evidence.map()
+    lines = []
+    for f in shown["files"]:
+        attrs = {"path": f["file"], "type": f["type"], "size": f["size"], "state": f["state"],
+                 "from": f.get("from")}
+        if f.get("given"):
+            attrs["given"] = f["given"]
+        elif f.get("tiers"):
+            attrs |= _tier_attrs(f["tiers"])
+        else:
+            attrs["marked"] = "no"
+        if not_given.get(f["file"]):
+            attrs["high_not_given"] = not_given[f["file"]]
+        lines.append(sessions._tag("file", f["summary"], **attrs))
+    names = numbered(evidence.questions)
+    for q in shown["questions"]:
+        lines.append(sessions._tag("question", q["asks"],
+                                   id=names.get(q["question"], "none"),
+                                   **_tier_attrs(q["tiers"])))
+    return sessions._tag("map", "\n" + "\n".join(lines) + "\n")
 
 
 def short_hits(looked: list[dict]) -> list[str]:
@@ -217,79 +161,86 @@ def short_hits(looked: list[dict]) -> list[str]:
 class WorkingSet:
     text: str
     tokens: int
-    given: dict                 # how many of each part are in it
-    total: dict                 # how many of each there were
-    left_out_tokens: int        # what was left out, counted as given
+    given: dict                 # how many of each part are in it (high, hits)
+    total: dict                 # how many of each there were (high, medium, low, hits)
+    tiers: dict                 # each tier's items and tokens, of this share
+    left_out_tokens: int        # High and hits the room did not hold, counted as given
 
     @property
     def cut(self) -> bool:
-        return any(self.given[k] < self.total[k] for k in self.total)
+        return any(self.given[k] < self.total[k] for k in self.given)
 
 
 def build(rows, texts: dict[str, str], marked: dict, question_order: list[str],
           looked: list[dict], room_tokens: int, *, reads: str,
           states: Optional[tuple[str, ...]] = None) -> WorkingSet:
     """What a participant is given of the evidence in at most `room_tokens`:
-    always the working set, never the files whole, cutting the lowest
-    priority first (the contents, then the hits, then the sentences highest
-    first), with a note of what was left out and how to read it (`reads`:
-    the tools and where). `question_order` is the handoff's questions only."""
+    the legend, the map, its share's High in source order, then the
+    search hits; never Medium, Low or a file whole (`reads`: how it reads
+    them). High is never cut while the room holds it (measured: it fits
+    the author's first turn in every package checked); past the room, what
+    is left of it is counted in the map, and the note says so.
+    `question_order` is the handoff's questions only."""
+    evidence = et.Evidence(rows, texts, marked, question_order, states)
     names = numbered(question_order)
-    asks = {q.get("id"): q.get("asks") for q in marked.get("questions") or []}
-    head = legend(names, asks)
-    toc = contents(rows, texts, states)
+    head = legend(names, evidence.asks)
+    high = evidence.of_tier(et.HIGH)
     hits = short_hits(looked)
-
-    sentences = prioritized(marked, rows, question_order, states)
-    ranked = ([("contents", line) for line in toc] + [("hits", h) for h in hits]
-              + [("sentences", s) for s in sentences])
-    budget = room_tokens - NOTE_TOKENS - pages.tokens(head) - 1
+    state_of = {f.stored: f for f in evidence.files}
+    headings = {f.stored: sessions._tag("from", "\n\n", file=f.stored, state=f.state,
+                                        whose="the sender's" if f.from_sender else None)
+                for f in evidence.files}
+    whole_map = map_text(evidence, {})
+    budget = (room_tokens - NOTE_TOKENS - pages.tokens(head) - pages.tokens(whole_map) - 3)
     used, kept, opened = 0, [], set()
-    for kind, thing in ranked:
-        if kind == "sentences":
-            # A file is named once under each question it is shown for.
-            cost = pages.tokens(thing.line(names)) + 1
-            if (thing.question, thing.file) not in opened:
-                cost += pages.tokens(sessions._tag("from", "\n\n", file=thing.file)) + 1
-        else:
-            cost = pages.tokens(thing) + 1
+    for item in high:
+        cost = pages.tokens(line(item, names, state_of[item.file].state)) + 1
+        if item.file not in opened:
+            cost += pages.tokens(headings[item.file]) + 1
         if used + cost > budget:
             break
-        kept.append((kind, thing))
-        if kind == "sentences":
-            opened.add((thing.question, thing.file))
+        kept.append(item)
+        opened.add(item.file)
         used += cost
-    given = {k: sum(1 for kind, _ in kept if kind == k) for k in ("contents", "sentences", "hits")}
-    total = {"contents": len(toc), "sentences": len(sentences), "hits": len(hits)}
-    left = sum(pages.tokens(t.line(names) if k == "sentences" else t)
-               for k, t in ranked[len(kept):])
-    whole = sum(pages.tokens(texts.get(r.stored, "")) for r in rows if r.stored
-                and (states is None or r.knowledge_state in states))
-    parts = [head]
-    shown_toc = [t for k, t in kept if k == "contents"]
-    if shown_toc:
-        parts.append(sessions._tag("contents", "\n" + "\n".join(shown_toc) + "\n"))
-    by_question: dict[str, dict[str, list[Sentence]]] = {}
-    for kind, s in kept:
-        if kind == "sentences":
-            by_question.setdefault(s.question, {}).setdefault(s.file, []).append(s)
-    for q in question_order:
-        if by_question.get(q):
-            parts.append(sessions._tag("prioritized", "\n" + "\n".join(
-                sessions._tag("from", "\n" + "\n".join(s.line(names) for s in said) + "\n",
-                              file=file)
-                for file, said in by_question[q].items()) + "\n", question=names[q]))
-    shown_hits = [t for k, t in kept if k == "hits"]
+    shown_hits = []
+    for h in hits:
+        cost = pages.tokens(h) + 1
+        if len(kept) < len(high) or used + cost > budget:
+            break
+        shown_hits.append(h)
+        used += cost
+    not_given: dict[str, int] = {}
+    for item in high[len(kept):]:
+        not_given[item.file] = not_given.get(item.file, 0) + 1
+    parts = [head, map_text(evidence, not_given) if not_given else whole_map]
+    by_file: dict[str, list[et.Item]] = {}
+    for item in kept:
+        by_file.setdefault(item.file, []).append(item)
+    if by_file:
+        parts.append(sessions._tag("high", "\n" + "\n".join(
+            sessions._tag("from", "\n" + "\n".join(line(i, names, state_of[f].state)
+                                                    for i in said) + "\n",
+                          file=f, state=state_of[f].state,
+                          whose="the sender's" if state_of[f].from_sender else None)
+            for f, said in by_file.items()) + "\n"))
     if shown_hits:
         parts.append(sessions._tag("hits", "\n" + "\n".join(shown_hits) + "\n"))
-    note = (f"This is a working set, not everything: the evidence whole (about {whole:,} "
-            f"tokens) is never given, and the contents name every file ({total['contents']}). It "
-            f"holds {given['contents']} of {total['contents']} contents lines, "
-            f"{given['sentences']} of {total['sentences']} prioritized sentences and "
-            f"{given['hits']} of {total['hits']} search hits")
-    note += (f"; about {left:,} tokens of them were left out, lowest priority first. "
-             if left else ". ")
-    note += f"Read anything more you need: {reads}"
+    tiers = evidence.map()["tiers"]
+    left = (sum(pages.tokens(i.text) for i in high[len(kept):])
+            + sum(pages.tokens(h) for h in hits[len(shown_hits):]))
+    note = (f"Given here: the map of every file, {len(kept)} of {len(high)} High items"
+            + (f" and {len(shown_hits)} of {len(hits)} search hits" if hits else "")
+            + f". Medium ({tiers[et.MEDIUM]['items']} items, about "
+            f"{tiers[et.MEDIUM]['tokens']:,} tokens) and Low ({tiers[et.LOW]['items']} items, "
+            f"about {tiers[et.LOW]['tokens']:,} tokens) are not given here: the map says what "
+            "they hold.")
+    if not_given:
+        note += (f" The room did not hold {len(high) - len(kept)} High items (about "
+                 f"{left:,} tokens with the hits left out); the map names their files.")
+    note += f" Read anything more you need: {reads}"
     parts.append(sessions._tag("left_out", note))
     text = "\n".join(parts)
-    return WorkingSet(text, pages.tokens(text), given, total, left)
+    given = {"high": len(kept), "hits": len(shown_hits)}
+    total = {"high": len(high), "medium": tiers[et.MEDIUM]["items"],
+             "low": tiers[et.LOW]["items"], "hits": len(hits)}
+    return WorkingSet(text, pages.tokens(text), given, total, tiers, left)

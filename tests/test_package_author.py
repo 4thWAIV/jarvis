@@ -230,7 +230,7 @@ def test_the_author_goes_on_his_package_author_setting(tmp_path, monkeypatch):
     missing, so it fails saying so) and never on the caller's Claude."""
     from jarvis import brains_config, engine_choice
     brains_config.add("openai")
-    engine_choice.set_kind("package_author", "fixed", "codex", "gpt-test")
+    engine_choice.set_kind("package_author", "codex")
     folder = tmp_path / 'bin'
     folder.mkdir()
     caller = folder / 'claude'
@@ -243,8 +243,8 @@ def test_the_author_goes_on_his_package_author_setting(tmp_path, monkeypatch):
         pa.prepare(handoff(tmp_path), 'claude', tmp_path / 'out', session='origin')
     [receipt] = (tmp_path / 'out').glob('author/*/author-receipt.json')
     value = json.loads(receipt.read_text())
-    assert (value['engine'], value['requester_engine'], value['chosen_by']) == \
-        ('codex', 'claude', 'fixed')
+    assert (value['engine'], value['level'], value['requester_engine'], value['chosen_by']) == \
+        ('codex', 2, 'claude', 'codex')
     assert 'No such file' in value['error']
 
 

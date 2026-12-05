@@ -238,6 +238,7 @@ class _Run:
     heard_at: float = field(default_factory=time.monotonic)
     lost_at: Optional[float] = None
     activity: dict = field(default_factory=dict)
+    answered: bool = False          # an item completed: the turn did something
 
 
 class CodexEngine:
@@ -410,6 +411,11 @@ class CodexEngine:
                 "threadId": run.thread_id, "input": [{"type": "text", "text": prompt}]})
             run.turn_id = str((turn.get("turn") or {}).get("id") or "") or None
         except RuntimeError as e:                      # the app server refused
+            from jarvis.run_executor import ModelRefused, model_refused
+            if model_refused(str(e)):
+                # Its model, before anything was done: the executor starts
+                # the run again on the model that replaces it.
+                raise ModelRefused(model, f"the Codex app server refused {model}: {e}") from None
             await ex._finish(run_id, failed, error=f"the Codex app server refused the run: {e}")
             return
         except asyncio.TimeoutError:
@@ -457,6 +463,7 @@ class CodexEngine:
                 if method == "item/completed":
                     event = neutral(params.get("item") or {})
                     if event is not None:
+                        run.answered = True
                         events.add("assistant", event, json.dumps(event))
                         if (params.get("item") or {}).get("type") == "agentMessage":
                             said = str(params["item"].get("text") or "") or said
@@ -482,6 +489,12 @@ class CodexEngine:
         if run_id in ex._cancelling:
             # However it came to an end, he asked for it to stop.
             outcome = (status.CANCELLED, {})
+        from jarvis.run_executor import ModelRefused, model_refused
+        if outcome[0] == status.FAILED and not said and not run.answered \
+                and model_refused(outcome[1].get("error") or ""):
+            # The turn ended on its model refused, nothing done: the
+            # executor starts the run again on the model that replaces it.
+            raise ModelRefused(model, outcome[1]["error"])
         await ex._finish(run_id, outcome[0], **outcome[1])
         await self._read_limits()
 
