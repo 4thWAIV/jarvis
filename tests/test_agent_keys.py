@@ -227,7 +227,7 @@ def test_switching_the_agent_on_onboards_its_key_as_his_act(wired, monkeypatch):
     assert onboarded["state"] == "onboarded" and onboarded["onboarded_by"] == "page"
     assert onboarded["onboarded_at"] >= before
     assert {g["right"] for g in onboarded["rights"]} == {"work", "workflows", "packages", "research",
-                                                         "watch"}
+                                                         "watch", "runs"}
     assert store.get("agent_key", key.fingerprint).state == "resolved"
     assert [e["kind"] for e in agent_key_store.events(key.fingerprint)] == [
         "submitted", "proven", "onboarded"]
@@ -251,7 +251,7 @@ def test_the_brain_reads_the_keys_and_revokes_one_as_his_revoke_does(wired):
     agent = Agent(home, PLAN).onboarded()
     said = server.tool_agent_keys({})
     assert "Planning" in said and agent.fingerprint in said and "onboarded" in said
-    assert "rights: packages, research, watch, work, workflows" in said
+    assert "rights: packages, research, runs, watch, work, workflows" in said
     assert "revoke_agent_key" in server.ACTING_TOOLS
     assert "Revoked" in server.tool_revoke_agent_key({"name": "Planning"})
     assert "already" in server.tool_revoke_agent_key({"fingerprint": agent.fingerprint})
@@ -371,7 +371,7 @@ def test_rights_bound_what_a_key_opens(wired):
     server, _, _, _, home = wired
     client = TestClient(server.app)
     agent = Agent(home, PLAN).onboarded()
-    for path in ("/api/runs", "/api/restart", "/internal/tool", "/api/capture/1/accept",
+    for path in ("/api/restart", "/internal/tool", "/api/capture/1/accept",
                  f"/api/agents/{PLAN}/active"):
         r = agent.post(client, path, {})
         assert r.status_code == 403 and "rights" in r.json()["error"], path

@@ -381,12 +381,50 @@ def _package(name: str, arguments: dict) -> tuple[bool, str, None]:
     return True, json.dumps(result, ensure_ascii=False), None
 
 
+# --- starting agents --------------------------------------------------------
+
+RUN_SPECS: tuple[dict, ...] = (
+    {"name": "start_run",
+     "description": "Start an agent through JARVIS: a run in a project folder that carries "
+                    "out the prompt and is recorded, watched and shown like every run JARVIS "
+                    "starts (follow it with run_status). Without engine or model, Settings, "
+                    "Brains decides which brain and level agent runs go on.",
+     "inputSchema": {"type": "object", "properties": {
+         "prompt": {**_STR, "description": "What the agent is to do, in full."},
+         "project_path": {**_STR, "description": "The absolute path of the folder it works in."},
+         "project_name": {**_STR, "description": "The project's name; the folder's name if left out."},
+         "engine": {**_STR, "description": "claude or codex, for this one run."},
+         "model": {**_STR, "description": "A model or level for this one run."},
+         "timeout_sec": {"type": "number", "description": "Its wall clock; Settings' when left out."}},
+         "required": ["prompt", "project_path"]}},
+)
+_RUN_TOOLS = {s["name"] for s in RUN_SPECS}
+
+
+def _start_run(arguments: dict) -> tuple[bool, str, None]:
+    """POST /api/runs, signed with the agent's own key (the `runs` right)."""
+    body = {k: arguments[k] for k in ("prompt", "project_path", "project_name", "engine",
+                                      "model", "timeout_sec") if arguments.get(k) not in (None, "")}
+    try:
+        client = signed_client(CERT, session_of(arguments), "runs")
+        r = client.post("/api/runs", body)
+    except SystemExit as no_key:
+        return False, str(no_key), None
+    except TimedOut:
+        return False, "JARVIS did not answer in time.", None
+    except (urllib.error.URLError, OSError):
+        return False, "The JARVIS server is unreachable.", None
+    if r.status_code != 200:
+        return False, f"JARVIS refused the run ({r.status_code}): {r.text}", None
+    return True, r.text, None
+
+
 # --- the server -----------------------------------------------------------
 
 def tool_specs() -> list[dict]:
     """Every tool an agent is offered."""
     return research_specs() + [c.spec() for c in COMMANDS] + \
-        [_with_session(s) for s in PACKAGE_SPECS]
+        [_with_session(s) for s in PACKAGE_SPECS + RUN_SPECS]
 
 
 _PACKAGE_TOOLS = {s["name"] for s in PACKAGE_SPECS}
@@ -400,6 +438,8 @@ def call(tool: str, arguments: dict) -> tuple[bool, str, dict | None]:
         return _command(tool, arguments)
     if tool in _PACKAGE_TOOLS:
         return _package(tool, arguments)
+    if tool in _RUN_TOOLS:
+        return _start_run(arguments)
     return _research(tool, arguments)
 
 
