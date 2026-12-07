@@ -1,4 +1,4 @@
 {
-  "standard": ["work", "workflows", "packages", "watch", "research"],
+  "standard": ["work", "workflows", "packages", "watch", "research", "runs"],
   "agents": {}
 }

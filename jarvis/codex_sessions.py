@@ -189,9 +189,16 @@ def _read_threads(path: Path) -> dict[str, dict]:
         columns = {r[1] for r in con.execute("pragma table_info(threads)")}
         # Codex 0.166 records which threads are subagents a session spawned.
         source = "thread_source" if "thread_source" in columns else "null"
+        # The name the user gave the thread in Codex (its own rename), when
+        # this Codex records one.
+        name = "name" if "name" in columns else "null"
+        # A side chat opened inside a session (`tui_side_chat`) is a thread
+        # of its own attached to that session's thread, and copies its name.
+        attached = "attached_thread_parent_id" if "attached_thread_parent_id" in columns else "null"
         rows = con.execute(
             "select id, rollout_path, cwd, title, git_branch, created_at_ms, updated_at_ms, "
-            f"{source} as thread_source from threads where archived = 0").fetchall()
+            f"{source} as thread_source, {name} as name, {attached} as attached_to "
+            "from threads where archived = 0").fetchall()
     finally:
         con.close()
     return {r["id"]: dict(r) for r in rows}
@@ -202,14 +209,29 @@ def _read_threads(path: Path) -> dict[str, dict]:
 threads = _threads
 
 
-def _thread_for(proc: CodexProcess, threads: dict[str, dict]) -> Optional[dict]:
+def is_session(thread: dict) -> bool:
+    """Whether a thread is a session's own conversation: never a subagent a
+    session spawned, nor a side chat opened inside one (attached to its
+    thread). Only these are agents; a side chat carries its session's name,
+    so listing it made a second agent of that name that nothing answers."""
+    return thread.get("thread_source") not in ("subagent", "tui_side_chat") \
+        and not thread.get("attached_to")
+
+
+def _thread_for(proc: CodexProcess, threads: dict[str, dict],
+                taken: frozenset = frozenset(), loaded: frozenset = frozenset()) -> Optional[dict]:
+    """The thread a Codex process has open. `codex resume` with no id (the
+    picker) says nothing of which it chose: it is taken to be the folder's
+    latest thread no other process has (`taken`), one the app server has
+    loaded (`loaded`) before any other, so two sessions resumed in one
+    folder are two agents, never one listed twice and one lost."""
     hint = proc.thread_hint
     if hint and hint in threads:
         return threads[hint]
     # A subagent's thread shares its parent's folder and is newer than it, but
     # no terminal runs it: a session is never one of its own subagents.
     here = [t for t in threads.values()
-            if t["cwd"] == proc.cwd and t.get("thread_source") != "subagent"]
+            if t["cwd"] == proc.cwd and is_session(t)]
     if not here:
         return None
     # A new session: the first thread made in its folder after it started.
@@ -217,7 +239,8 @@ def _thread_for(proc: CodexProcess, threads: dict[str, dict]) -> Optional[dict]:
     if newer and hint is None and "--last" not in proc.args:
         return min(newer, key=lambda t: t["created_at_ms"] or 0)
     # `codex resume --last`, or a picker choice: the folder's latest.
-    return max(here, key=lambda t: t["updated_at_ms"] or 0)
+    free = [t for t in here if t["id"] not in taken] or here
+    return max(free, key=lambda t: (t["id"] in loaded, t["updated_at_ms"] or 0))
 
 
 # Each transcript's tail as it was last read, by path, with the size and
@@ -485,13 +508,16 @@ class CodexSessions:
             return []
         threads = _threads(self.home)
         grouped: dict[str, list[CodexProcess]] = {}
-        for proc in procs:
-            thread = _thread_for(proc, threads)
+        loaded = frozenset(runtime_rows) if runtime_fresh else frozenset()
+        # Processes that name their thread first, then the rest oldest first,
+        # each taking a thread no process before it took.
+        for proc in sorted(procs, key=lambda p: (p.thread_hint not in threads, p.started)):
+            thread = _thread_for(proc, threads, frozenset(grouped), loaded)
             if thread:
                 grouped.setdefault(thread["id"], []).append(proc)
         if runtime_fresh:
             for tid in runtime_rows:
-                if tid in threads and threads[tid].get("thread_source") != "subagent":
+                if tid in threads and is_session(threads[tid]):
                     grouped.setdefault(tid, [])
         sessions = []
         for tid, group in grouped.items():
@@ -511,6 +537,7 @@ class CodexSessions:
                 pids=[p.pid for p in group],
                 primary_pid=first.pid if first else None,
                 roster_name="",
+                given_name=" ".join(str(thread.get("name") or "").split()),
                 title=(thread.get("title") or "").split("\n")[0][:120] or None,
                 last_prompt=r.last_prompt,
                 last_text=r.last_text,

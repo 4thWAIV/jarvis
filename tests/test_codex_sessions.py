@@ -22,14 +22,16 @@ from jarvis import session_watch as sw
 NOW = 2_000_000_000.0
 
 
-def _home(tmp_path, threads, sources=False):
-    """`sources`: the thread table has Codex 0.166's `thread_source` column."""
+def _home(tmp_path, threads, sources=False, names=False):
+    """`sources`: the thread table has Codex 0.166's `thread_source` column;
+    `names`: it has the `name` the user gives a thread."""
     home = tmp_path / "codex"
     home.mkdir()
     con = sqlite3.connect(home / "state_5.sqlite")
     con.execute("create table threads (id text, rollout_path text, cwd text, title text, "
                 "git_branch text, created_at_ms integer, updated_at_ms integer, archived integer"
-                + (", thread_source text)" if sources else ")"))
+                + (", thread_source text" if sources else "")
+                + (", name text, attached_thread_parent_id text)" if names else ")"))
     for t in threads:
         rollout = home / f"rollout-{t['id']}.jsonl"
         rollout.write_text("\n".join(json.dumps(x) for x in t.get("lines", [])))
@@ -38,6 +40,8 @@ def _home(tmp_path, threads, sources=False):
                int(t.get("archived", 0)))
         if sources:
             row += (t.get("source", "user"),)
+        if names:
+            row += (t.get("name"), t.get("attached_to"))
         con.execute(f"insert into threads values ({','.join('?' * len(row))})", row)
     con.commit()
     con.close()
@@ -93,6 +97,47 @@ def test_running_sessions_are_matched_to_their_threads_and_described(tmp_path):
     assert one.steerable is True
     assert by[T2].state == "working", "the new session is matched by folder and start time"
     assert by[T3].state == "needs_you", "idle on a question needs him, as for Claude"
+
+
+def test_a_thread_s_own_name_is_the_session_s_name(tmp_path):
+    """Codex records the name the user gives a thread; the agent goes by it,
+    else by its project, as a Claude Code session goes by its /rename."""
+    home = _home(tmp_path, [{"id": T1, "cwd": "/w/denice", "name": "  Designer "},
+                            {"id": T2, "cwd": "/w/denice", "created": NOW - 30}], names=True)
+    provider = cs.CodexSessions(home=home, processes=_procs(
+        cs.CodexProcess(11, NOW - 600, ["/x/codex", "resume", T1], "/w/denice"),
+        cs.CodexProcess(13, NOW - 40, ["/x/codex"], "/w/denice")))
+    by = {s.session_id: s for s in provider.discover(NOW)}
+    assert (by[T1].given_name, sw.agent_name(by[T1])) == ("Designer", "Designer")
+    assert (by[T2].given_name, sw.agent_name(by[T2])) == ("", "denice")
+
+
+def test_two_sessions_resumed_in_one_folder_are_two_agents(tmp_path):
+    """`codex resume` with no id names no thread. Both were taken to be the
+    folder's latest: one session listed twice, the other lost with its name."""
+    home = _home(tmp_path, [
+        {"id": T1, "cwd": "/w/denice", "name": "Designer", "created": NOW - 7200},
+        {"id": T2, "cwd": "/w/denice", "name": "Style", "created": NOW - 3600}],
+        sources=True, names=True)
+    provider = cs.CodexSessions(home=home, processes=_procs(
+        cs.CodexProcess(11, NOW - 600, ["/x/codex", "resume"], "/w/denice"),
+        cs.CodexProcess(12, NOW - 500, ["/x/codex", "resume"], "/w/denice")))
+    found = {s.session_id: s.given_name for s in provider.discover(NOW)}
+    assert found == {T1: "Designer", T2: "Style"}
+
+
+def test_a_side_chat_is_never_a_session_of_its_own(tmp_path):
+    """A side chat opened inside a Codex session is a thread attached to it
+    that copies its name: listed, it was a second "Designer" nobody could
+    reach. It is no session, so no agent; the session it is in is."""
+    home = _home(tmp_path, [
+        {"id": T1, "cwd": "/w/denice", "name": "Designer", "created": NOW - 3600},
+        {"id": T2, "cwd": "/w/denice", "name": "Designer", "created": NOW - 30,
+         "source": "tui_side_chat", "attached_to": T1}], sources=True, names=True)
+    provider = cs.CodexSessions(home=home, processes=_procs(
+        cs.CodexProcess(11, NOW - 600, ["/x/codex", "resume", T1], "/w/denice"),
+        cs.CodexProcess(13, NOW - 40, ["/x/codex"], "/w/denice")))
+    assert [s.session_id for s in provider.discover(NOW)] == [T1]
 
 
 def test_a_session_with_no_transcript_yet_is_fresh_and_an_archived_thread_is_not_listed(tmp_path):

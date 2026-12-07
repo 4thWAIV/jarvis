@@ -134,6 +134,12 @@ RIGHTS_FILE_NAME = "agent-rights.json"
 # list equal to it is no exception, any other differs from it by its
 # exceptions.
 LEGACY_STANDARD: tuple[str, ...] = ("work", "workflows", "packages", "watch")
+# The standard rights shipped before the current ones. A rights file whose
+# standard is still one of these was never changed by him, so it takes the
+# shipped standard when JARVIS updates (`current`); one he changed is his.
+SHIPPED_BEFORE: tuple[frozenset[str], ...] = (
+    frozenset(("work", "workflows", "packages", "watch", "research")),
+)
 # Who an onboarded agent's rights are recorded as given by.
 FROM_FILE = "rights file"
 
@@ -235,7 +241,10 @@ def current() -> RightsFile:
         if _cache[0] == stamp:
             return _cache[1]
     try:
-        found = _parse(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        found = _parse(text)
+        if frozenset(found.standard) in SHIPPED_BEFORE:
+            found = _take_shipped_standard(path, text)
     except (OSError, ValueError) as e:
         log.warning("agent rights: %s cannot be used (%s); using the shipped default "
                     "until it is fixed", path, e)
@@ -243,6 +252,17 @@ def current() -> RightsFile:
     with _lock:
         _cache = (stamp, found)
     return found
+
+
+def _take_shipped_standard(path: Path, text: str) -> RightsFile:
+    """The rights file with the shipped standard in place of an earlier
+    shipped one, its exceptions kept, written back."""
+    raw = json.loads(text)
+    raw["standard"] = list(_shipped().standard)
+    text = json.dumps(raw, indent=2) + "\n"
+    path.write_text(text, encoding="utf-8")
+    log.info("agent rights: %s takes the shipped standard %s", path, raw["standard"])
+    return _parse(text)
 
 
 def _agent_name(session_id: str) -> str:

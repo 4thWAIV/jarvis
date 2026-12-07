@@ -238,22 +238,20 @@ TOOL_SPECS = [
     {
         "name": "messages_to_him",
         "description": (
-            "His messages as one kind of thing, each on its Work item first: with no "
-            "arguments, each Work item with messages (how many are new, its first new one) "
-            "and the new messages that belong to no item, newest first, with how many are "
-            "read; with work, that item's whole conversation, oldest first, his replies in "
-            "it; with general, only the new messages that belong to no item; with read, the "
-            "ones that belong to no item he has read or answered and is not done with (the "
-            "Inbox's Read section). Each message has from, about (its Work item), "
-            "says, carries (a package inbox row), state (new, read, answered, done) and when "
-            "it came, his local time (local: \"2026-11-12 15:42\", the form to pass "
-            "read_aloud, reply, mark_message and open_inbox_package as at; when: \"today "
-            "15:42\", words for him only, since today changes at midnight). "
-            "When he asks what is new, give new: every new message in the Inbox's order "
-            "(each Work item with new messages, then the general ones), which puts him on "
-            "the first; tell him each item's in a sentence (from, about, what it says, a "
-            "package it carries), then read_aloud, open_inbox_package and reply act on the "
-            "one he is on. The JSON comes a page at a time: read every page before answering."),
+            "His messages, each on its Work item first, as lists of one line a message: "
+            "its id, when it came (local, \"2026-11-12 15:42\", the form to pass read_aloud, "
+            "reply, mark_message and open_inbox_package as at; and when, \"today 15:42\", "
+            "words for him only, since today changes at midnight), who it is from, its Work "
+            "item (id and title) or the Inbox, its state (new, read, answered, done), the "
+            "package it carries and its first line. With no arguments, each Work item with "
+            "messages (how many new of how many) and the new messages in his Inbox; with "
+            "new, every new message in the Inbox's order (each Work item's, then the Inbox's), "
+            "which puts him on the first, with how many on Work items and in the Inbox; with "
+            "general, the new ones in his Inbox; with read, the Inbox's Read section; with "
+            "work, that item's whole conversation, oldest first, his replies in it, each "
+            "message whole (JSON). A list comes a page at a time: the first page's head says "
+            "how many there are, which is often all he asked; read further pages only as far "
+            "as what he asked needs. read_aloud gives any one message whole."),
         "inputSchema": {"type": "object", "properties": {
             "new": {"type": "boolean",
                     "description": "\"What's new?\": every new message, in the Inbox's order."},
@@ -270,11 +268,19 @@ TOOL_SPECS = [
     {
         "name": "mark_message",
         "description": (
-            "Mark one message to him read or done, only when he says so (named as read_aloud "
-            "names one: its id from messages_to_him, or when it came; else the one he is "
-            "on). Answered is never marked: it comes of his reply going."),
+            "Mark messages to him read or done, only when he says so: one, named as "
+            "read_aloud names one (its id from messages_to_him, or when it came; else the one "
+            "he is on); several by their ids (ids); or every new one in his Inbox or on one "
+            "Work item at once (all_new: \"inbox\", or the Work item's id), as when he says "
+            "\"mark all my inbox messages read\". Answered is never marked: it comes of his "
+            "reply going."),
         "inputSchema": {"type": "object", "properties": MESSAGE_NAMED | {
-            "state": {"type": "string", "enum": ["read", "done"]}},
+            "state": {"type": "string", "enum": ["read", "done"]},
+            "ids": {"type": "array", "items": {"type": "integer"},
+                    "description": "Several messages, by id."},
+            "all_new": {"type": "string",
+                        "description": "\"inbox\" for every new message in his Inbox, or a "
+                                       "Work item's id for every new one on it."}},
             "required": ["state"]},
     },
     {

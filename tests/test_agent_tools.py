@@ -123,9 +123,33 @@ def test_onboarding_copies_no_rights_and_the_file_gives_them(wired):
 def test_a_right_added_to_the_standard_reaches_an_onboarded_agent_at_once(wired):
     from tests.agent_key_fixtures import onboarded_auth
     onboarded_auth(session="sess-std")
-    assert not agent_rights.allows("agent:sess-std", "POST", "/api/runs")
-    _rights({"standard": [*agent_rights._shipped().standard, "runs"]})
-    assert agent_rights.allows("agent:sess-std", "POST", "/api/runs")
+    assert not agent_rights.allows("agent:sess-std", "POST", "/api/agents/x/name")
+    _rights({"standard": [*agent_rights._shipped().standard, "agents"]})
+    assert agent_rights.allows("agent:sess-std", "POST", "/api/agents/x/name")
+
+
+def test_every_onboarded_agent_may_start_agents(wired):
+    """Tim asked that his agents start agents through JARVIS: `runs` is
+    standard, and start_run is one of their tools."""
+    from tests.agent_key_fixtures import onboarded_auth
+    onboarded_auth(session="sess-runner")
+    assert agent_rights.allows("agent:sess-runner", "POST", "/api/runs")
+    assert "start_run" in {t["name"] for t in agent_mcp.tool_specs()}
+
+
+def test_a_rights_file_left_at_an_earlier_default_takes_the_new_one(wired):
+    """The data folder's copy is made once, so a new standard right never
+    reached an install. A file still at an earlier shipped standard takes the
+    shipped one, its exceptions kept; one he changed stays his."""
+    _rights({"standard": ["work", "workflows", "packages", "watch", "research"],
+             "agents": {"sess-x": {"remove": ["work"]}}})
+    found = agent_rights.current()
+    assert set(found.standard) == set(agent_rights._shipped().standard)
+    kept = json.loads(agent_rights.rights_file().read_text())
+    assert "runs" in kept["standard"] and kept["agents"] == {"sess-x": {"remove": ["work"]}}
+
+    _rights({"standard": ["work", "research"]})
+    assert set(agent_rights.current().standard) == {"work", "research"}
 
 
 def test_an_exception_adds_and_removes_by_session_or_name(wired):
@@ -136,7 +160,7 @@ def test_an_exception_adds_and_removes_by_session_or_name(wired):
     _rights({"agents": {"sess-exc": {"add": ["agents"]},
                         name.upper(): {"remove": ["research", "watch"]}}})
     rights = [g.right for g in agent_rights.granted("agent:sess-exc")]
-    assert rights == ["agents", "packages", "work", "workflows"]
+    assert rights == ["agents", "packages", "runs", "work", "workflows"]
     assert agent_rights.tools_of("agent:sess-exc") == frozenset()
 
 
@@ -146,7 +170,7 @@ def test_rights_stored_before_count_only_where_they_differ(wired):
     assert "research" in [g.right for g in agent_rights.granted("agent:sess-old")]
     onboarded_auth(("work", "captures"), "sess-odd")
     assert [g.right for g in agent_rights.granted("agent:sess-odd")] == [
-        "captures", "research", "work"]
+        "captures", "research", "runs", "work"]
 
 
 def test_a_malformed_file_falls_back_to_the_shipped_default_and_says_so(wired, caplog):
@@ -355,3 +379,28 @@ def test_install_leaves_a_file_it_cannot_read_alone(homes):
     assert claude / ".claude.json" not in written and codex / "config.toml" not in written
     assert (claude / ".claude.json").read_text() == "{not json"
     assert session_skill.status()[codex / "config.toml"] == session_skill.MISSING
+
+
+def test_start_run_asks_jarvis_for_a_run_signed_with_the_runs_right(monkeypatch):
+    asked, posts = [], []
+
+    class _Answer:
+        status_code, text = 200, '{"run_id": "r1", "status": "spawned"}'
+
+    class _Client:
+        def post(self, path, body):
+            posts.append((path, body))
+            return _Answer()
+
+    def signed(cert, session, right):
+        asked.append((session, right))
+        return _Client()
+    monkeypatch.setattr(agent_mcp, "signed_client", signed)
+    monkeypatch.setenv("JARVIS_AGENT_SESSION", "sess-a")
+
+    ok, text, _ = agent_mcp.call("start_run", {"prompt": "do it", "project_path": "/w/p",
+                                               "as_session": "ignored"})
+
+    assert ok and "r1" in text
+    assert asked == [("sess-a", "runs")]
+    assert posts == [("/api/runs", {"prompt": "do it", "project_path": "/w/p"})]

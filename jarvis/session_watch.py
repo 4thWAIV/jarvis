@@ -1639,36 +1639,32 @@ def brain_cwd() -> str:
 _brain_cwd = brain_cwd
 
 
-def _is_own_brain(entry: RosterEntry) -> bool:
-    """True for JARVIS's own brain process, never a user conversation.
+def _is_jarvis_own(entry: RosterEntry) -> bool:
+    """True for a Claude Code process JARVIS itself started, never a user
+    conversation: its brain, and the role sessions a package is made with
+    (author, editor, Tim's reader ...), which run in a package run's folder.
 
-    Measured live: the brain registers with `entrypoint="sdk-cli"` and a cwd
-    exactly equal to the brain home directory. The cwd match is checked
-    FIRST and is the deciding signal — a roster `name` of "jarvis" is NOT
+    Measured live: both register with `entrypoint="sdk-cli"` and a cwd
+    inside JARVIS's data folder (the brain's home, or a run's folder under
+    it). The cwd is the deciding signal: a roster `name` of "jarvis" is NOT
     used, because a user can legitimately have a project called "jarvis"
-    (this user does, at .../Projects/jarvis) and a name-based check would
-    wrongly exclude that real conversation too.
+    (this user does, at .../Projects/jarvis). Listed, the role sessions were
+    hundreds of agents named after their roles.
     """
     if entry.entrypoint != "sdk-cli":
         return False
     try:
-        return _same_dir(entry.cwd, brain_cwd())
+        return _within(entry.cwd, str(Path(brain_cwd()).parent))
     except (TypeError, ValueError):
         return False
 
 
-def _same_dir(a: str, b: str) -> bool:
-    """Two spellings of one directory.
-
-    `realpath`, not a textual compare: `JARVIS_DATA_DIR` pointing at a
-    symlink — the ordinary shape when data lives on another volume — spells
-    the brain's home one way here and another way in the roster entry the
-    process wrote, and the brain then appeared as one of the user's own
-    conversations. `realpath` does not require the path to exist.
-    """
-    if not a or not b:
+def _within(path: str, folder: str) -> bool:
+    """`path` is `folder` or inside it, however either is spelled."""
+    if not path or not folder:
         return False
-    return os.path.realpath(a) == os.path.realpath(b)
+    a, b = os.path.realpath(path), os.path.realpath(folder)
+    return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
 
 
 def _pick_primary(entries: list[RosterEntry],
@@ -1809,11 +1805,11 @@ def _claude_sessions(entries: list[RosterEntry] | None, roots: list[Path] | None
     """Claude Code's live conversations, out of its roster and transcripts."""
     if entries is None:
         entries = read_roster(roots)
-    # JARVIS's own brain registers in the roster like any Claude Code
-    # session; it is never one of the user's conversations. Filtered here
+    # JARVIS's own brain and package role sessions register in the roster
+    # like any Claude Code session; they are never the user's conversations. Filtered here
     # (not in `read_roster`, whose contract is EVERY well-formed entry) so
     # every caller of `build_snapshot` gets user-facing conversations only.
-    entries = [e for e in entries if not _is_own_brain(e)]
+    entries = [e for e in entries if not _is_jarvis_own(e)]
 
     grouped: dict[str, list[RosterEntry]] = {}
     for e in entries:
@@ -2410,8 +2406,8 @@ def agent_name(s: SessionState) -> str:
     """The one place an agent's name comes from (the agents list, its page
     control and JARVIS's agent tools all read it from here): its voice name,
     which is the name set in JARVIS (rename_agent, applied by
-    `Snapshot.named`), else the name the user gave the session in Claude Code,
-    which survives a resume, else its project's. Always the exact name, never
+    `Snapshot.named`), else the name the user gave the session in Claude Code
+    or Codex (its thread's name), which survives a resume, else its project's. Always the exact name, never
     a phrase (`_assign_voice_names`)."""
     return s.voice_name or s.given_name or s.project
 

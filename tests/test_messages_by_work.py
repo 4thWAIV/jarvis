@@ -380,8 +380,7 @@ def test_the_brain_reads_and_marks_through_the_same_functions(wired):
     out = asyncio.run(server.tool_messages_to_him({}))
     head, _, block = out.partition("\n")
     assert "approves" not in head and block.count("</session-output>") == 1
-    data = json.loads(block[block.index(">") + 1:block.rindex("<")].strip())
-    assert data["by_work"]["items"][0]["work"] == wid
+    assert f"Work item {wid} " in block, "each Work item with messages, one a line"
     one = asyncio.run(server.tool_messages_to_him({"work": wid}))
     assert str(m["id"]) in one
     assert asyncio.run(server.tool_mark_message({"message": m["id"], "state": "done"})) == \
@@ -416,3 +415,40 @@ def test_the_command_signs_and_sends(wired, monkeypatch, capsys):
     assert message.main(["--general", "--as", PLAN, "A note about no item."]) == 0
     assert cl.get(int(capsys.readouterr().out.strip())).about is None
     assert message.main(["--work", wid, "--as", PLAN, "Shall I go on?"]) == 0
+
+
+def test_a_list_is_one_line_a_message_with_all_that_tells_it_apart(wired):
+    """166 new messages whole were 222 pages, and the brain ran its turn
+    out of time reading them. A list is one line a message: its id, when
+    (the form `at` takes), from, its Work item or the Inbox, its state and
+    its first line; read_aloud gives it whole."""
+    server, *_, folder, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    wid = _start_work(client, agent, folder)
+    m = _post(client, agent, {"says": "First line.\n" + "More words. " * 500}, wid).json()["message"]
+    g = _post(client, agent, {"says": "About nothing."}, general=True).json()["message"]
+    out = asyncio.run(server.tool_messages_to_him({"new": True}))
+    assert "2 new: 1 on 1 Work item, 1 in his Inbox." in out
+    line = next(l for l in out.splitlines() if l.startswith(f"#{m['id']} "))
+    assert m["local"] in line and f"Work item {wid}" in line and "| new |" in line
+    assert line.endswith("First line.") and "More words" not in out
+    assert any(l.startswith(f"#{g['id']} ") and "| Inbox |" in l for l in out.splitlines())
+
+
+def test_he_marks_every_new_inbox_message_read_at_once(wired):
+    """"Mark all my inbox messages read" was one call a message, after
+    reading them all; it is one call."""
+    server, *_, folder, home = wired
+    client = TestClient(server.app)
+    agent = Agent(home, PLAN).onboarded()
+    wid = _start_work(client, agent, folder)
+    general = [_post(client, agent, {"says": f"General {i}."}, general=True).json()["message"]
+               for i in range(3)]
+    on_item = _post(client, agent, {"says": "On the item."}, wid).json()["message"]
+    said = asyncio.run(server.tool_mark_message({"all_new": "inbox", "state": "read"}))
+    assert said == "3 messages marked read, sir."
+    assert {cl.get(m["id"]).state for m in general} == {"read"}
+    assert cl.get(on_item["id"]).state == "new", "a Work item's message is not his Inbox's"
+    said = asyncio.run(server.tool_mark_message({"ids": [on_item["id"]], "state": "done"}))
+    assert said == "1 message marked done, sir." and cl.get(on_item["id"]).state == "done"

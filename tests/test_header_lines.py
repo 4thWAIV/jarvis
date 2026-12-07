@@ -1454,8 +1454,14 @@ EXEMPT = {
     "message.main": (
         "the sending agent's own command prints the message id or JARVIS's refusal to that "
         "agent's terminal; nothing reaches the brain or the voice"),
+    "messages_api.brief": (
+        "a message's sender and first line reach the brain only inside messages_to_him's "
+        "wall, one line a message"),
+    "server.tool_messages_to_him": (
+        "every sender name and word is inside its wall; its head is JARVIS's own counts"),
     "server.tool_mark_message": (
-        "it says only the message's number and its fixed state word, never its words"),
+        "it says only message numbers or how many, its fixed state word and JARVIS's own "
+        "refusal for one it could not mark, never a message's words"),
     "server._inbox_sender": (
         "it keeps a package's proven sender on its row, clipped to the row's limit; the "
         "name reaches the page as text and the brain only inside package_inbox's wall"),
@@ -1735,6 +1741,11 @@ EXEMPT = {
         "keeps it until Codex writes again); nothing is printed. What reaches "
         "the brain from it (titles, transcript text) goes through the same "
         "SessionState fields, and the same walls, as Claude's"),
+    "codex_sessions.discover": (
+        "it builds each session's SessionState from Codex's own thread table: "
+        "the thread's `name` the user gave it is `given_name`, the same field "
+        "Claude's /rename fills, so agent_name and every wall reading the "
+        "name treat both alike; nothing is printed here"),
     "server._deliver": (
         "it builds a SessionState out of a staged message's own fields and "
         "hands it to the session's provider to send; it prints nothing"),

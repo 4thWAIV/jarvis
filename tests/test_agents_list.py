@@ -106,8 +106,8 @@ def test_the_running_set_leaves_out_ended_sessions_and_uses_agent_name(wired, mo
         _session("s3", "tongs", sw.FRESH)]))
     monkeypatch.setattr(sw, "agent_name", lambda s: f"<{s.voice_name}>")
 
-    assert server._running_agents() == {"s1": ("<hammer>", "idle"),
-                                        "s3": ("<tongs>", "fresh")}
+    assert server._running_agents() == {"s1": ("<hammer>", "idle", "hammer", ""),
+                                        "s3": ("<tongs>", "fresh", "tongs", "")}
 
 
 def test_names_and_activations_survive_a_start_before_the_first_poll(wired, monkeypatch):
@@ -272,6 +272,35 @@ def test_a_made_up_label_stored_before_is_replaced_by_the_plain_name(wired, labe
     store.rename_agent("s2", label + " too")
     store.sync_agents({"s1": ("denice", "idle"), "s2": ("x", "idle")})
     assert store.agent_names() == {"s1": "denice", "s2": label + " too"}
+
+
+def test_an_agent_still_named_after_its_project_takes_its_session_s_own_name(wired):
+    """Three Codex sessions in the denice folder were all "denice": JARVIS
+    named them before it read Codex's thread names, and the stored name wins
+    over the session's own (Snapshot.named). Once a session has a name of its
+    own, an agent still under its project's name takes it; one he named in
+    JARVIS keeps his."""
+    _server, store = wired
+    store.sync_agents({"s1": ("denice", "idle", "denice", ""), "s2": ("denice", "idle", "denice", ""),
+                       "s3": ("denice", "idle", "denice", "")})
+    store.rename_agent("s3", "Forge")
+    store.sync_agents({"s1": ("denice", "idle", "denice", "Designer"),
+                       "s2": ("denice", "idle", "denice", ""),
+                       "s3": ("Forge", "idle", "denice", "Style")})
+    assert store.agent_names() == {"s1": "Designer", "s2": "denice", "s3": "Forge"}
+    store.sync_agents({"s1": ("Designer", "idle", "denice", "Other")})
+    assert store.agent_names()["s1"] == "Designer", "its own name, once taken, is kept"
+
+
+def test_an_ended_agent_never_blocks_a_name(wired):
+    """An ended agent is on no list and no lookup finds it, so its name is
+    free: "Designer" was refused for a live session because a session that
+    ended days before still held it."""
+    _server, store = wired
+    store.sync_agents({"old": ("Designer", "idle"), "s1": ("denice", "idle")})
+    store.rename_agent("old", "Designer")
+    store.sync_agents({"s1": ("denice", "idle")})
+    assert store.rename_agent("s1", "Designer")["name"] == "Designer"
 
 
 def test_a_rename_to_another_agent_s_name_is_refused(wired):
