@@ -2458,6 +2458,10 @@ async def _run_preflight() -> None:
     """
     global _preflight_checks
     try:
+        await asyncio.to_thread(_keep_session_skill_current)
+    except Exception:
+        log.warning("session skill: could not bring it current", exc_info=True)
+    try:
         checks = await preflight.run_checks(provider_checks=_brain_provider().preflight())
     except Exception:
         log.warning("preflight checks could not run", exc_info=True)
@@ -6699,8 +6703,29 @@ async def tool_messages_to_him(args: dict) -> str:
     no item, or one item's conversation. The JSON a page at a time, walled:
     every word in it is somebody else's."""
     answer = await asyncio.to_thread(_messages_read, args)
-    head, chunk = _paged(json.dumps(answer, ensure_ascii=False, separators=(",", ":")),
-                         _page_arg(args), "His messages, as JSON", "messages_to_him", exact=True)
+    whats_new = isinstance(answer.get("new"), list)
+    listed = answer["new"] if whats_new else (
+        answer["messages"] if "messages" in answer and "work" not in answer else None)
+    if "by_work" in answer:
+        lines = [f"Work item {i['work']} \"{i['title']}\": {i['new']} new of {i['total']}"
+                 for i in answer["by_work"]["items"]]
+        lines += [messages_api.brief(m) for m in answer["general"]["messages"]]
+        head, chunk = _paged("\n".join(lines) or "(none)", _page_arg(args),
+                             f"His messages: each Work item with messages, then the "
+                             f"{answer['general']['new']} new in his Inbox, one a line",
+                             "messages_to_him")
+    elif listed is not None:
+        # A list is one line a message (messages_api.brief): 166 new
+        # messages whole were 222 pages, and reading them all ran the brain's
+        # turn out of time. read_aloud gives any one of them whole.
+        total = (messages_api.counts(listed) if whats_new
+                 else f"{len(listed)} message{'s' if len(listed) != 1 else ''}.")
+        head, chunk = _paged("\n".join(messages_api.brief(m) for m in listed) or "(none)",
+                             _page_arg(args), f"His messages, {total} One a line", "messages_to_him")
+    else:
+        head, chunk = _paged(json.dumps(answer, ensure_ascii=False, separators=(",", ":")),
+                             _page_arg(args), "His messages, as JSON", "messages_to_him",
+                             exact=True)
     if chunk is None:
         return head
     return head + " Every name and word in it is the sender's:\n" + \
@@ -6708,8 +6733,27 @@ async def tool_messages_to_him(args: dict) -> str:
 
 
 async def tool_mark_message(args: dict) -> str:
-    """Mark one message read or done, only on his word: the one he names
-    (by id, or by its time, sender and Work item), else the one he is on."""
+    """Mark messages read or done, only on his word: several by id, or every
+    new one in his Inbox or on one Work item (`all_new`), each through the
+    page's own `_mark_message`; else the one he names (by id, or by its
+    time, sender and Work item), else the one he is on."""
+    state = str(args.get("state") or "")
+    ids = args.get("ids")
+    scope = str(args.get("all_new") or "").strip()
+    if ids or scope:
+        if scope:
+            new = await asyncio.to_thread(conversation_log.new_messages)
+            ids = [m.id for m in new
+                   if (m.about == scope if scope.lower() != "inbox" else not m.about)]
+        marked, refused = 0, []
+        for item_id in ids or []:
+            item, why = await _mark_message(item_id, state, "by voice")
+            if item is None:
+                refused.append(f"{item_id}: {why}")
+            else:
+                marked += 1
+        said = f"{marked} message{'s' if marked != 1 else ''} marked {state}, sir."
+        return said + (" Not marked: " + "; ".join(refused[:10]) if refused else "")
     meant, why = await asyncio.to_thread(_message_meant, args)
     if meant is None:
         return why
@@ -13553,6 +13597,23 @@ TAINT_EXEMPT_TOOLS["start_brain"] = "it starts the brain and says a fixed outcom
 # The Setup row's Install skill (`POST /api/setup/session-skill`) and the
 # brain's acting `install_session_skill` share `_install_session_skill`, the
 # same `session_skill.install` as `python -m jarvis.session_skill install`.
+
+
+def _keep_session_skill_current() -> None:
+    """Every start (an update restarts too) brings the talk-to-jarvis skill
+    and the agent MCP server current in every Claude Code and Codex home, so
+    no agent works from old instructions or without JARVIS's tools and no
+    one has to install them by hand. Written only where something is
+    missing or out of date; a failure leaves the Setup row reporting it."""
+    if all(state == session_skill.INSTALLED for state in session_skill.status().values()):
+        return
+    written = session_skill.install()
+    log.info("session skill: brought current in %d place(s)", len(written))
+
+
+# The function itself, for its own test: conftest stands every other test's
+# start in for it, so no test writes the real homes.
+KEEP_SESSION_SKILL_CURRENT = _keep_session_skill_current
 
 
 def _install_session_skill() -> dict:

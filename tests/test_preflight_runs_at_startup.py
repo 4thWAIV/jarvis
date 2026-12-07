@@ -101,3 +101,21 @@ def test_lifespan_actually_calls_it():
 
 async def _async(value):
     return value
+
+
+def test_every_start_brings_the_session_skill_current(monkeypatch):
+    """Installed once by install.sh and never again, the skill and the agent
+    MCP server went stale in every home and agents had no JARVIS tools.
+    Every start now brings them current, and writes nothing when they are."""
+    from jarvis import session_skill
+    states = {"a": session_skill.OUT_OF_DATE, "b": session_skill.MISSING}
+    installs = []
+    monkeypatch.setattr(session_skill, "status", lambda: states)
+    monkeypatch.setattr(session_skill, "install", lambda: installs.append(1) or ["a", "b"])
+
+    server.KEEP_SESSION_SKILL_CURRENT()
+    assert installs == [1]
+
+    states = {"a": session_skill.INSTALLED, "b": session_skill.INSTALLED}
+    server.KEEP_SESSION_SKILL_CURRENT()
+    assert installs == [1], "a current install is not written again"

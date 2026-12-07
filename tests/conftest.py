@@ -601,3 +601,12 @@ def authored_package_source(monkeypatch):
         return kw["source"]
     monkeypatch.setattr(package_author, "prepare", prepare)
     return asked
+
+
+@pytest.fixture(autouse=True)
+def _never_write_the_real_agent_homes(monkeypatch):
+    """Every start brings the session skill current in the real Claude Code
+    and Codex homes (server._keep_session_skill_current); no test does. A
+    test of it calls `server.KEEP_SESSION_SKILL_CURRENT`."""
+    from jarvis import server
+    monkeypatch.setattr(server, "_keep_session_skill_current", lambda: None)
