@@ -66,7 +66,7 @@ def test_a_workflows_key_reports_steps_and_opens_nothing_else(wired):
                           "detail": {"phase": "plan", "title": "Write the spec"}})
     assert r.status_code == 200 and r.json()["workflow"]["tasks_total"] == 1
     assert {"type": "workflows"} in hints
-    for path in ("/api/restart", "/api/runs", f"/api/workflows/{wid}/decisions/x"):
+    for path in ("/api/restart", "/api/capture/1/accept", f"/api/workflows/{wid}/decisions/x"):
         assert client.post(path, json={}, auth=key).status_code == 403, path
     assert client.post("/api/workflows", json={"name": "x", "project": "y"},
                        auth=_key("captures")).status_code == 403

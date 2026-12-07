@@ -6741,6 +6741,9 @@ async def tool_mark_message(args: dict) -> str:
     ids = args.get("ids")
     scope = str(args.get("all_new") or "").strip()
     if ids or scope:
+        if state not in messages_api.MARKS:
+            return "His mark is read or done."
+        word = "read" if state == "read" else "done"
         if scope:
             new = await asyncio.to_thread(conversation_log.new_messages)
             ids = [m.id for m in new
@@ -6749,11 +6752,12 @@ async def tool_mark_message(args: dict) -> str:
         for item_id in ids or []:
             item, why = await _mark_message(item_id, state, "by voice")
             if item is None:
-                refused.append(f"{item_id}: {why}")
+                refused.append(why)
             else:
                 marked += 1
-        said = f"{marked} message{'s' if marked != 1 else ''} marked {state}, sir."
-        return said + (" Not marked: " + "; ".join(refused[:10]) if refused else "")
+        said = f"{marked} message{'s' if marked != 1 else ''} marked {word}, sir."
+        return said + (f" {len(refused)} not marked: " + "; ".join(sorted(set(refused))[:5])
+                       if refused else "")
     meant, why = await asyncio.to_thread(_message_meant, args)
     if meant is None:
         return why
