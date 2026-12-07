@@ -218,7 +218,10 @@ onboarded agent's rights come from ONE plain file, read on every check
 the data folder's `agent-rights.json`, made from the shipped
 `jarvis/agent_rights.json` when missing, holding `standard` (the rights
 every onboarded agent has: `work`, `workflows`, `packages`, `watch`, his
-answer, Q2, and `research`, the one package system's) and `agents`, the
+answer, Q2, `research`, the one package system's, and `runs`, so agents
+start agents, Tim 2026-12-06; a data folder file still at an earlier
+shipped standard, `agent_rights.SHIPPED_BEFORE`, takes the shipped one,
+its exceptions kept) and `agents`, the
 exceptions by session id or name, each `add` and `remove`
 (`agent_rights.granted`, what `allows`, `tools_of`, the agent's thread and
 `agent_keys` read). A file that cannot be read or names no right is logged
@@ -519,7 +522,13 @@ first new), `/work/{id}` (its conversation, oldest first, his replies in it)
 and `/general` (no item, newest first, no person's), and `POST
 /api/messages/{id}/mark` (`read` or `done`, `server._mark_message`); the
 brain's `messages_to_him` (walled) and acting `mark_message` call the same
-functions. A message read him in full marks it read; his reply (`_reply_capture`
+functions. The brain gets a list as one line a message (`messages_api.brief`:
+id, local and when, sender, Work item id and title or the Inbox, state, the
+package it carries, its first line; `counts` heads "What's new?"), never
+every message whole: 166 new messages whole were 222 pages and ran its turn
+out of time (Tim 2026-12-06); `read_aloud` gives one whole. `mark_message`
+also marks several by `ids` or every new one in his Inbox or on a Work item
+(`all_new`), each through `_mark_message`. A message read him in full marks it read; his reply (`_reply_capture`
 keeps `reply_to` and `about` on the capture, and the TO_AGENT item) marks it
 answered once it goes (`_reply_went`, on `sent`); his answer to a Work
 decision marks it answered, and withdrawn or signed off done
@@ -663,8 +672,11 @@ every decision as a package and no folder.
 `python -m jarvis.session_skill install` renders it with this install's
 commands and paths (`{{message}}`, `{{make_package}}`, `{{agent_key}}`,
 the reporters) into every Claude Code config root and the user's Codex home;
-an agent must reinstall it to learn the route. Preflight's `session_skill`
-check only reports whether it is there and current.
+every JARVIS start (an update restarts too) brings it and the agent MCP
+server current wherever they are missing or out of date
+(`server._keep_session_skill_current`, Tim 2026-12-06: no person installs
+them), and preflight's `session_skill` check reports only what that could
+not do.
 
 ## Agent tools
 An agent reaches JARVIS through MCP tools as well as its commands
@@ -703,7 +715,9 @@ tools calling the command's own `main` with the same command line
 `workflow_answer` `workflow_report.py`'s; `retrieve_attachment`;
 `language_document`), so each lands through its own route and right; the
 package tools (`package_start`, `package_status`, `package_answer`, `package_amend`, `package_rerun`) are the
-sender's signed calls in `package_request.py` (see "Package requests"). `agent_key` stays a command. The talk-to-jarvis skill
+sender's signed calls in `package_request.py` (see "Package requests"), and
+`start_run` starts an agent through `POST /api/runs`, signed with the
+`runs` right. `agent_key` stays a command. The talk-to-jarvis skill
 teaches the tools beside the commands.
 
 ## The workflow monitor

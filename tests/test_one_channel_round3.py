@@ -275,7 +275,7 @@ def test_whats_new_reads_each_item_s_new_messages_then_the_general_ones(wired, m
         "the item with the newest message first, its new ones oldest first; then general"
     assert server.messages_api.whats_new()[0]["about_title"] == "Keys"
     out = asyncio.run(server.tool_messages_to_him({"new": True}))
-    assert '"new":[' in out and "B two." in out and out.count("</") == 1, "walled"
+    assert f"#{b2['id']} " in out and "B two." in out and out.count("</") == 1, "walled"
     assert server._message_on == b2["id"], "he is on the first"
 
     monkeypatch.setattr(server, "speech", _Speech())

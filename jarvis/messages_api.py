@@ -158,6 +158,39 @@ def message_json(item: conversation_log.ConversationItem) -> dict:
     return out
 
 
+# How much of a message's first line a list gives: enough to tell it apart.
+FIRST_LINE_CHARS = 120
+
+
+def brief(m: dict) -> str:
+    """One message of a list as one line, everything that tells it apart
+    and lets him act on it: its id, when it came (local, the form `at`
+    takes, and when, words for him), who it is from, its Work item (id and
+    title) or the Inbox, its state, the package it carries and its first
+    line. Its whole text is read_aloud's."""
+    sender = (m.get("from") or {})
+    who = sender.get("name") or "you"
+    if sender.get("subagent"):
+        who = f"{sender['subagent']} ({who})"
+    about = (f"Work item {m['about']} \"{m.get('about_title') or work_title(m['about'])}\""
+             if m.get("about") else "Inbox")
+    first = " ".join((m.get("says") or "").strip().split("\n", 1)[0].split())
+    if len(first) > FIRST_LINE_CHARS:
+        first = first[:FIRST_LINE_CHARS - 1].rstrip() + "…"
+    package = m.get("package") or {}
+    carries = f" | carries package \"{package.get('title', '')}\"" if package else ""
+    return (f"#{m['id']} | {m.get('local', '')} ({m.get('when', '')}) | from {who} | {about} "
+            f"| {m.get('state') or ''}{carries} | {first}")
+
+
+def counts(new: list[dict]) -> str:
+    """How many new messages, on how many Work items and in the Inbox."""
+    on_items = [m for m in new if m.get("about")]
+    items = len({m["about"] for m in on_items})
+    return (f"{len(new)} new: {len(on_items)} on {items} Work item{'s' if items != 1 else ''}, "
+            f"{len(new) - len(on_items)} in his Inbox.")
+
+
 def _carried(inbox_id: str) -> Optional[dict]:
     """The package a message carries, as its box shows it; None when its
     inbox row is gone."""
