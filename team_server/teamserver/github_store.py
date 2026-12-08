@@ -27,6 +27,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Callable, Optional
 
+from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError
 
@@ -43,6 +44,7 @@ from teamserver.github_models import (CHANGES_PAGE_MAX, CHECKS_KEEP_DAYS,
 
 log = logging.getLogger("teamserver.github_store")
 WRITE_TRIES = 8
+RECENT = timedelta(days=7)               # finished jobs and runs read by github_details
 POLL_FALLBACK_SEC = 2.0
 INTERNAL = ("_id", "rev", "reviews", "refetched_at", "stamp_at")
 
@@ -271,6 +273,89 @@ class State:
                 await self._record("run", repo_id, str(run_id), doc)
             return doc is not None
 
+    # -- what github_details reads of finished jobs and runs ------------------------------
+
+    async def _change_run(self, repo_id: int, run_id: int, change) -> bool:
+        """`change(run)` edits a copy of the run in place and says whether it
+        changed anything; one write and one change record when it did."""
+        def build(old: Optional[dict]) -> Optional[dict]:
+            if old is None:
+                return None
+            run = {**old, "jobs": [dict(j) for j in old["jobs"]]}
+            return run if change(run) else None
+
+        async with self.changes.lock:
+            doc = await self._write(self.db.github_runs, run_id, build)
+            if doc is not None:
+                await self._record("run", repo_id, str(run_id), doc)
+            return doc is not None
+
+    async def set_job_log(self, repo_id: int, run_id: int, job_id: int, found: dict) -> bool:
+        def change(run: dict) -> bool:
+            for job in run["jobs"]:
+                if job["job_id"] == job_id:
+                    job["log"] = found
+                    return True
+            return False
+        return await self._change_run(repo_id, run_id, change)
+
+    async def set_run_read(self, repo_id: int, run_id: int, fields: dict) -> bool:
+        def change(run: dict) -> bool:
+            if all(run.get(k) == v for k, v in fields.items()):
+                return False
+            run.update(fields)
+            return True
+        return await self._change_run(repo_id, run_id, change)
+
+    async def runs_waiting(self, repo_id: int, limit: int) -> list[dict]:
+        """Runs waiting on an approval, newest first."""
+        return await self.db.github_runs.find(
+            {"repo_id": repo_id, "status": "waiting"}, {"_id": 1}
+        ).sort("_id", -1).limit(limit).to_list(None)
+
+    async def runs_unread(self, repo_id: int, limit: int) -> list[dict]:
+        """Finished runs of the last `RECENT` whose artifacts and run time
+        have not been read, newest first."""
+        return await self.db.github_runs.find(
+            {"repo_id": repo_id, "status": "completed", "stub": {"$ne": True},
+             "artifacts": {"$exists": False}, "updated_at": {"$gte": clock.now() - RECENT}},
+            {"_id": 1}).sort("_id", -1).limit(limit).to_list(None)
+
+    async def jobs_unread(self, repo_id: int, limit: int) -> list[tuple[int, dict]]:
+        """Finished jobs of the last `RECENT` whose log has not been read
+        (a skipped job has none), newest run first, as (run id, job)."""
+        unread = {"status": "completed", "log": {"$exists": False},
+                  "conclusion": {"$ne": "skipped"}}
+        out: list[tuple[int, dict]] = []
+        async for run in self.db.github_runs.find(
+                {"repo_id": repo_id, "updated_at": {"$gte": clock.now() - RECENT},
+                 "jobs": {"$elemMatch": unread}}).sort("_id", -1):
+            for job in run["jobs"]:
+                if job["status"] == "completed" and "log" not in job \
+                        and job.get("conclusion") != "skipped":
+                    out.append((run["_id"], job))
+                    if len(out) >= limit:
+                        return out
+        return out
+
+    async def set_repo_caches(self, repo_id: int, fields: dict) -> None:
+        """A repository's caches, told to every JARVIS with its record when
+        they changed (the time read alone is no change)."""
+        doc = await self.db.github_repos.find_one({"_id": repo_id})
+        if doc is None:
+            return
+        same = all(doc.get(k, [] if k == "caches" else None) == v
+                   for k, v in fields.items() if k != "caches_observed_at")
+        if same:
+            await self.db.github_repos.update_one(
+                {"_id": repo_id}, {"$set": {"caches_observed_at": fields["caches_observed_at"]}})
+            return
+        doc = await self.db.github_repos.find_one_and_update(
+            {"_id": repo_id}, {"$set": fields, "$inc": {"rev": 1}},
+            return_document=ReturnDocument.AFTER)
+        if doc is not None:
+            await self.announce_repo(doc)
+
     async def active_runs(self, repo_id: int, limit: int) -> list[dict]:
         """The repository's runs not complete, newest first."""
         return await self.db.github_runs.find(
@@ -396,6 +481,8 @@ class State:
                          self.db.github_checks, self.db.github_releases,
                          self.db.github_mergeable):
                 await coll.delete_many({"repo_id": repo_id})
+            from teamserver.github_details import LogStore
+            await LogStore(self.db).forget_repo(repo_id)
             await self.changes.append(GithubRecord(
                 kind="repo", repo_id=repo_id, object_id=str(repo_id), rev=0, stamp="",
                 removed=True))

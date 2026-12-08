@@ -34,7 +34,8 @@ from teamserver.github_app_service import GithubAppService
 from teamserver import github_reconcile, github_repos
 from teamserver.github_intake import GithubIntake
 from teamserver.github_models import (CHANGES_PAGE_MAX, CHANGES_WAIT_MAX,
-                                      GITHUB_CAPABILITY, SNAPSHOT_PAGE_DEFAULT,
+                                      GITHUB_CAPABILITY, GITHUB_LOGS_CAPABILITY, GithubLogPage,
+                                      SNAPSHOT_PAGE_DEFAULT,
                                       WEBHOOK_MAX_BYTES, WEBHOOK_PATH,
                                       GithubAppForgotten, GithubAppStart,
                                       GithubAppStarted, GithubChanges,
@@ -350,7 +351,8 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
                        commit=build_info.commit(), api_version=build_info.API_VERSION,
                        server_id=request.app.state.server_id,
                        capabilities=[*build_info.CAPABILITIES, network.CAPABILITY,
-                                     *messaging.capabilities(), GITHUB_CAPABILITY])
+                                     *messaging.capabilities(), GITHUB_CAPABILITY,
+                                     GITHUB_LOGS_CAPABILITY])
 
     @app.get("/health/live", response_model=Live)
     async def live():
@@ -619,6 +621,29 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
         if since < 0 or wait < 0:
             raise Problem(422, "invalid_request", "Invalid request.")
         return await intake(request).changes.wait(since, min(wait, CHANGES_WAIT_MAX), limit)
+
+    @app.get("/api/v1/github/repos/{repo_id}/jobs/{job_id}/log", response_model=GithubLogPage,
+             responses={**ERRORS, 404: {"model": ErrorBody}, 409: {"model": ErrorBody},
+                        503: LOOKUP_ERRORS[503]})
+    async def github_job_log(request: Request, repo_id: int, job_id: int, start: int = 0,
+                             count: int = 200,
+                             p: sessions.Principal = Depends(github_device)):
+        """A finished job's log, a page of lines at a time: kept by the team
+        server, else read from GitHub through the App."""
+        db = database(request)
+        repo = await db.github_repos.find_one({"_id": repo_id, "status": "active"})
+        run = await db.github_runs.find_one({"repo_id": repo_id, "jobs.job_id": job_id},
+                                            {"jobs.$": 1}) if repo else None
+        if run is None:
+            raise Problem(404, "job_not_found", "No job of a watched repository has that id.")
+        if run["jobs"][0]["status"] != "completed":
+            raise Problem(409, "job_running",
+                          "GitHub gives no log for a job until it finishes.")
+        page = await request.app.state.github_reconciler.details.page(
+            repo, job_id, start=start, count=count)
+        if page is None:
+            raise Problem(404, "log_unavailable", "GitHub no longer has this job's log.")
+        return GithubLogPage(**page)
 
     @app.post("/api/v1/github/app/manifest", response_model=GithubAppStarted,
               responses=ERRORS)

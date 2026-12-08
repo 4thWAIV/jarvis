@@ -22,6 +22,9 @@ REPOS_MAX = 50
 # What /version offers once the intake is built: the webhook, the snapshot
 # and the change feed.
 GITHUB_CAPABILITY = "github.v1"
+# The log route and what is read from finished jobs and runs (logs, caches,
+# annotations, artifacts, approvals, earlier attempts).
+GITHUB_LOGS_CAPABILITY = "github.logs.v1"
 AppState = Literal["not_configured", "ready", "store_key_missing",
                    "credentials_unreadable"]
 RateLevel = Literal["ok", "low", "paused"]
@@ -132,6 +135,20 @@ class GithubRepo(BaseModel):
     last_reconciled_at: Optional[datetime] = None
     # Added by the webhook intake (optional fields only).
     archived: bool = False
+    # Its Actions caches, read each sweep: their total against GitHub's limit.
+    cache_bytes: Optional[int] = None
+    cache_count: Optional[int] = None
+    cache_limit_gb: Optional[int] = None      # GitHub's, as it states it
+    cache_retention_days: Optional[int] = None
+    caches: list["GithubCache"] = []          # newest used first
+    caches_observed_at: Optional[datetime] = None
+
+
+class GithubCache(BaseModel):
+    size_in_bytes: Optional[int] = None
+    last_accessed_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+    untrusted: Untrusted = {}                 # key, ref
 
 
 class GithubRepoList(BaseModel):
@@ -183,6 +200,32 @@ class GithubStep(BaseModel):
     untrusted: Untrusted = {}                 # name
 
 
+class GithubCacheUse(BaseModel):
+    """One actions/cache restore or save, as the job's log says it."""
+    outcome: str                              # hit | miss | saved
+    untrusted: Untrusted = {}                 # key
+
+
+class GithubAnnotation(BaseModel):
+    """What GitHub reported against the job's check run (a failed job's)."""
+    level: str                                # failure | warning | notice
+    start_line: Optional[int] = None
+    end_line: Optional[int] = None
+    untrusted: Untrusted = {}                 # path, title, message
+
+
+class GithubJobLog(BaseModel):
+    """What the team server read from a finished job's log, once. The log
+    itself is served a page at a time by the log route."""
+    state: str                                # read | unavailable
+    read_at: datetime
+    size_bytes: Optional[int] = None
+    lines: Optional[int] = None
+    caches: list[GithubCacheUse] = []
+    annotations: list[GithubAnnotation] = []
+    untrusted: Untrusted = {}                 # errors, failed_tail
+
+
 class GithubJob(BaseModel):
     job_id: int
     run_attempt: int
@@ -195,7 +238,40 @@ class GithubJob(BaseModel):
     seen: Optional[str] = None                # "webhook" or "refresh": how this copy came
     as_of: Optional[datetime] = None          # when GitHub last told the team server of it
     steps: list[GithubStep] = []
+    log: Optional[GithubJobLog] = None        # None until the finished job's log is read
     untrusted: Untrusted = {}                 # name, runner_name, runner_group_name, labels
+
+
+class GithubLogPage(BaseModel):
+    """Lines of a finished job's log, as GitHub wrote them with secrets
+    masked: other people's words, every line."""
+    job_id: int
+    start: int
+    lines: list[str]
+    total_lines: int
+    more: bool
+
+
+class GithubAttempt(BaseModel):
+    """An earlier attempt of a run that was run again, with its jobs."""
+    attempt: int
+    jobs: list[GithubJob] = []
+
+
+class GithubArtifact(BaseModel):
+    artifact_id: int
+    size_in_bytes: Optional[int] = None
+    expired: bool = False
+    expires_at: Optional[datetime] = None
+    untrusted: Untrusted = {}                 # name
+
+
+class GithubApproval(BaseModel):
+    """A deployment the run waits on someone to approve."""
+    environment_id: Optional[int] = None
+    wait_timer: Optional[int] = None          # minutes
+    wait_timer_started_at: Optional[datetime] = None
+    untrusted: Untrusted = {}                 # environment
 
 
 class GithubRun(BaseModel):
@@ -213,6 +289,10 @@ class GithubRun(BaseModel):
     run_started_at: Optional[datetime] = None
     pull_numbers: list[int] = []
     jobs: list[GithubJob] = []
+    attempts: list[GithubAttempt] = []        # earlier attempts, oldest first
+    artifacts: Optional[list[GithubArtifact]] = None   # None until the finished run's are read
+    approvals: list[GithubApproval] = []      # while the run waits on an approval
+    duration_ms: Optional[int] = None         # GitHub's run time, once finished
     stub: bool = False
     untrusted: Untrusted = {}                 # workflow_name, head_branch, display_title, head_commit_message, actor
 
@@ -329,3 +409,4 @@ class GithubIntakeStatus(BaseModel):
 
 
 GithubStatus.model_rebuild()
+GithubRepo.model_rebuild()

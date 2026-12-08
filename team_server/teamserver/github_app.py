@@ -41,9 +41,11 @@ PAUSE_FRACTION = 0.05             # below this: background work pauses
 SECONDARY_WAIT_SEC = 60           # when GitHub gives no Retry-After
 COUNT_WINDOW = timedelta(hours=1)
 ETAG_ENTRIES = 1000
-PURPOSES = ("add", "backfill", "reconcile", "mergeable", "log", "artifact",
+PURPOSES = ("add", "backfill", "reconcile", "mergeable", "details", "log", "artifact",
             "installations", "token", "other")
-BACKGROUND = frozenset({"backfill", "reconcile", "mergeable"})
+# "details": what a pass reads of finished jobs and runs (their logs too);
+# "log": a log read on demand, which goes on while any budget remains.
+BACKGROUND = frozenset({"backfill", "reconcile", "mergeable", "details"})
 
 
 def _b64(raw: bytes) -> str:
@@ -334,6 +336,42 @@ class GitHubAppClient:
             while len(self._etags) > ETAG_ENTRIES:
                 self._etags.popitem(last=False)
         return Answer(resp.status_code, data, headers=dict(resp.headers))
+
+    async def download(self, installation_id: int, path: str, *, purpose: str,
+                       keep_bytes: int) -> tuple[Optional[bytes], int]:
+        """A file GitHub answers with a redirect to its storage (a job's log):
+        the last `keep_bytes` of it and its whole size, or (None, 0) when
+        GitHub has none (404 or 410). The storage address is signed and takes
+        no token."""
+        self._wait_if_told(installation_id, purpose)
+        token = await self.installation_token(installation_id)
+        resp = await self._send("GET", path, {"Authorization": f"Bearer {token}"})
+        self._note(installation_id, purpose, resp)
+        if resp.status_code in (404, 410):
+            return None, 0
+        if resp.status_code >= 400:
+            raise self._refuse(installation_id, resp, "download", (token,))
+        where = resp.headers.get("Location")
+        if resp.status_code not in (301, 302, 303, 307, 308) or not where:
+            return resp.content[-keep_bytes:], len(resp.content)
+        kept, size = bytearray(), 0
+        try:
+            async with httpx2.AsyncClient(timeout=TIMEOUT, follow_redirects=True,
+                                          transport=self._transport) as http:
+                async with http.stream("GET", where) as got:
+                    if got.status_code in (404, 410):
+                        return None, 0
+                    if got.status_code >= 400:
+                        raise github_unavailable()
+                    async for chunk in got.aiter_bytes():
+                        size += len(chunk)
+                        kept.extend(chunk)
+                        if len(kept) > 2 * keep_bytes:
+                            del kept[:len(kept) - keep_bytes]
+        except httpx2.HTTPError as e:
+            log.warning("github download failed: %s", type(e).__name__)
+            raise github_unavailable() from None
+        return bytes(kept[-keep_bytes:]), size
 
     def forget_tokens(self) -> None:
         self._tokens.clear()

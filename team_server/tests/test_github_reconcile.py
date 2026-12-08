@@ -144,8 +144,8 @@ def test_a_sweep_uses_conditional_requests_and_a_304_changes_nothing(bare, froze
     api.on("GET", f"{BASE}/actions/runs", etagged({"workflow_runs": runs}, '"r1"'))
     api.on("GET", f"{BASE}/pulls", etagged([], '"p1"'))
     hub = listed(c, token, api)
-    head = hub.feed.head()
     assert tick(hub).swept == []                  # nothing is due yet
+    head = hub.feed.head()                        # the finished run's details read once
     frozen.advance(minutes=11)
     done = tick(hub)
     assert done.swept == [REPO_ID]
@@ -172,8 +172,8 @@ def test_a_sweep_reduces_what_changed_exactly_as_a_webhook_would(bare, frozen):
     assert r["status"] == "completed" and r["conclusion"] == "failure"
     assert r["jobs"][0]["conclusion"] == "failure"
     assert [p["number"] for p in hub.feed.of("pull")] == [7]
-    last = hub.feed.changes(0).json()["changes"][-1]
-    assert last["kind"] == "pull" and last["pull"]["number"] == 7
+    last = [c for c in hub.feed.changes(0).json()["changes"] if c["kind"] == "pull"][-1]
+    assert last["pull"]["number"] == 7
 
 
 def test_a_sweep_finds_a_pull_request_that_closed_while_deliveries_were_missed(bare, frozen):

@@ -19,6 +19,8 @@ from teamserver import clock
 MIN_TIME = datetime(1970, 1, 1, tzinfo=timezone.utc)
 TEXT_MAX = 2000                  # one free-text value, cut to this many characters
 # A job moves forward through these and never back.
+# What github_details reads of a run, kept across its deliveries.
+RUN_READ = ("artifacts", "approvals", "duration_ms")
 JOB_RANK = {"queued": 0, "waiting": 1, "pending": 1, "in_progress": 2, "completed": 3}
 SUMMARY = {"changes_requested": 3, "approved": 2, "commented": 1}
 
@@ -101,8 +103,9 @@ def run_stub(repo_id: int, job: dict) -> Optional[dict]:
 def merge_run(old: Optional[dict], new: dict) -> Optional[dict]:
     """The run after `new`, or None when `new` is not newer: a run is replaced
     only by a delivery with a later attempt or a later `updated_at`, and a stub
-    by anything real. The jobs stay, but only those of the attempt now
-    current."""
+    by anything real. The jobs of the attempt now current stay; an earlier
+    attempt's move to `attempts`. What was read of the finished run
+    (`RUN_READ`) stays for the same attempt."""
     if old is not None:
         if new["stub"]:
             return None                       # a stub never replaces anything
@@ -110,7 +113,15 @@ def merge_run(old: Optional[dict], new: dict) -> Optional[dict]:
             return None
     jobs = list((old or {}).get("jobs") or [])
     keep = [j for j in jobs if j["run_attempt"] >= new["run_attempt"]]
-    return {**new, "jobs": keep}
+    attempts = list((old or {}).get("attempts") or [])
+    earlier = [j for j in jobs if j["run_attempt"] < new["run_attempt"]]
+    for n in sorted({j["run_attempt"] for j in earlier}):
+        if not any(a["attempt"] == n for a in attempts):
+            attempts.append({"attempt": n, "jobs": [j for j in earlier if j["run_attempt"] == n]})
+    kept = {k: old[k] for k in RUN_READ if old and k in old}
+    if old is not None and old.get("run_attempt") != new["run_attempt"]:
+        kept = {}                             # a new attempt's own are read again
+    return {**new, **kept, "jobs": keep, "attempts": sorted(attempts, key=lambda a: a["attempt"])}
 
 
 # -- jobs -----------------------------------------------------------------------------
@@ -184,6 +195,8 @@ def merge_job(run: dict, job: dict) -> bool:
         if held["job_id"] == job["job_id"]:
             if not job_is_newer(held, job):
                 return False
+            if held.get("log") and not job.get("log"):
+                job = {**job, "log": held["log"]}      # read once, kept
             jobs[i] = job
             return True
     jobs.append(job)

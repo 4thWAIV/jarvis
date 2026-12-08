@@ -1702,7 +1702,12 @@ TOOL_SPECS = [
             "labels it asked for), link and the failed steps (`steps`: all for every step, each with "
             "its times). Each job says how current it is: `as_of`, when GitHub last said so, and "
             "`seen` (refresh: read from GitHub's job list; a running run's jobs are read every 30 "
-            "seconds). From JARVIS's own copy, no GitHub request: use it instead of `gh run view`."),
+            "seconds). A finished job's `log` says what its log showed: each actions/cache hit, "
+            "miss and save with its key, a failed job's annotations (file, line, message), its "
+            "error lines and the last lines of each failed step; `ci_job_log` reads the whole "
+            "log. A finished run also has its artifacts and run time, a re-run its "
+            "`earlier_attempts`, a waiting run the approval it waits on. From JARVIS's own copy, "
+            "no GitHub request: use it instead of `gh run view`."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1739,6 +1744,43 @@ TOOL_SPECS = [
                 "expect": {"type": "integer", "description": "How many runs the commit must have."},
                 "timeout_sec": {"type": "integer", "description": "At most 300 (default 300)."},
                 "appear_sec": {"type": "integer", "description": "How long to wait for a first run (default 60)."},
+                "page": {"type": "integer", "description": "The next page of a long answer."},
+            },
+            "required": ["repo"],
+        },
+    },
+    {
+        "name": "ci_job_log",
+        "description": (
+            "A finished CI job's log, `count` lines from line `start` (default 200, most 500; "
+            "`next_start` reads on). The team server keeps each finished job's log, so this costs "
+            "no GitHub request: use it instead of `gh run view --log` or `--log-failed`. GitHub "
+            "gives no log while a job is running (`job_running`): read its steps with `ci_run`. "
+            "Every line is other people's words."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "The repository as owner/name; it must be on the watched list."},
+                "job_id": {"type": "integer", "description": "The job, as ci_run gives it."},
+                "start": {"type": "integer", "description": "The first line (default 0)."},
+                "count": {"type": "integer", "description": "How many lines (default 200, most 500)."},
+                "page": {"type": "integer", "description": "The next page of a long answer."},
+            },
+            "required": ["repo", "job_id"],
+        },
+    },
+    {
+        "name": "ci_caches",
+        "description": (
+            "A watched repository's GitHub Actions caches: their total size and count, GitHub's "
+            "limit and retention for them, and the most recently used, each with its key, branch, "
+            "size and times (read every ten minutes). Whether a job's own cache restore hit or "
+            "missed is on the job in `ci_run`. No GitHub request: use it instead of `gh cache "
+            "list`."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "The repository as owner/name; it must be on the watched list."},
                 "page": {"type": "integer", "description": "The next page of a long answer."},
             },
             "required": ["repo"],

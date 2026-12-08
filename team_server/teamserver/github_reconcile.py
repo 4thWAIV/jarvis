@@ -1,7 +1,7 @@
 """Reconciliation: the state repaired when a webhook was missed, and what a
 webhook cannot carry.
 
-Five jobs, all through the App and never the administrator's own GitHub
+Six jobs, all through the App and never the administrator's own GitHub
 account, all counted against the installation's own budget:
 
 1. Redelivery. At start and every five minutes, the App's recent deliveries
@@ -25,6 +25,9 @@ account, all counted against the installation's own budget:
    the copy says when it was read (`as_of`, `seen` refresh). A list read
    before is asked for with its ETag, so a run that has not moved costs no
    primary budget.
+6. What GitHub keeps about finished jobs and runs (`github_details`): each
+   finished job's log once, a finished run's artifacts and run time, a
+   waiting run's approvals, and each sweep the repository's caches.
 
 Under 20 percent of an installation's budget the status says so; under 5
 percent its background work (sweep, backfill, mergeable) waits for the reset,
@@ -45,6 +48,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from teamserver import clock, github_reduce as reduce
+from teamserver.github_details import Details
 from teamserver.errors import Problem
 from teamserver.github_app import Answer
 from teamserver.github_intake import GithubIntake
@@ -86,6 +90,7 @@ class Pass:
     mergeable: int = 0
     paused: list[int] = field(default_factory=list)      # installations skipped for their budget
     current: int = 0                                     # runs going whose jobs were read again
+    details: int = 0                                     # finished jobs and runs read (github_details)
 
 
 class Budget:
@@ -118,6 +123,7 @@ class Reconciler:
         self.intake = intake
         self.app = intake.app
         self._pruned_at: Optional[datetime] = None
+        self.details = Details(intake)
 
     @property
     def db(self):
@@ -251,6 +257,7 @@ class Reconciler:
             for p in strays:
                 await self._fetch_pull(repo, p["number"], purpose)
         await self.refetch_stuck(repo)
+        await self.details.read_caches(repo)
         await self._mark(repo, backfilled=False)
         return True
 
@@ -420,6 +427,11 @@ class Reconciler:
             out.current += await self._guarded(
                 self.keep_current(repo), 0, paused=out.paused,
                 installation=repo["installation_id"])
+            if repo["installation_id"] not in out.paused:
+                out.details += await self._guarded(
+                    self.details.pass_for(repo), 0, paused=out.paused,
+                    installation=repo["installation_id"])
+        await self._guarded(self.details.logs.evict(), 0)
         out.mergeable, paused = await self._guarded(self.drain_mergeable(set(out.paused)),
                                                     (0, set()))
         out.paused = sorted(set(out.paused) | paused)

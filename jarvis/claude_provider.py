@@ -119,6 +119,8 @@ ALLOWED_TOOLS = [
     "mcp__jarvis__ci_runs",
     "mcp__jarvis__ci_run",
     "mcp__jarvis__ci_wait",
+    "mcp__jarvis__ci_job_log",
+    "mcp__jarvis__ci_caches",
     "mcp__jarvis__pull_request_status",
     "mcp__jarvis__team_network",
     "mcp__jarvis__people",

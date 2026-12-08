@@ -9000,14 +9000,31 @@ async def tool_pull_request_status(args: dict) -> str:
     return _github_reply(answer, "pull_request_status", args)
 
 
+async def tool_ci_job_log(args: dict) -> str:
+    """Lines of a finished job's log (from the team server, never GitHub)."""
+    answer = await github_api.job_log(args.get("repo"), args.get("job_id"),
+                                      args.get("start", 0), args.get("count"))
+    return _github_reply(answer, "ci_job_log", args)
+
+
+async def tool_ci_caches(args: dict) -> str:
+    """A watched repository's Actions caches, their total and GitHub's limit."""
+    answer = github_read.ci_caches(github_state.feed, github_state.state, args.get("repo"),
+                                   signed_in=_github_signed_in())
+    return _github_reply(answer, "ci_caches", args)
+
+
 TOOL_HANDLERS.update({
     "ci_runs": tool_ci_runs, "ci_run": tool_ci_run, "ci_wait": tool_ci_wait,
+    "ci_job_log": tool_ci_job_log, "ci_caches": tool_ci_caches,
     "pull_request_status": tool_pull_request_status,
 })
 TAINTING_TOOLS.update({
     "ci_runs": "workflow, branch and job names, written on GitHub",
-    "ci_run": "workflow, branch, job and step names, written on GitHub",
+    "ci_run": "workflow, branch, job and step names, cache keys and log lines, written on GitHub",
     "ci_wait": "workflow, branch, job and step names, written on GitHub",
+    "ci_job_log": "a job's log, written by whatever the job ran",
+    "ci_caches": "cache keys and branch names, written on GitHub",
     "pull_request_status": "a pull request's title, branches and check names, written on GitHub",
 })
 
