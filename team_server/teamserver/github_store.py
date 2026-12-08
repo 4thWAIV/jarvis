@@ -246,6 +246,37 @@ class State:
                 await self._record("run", repo_id, str(run_id), doc)
             return doc is not None
 
+    async def apply_jobs(self, repo_id: int, run_id: int, job_objs: list[dict]) -> bool:
+        """A run's jobs read from GitHub now (`seen` refresh), in one write and
+        one change record: each job replaces its copy when newer by
+        `job_is_newer`, so a copy read now always carries the time it was read."""
+        now = clock.now()
+        jobs = [j for o in job_objs
+                if (j := reduce.read_job(o, seen="refresh", as_of=now)) is not None]
+        if not jobs:
+            return False
+
+        def build(old: Optional[dict]) -> Optional[dict]:
+            if old is None:
+                return None                   # the run arrives by its own read
+            old = {**old, "jobs": [dict(j) for j in old["jobs"]]}
+            changed = False
+            for job in jobs:
+                changed = reduce.merge_job(old, job) or changed
+            return old if changed else None
+
+        async with self.changes.lock:
+            doc = await self._write(self.db.github_runs, run_id, build)
+            if doc is not None:
+                await self._record("run", repo_id, str(run_id), doc)
+            return doc is not None
+
+    async def active_runs(self, repo_id: int, limit: int) -> list[dict]:
+        """The repository's runs not complete, newest first."""
+        return await self.db.github_runs.find(
+            {"repo_id": repo_id, "status": {"$ne": "completed"}, "stub": {"$ne": True}},
+            {"_id": 1, "status": 1}).sort("_id", -1).limit(limit).to_list(None)
+
     async def drop_run(self, repo_id: int, run_id: int) -> None:
         """GitHub no longer has the run."""
         async with self.changes.lock:

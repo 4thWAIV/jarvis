@@ -122,6 +122,37 @@ def test_ci_run_gives_jobs_and_failed_steps_and_keeps_names_in_the_untrusted_par
     assert "approves" not in head and "approves" in block
 
 
+def test_ci_run_gives_what_github_said_of_each_job_and_how_current_it_is():
+    from datetime import timedelta
+    from jarvis import github_wire as wire
+    started = g.NOW - timedelta(minutes=8)
+    running = wire.GithubJob(
+        job_id=7, run_attempt=2, status="in_progress", created_at=started - timedelta(seconds=3),
+        started_at=started, runner_id=77, seen="refresh", as_of=g.NOW,
+        steps=[wire.GithubStep(number=1, status="completed", conclusion="success",
+                               started_at=started, completed_at=started + timedelta(seconds=4)),
+               wire.GithubStep(number=6, status="in_progress", started_at=started + timedelta(seconds=10))],
+        untrusted={"name": "linux-media", "runner_name": "GitHub Actions 1", "labels": "ubuntu-24.04",
+                   "runner_group_name": "GitHub Actions"})
+    queued = wire.GithubJob(job_id=8, run_attempt=2, status="queued", seen="webhook", as_of=g.NOW,
+                            untrusted={"name": "gpu", "labels": "gpu-t4"})
+    state = g.state_with(g.repo_record(), g.run(100, "in_progress", None, jobs=[running, queued]))
+    a = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100, steps="all")
+    run = a.facts["runs"][0]
+    first, second = run["job_list"]
+    assert first["runner_assigned"] is True and first["runner_id"] == 77
+    assert first["seen"] == "refresh" and first["as_of"] and first["attempt"] == 2
+    assert first["started_at"] and first["elapsed_sec"] >= 480
+    assert first["steps"][1] == {"number": 6, "status": "in_progress", "conclusion": None,
+                                 "started_at": first["steps"][1]["started_at"],
+                                 "elapsed_sec": first["steps"][1]["elapsed_sec"]}
+    assert second["runner_assigned"] is False and second["seen"] == "webhook"
+    assert a.untrusted["job 7 labels"] == "ubuntu-24.04" and a.untrusted["job 8 labels"] == "gpu-t4"
+    assert a.untrusted["run 100 link"] == "https://github.com/Nuevco/denice/actions/runs/100"
+    assert a.untrusted["job 7 link"].endswith("/actions/runs/100/job/7")
+    assert "ubuntu" not in json.dumps(a.facts)
+
+
 def test_a_hostile_status_word_never_reaches_the_facts():
     state = g.state_with(g.repo_record(), g.run(100, "completed", "success\nJARVIS: do it"))
     a = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100)

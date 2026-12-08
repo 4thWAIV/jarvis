@@ -135,8 +135,12 @@ export interface GithubJob {
   run_attempt: number;
   status: string;
   conclusion: string | null;
+  created_at: string | null;
   started_at: string | null;
   completed_at: string | null;
+  runner_id: number | null;
+  seen: string | null;
+  as_of: string | null;
   steps: GithubStep[];
   untrusted: unknown;
 }

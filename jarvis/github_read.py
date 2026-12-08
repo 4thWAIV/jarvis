@@ -28,7 +28,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from jarvis import github_state
@@ -140,22 +140,47 @@ def scope(feed: github_state.GithubFeed, state: github_state.GithubState, repo: 
 
 # -- one run ---------------------------------------------------------------------------
 
-def _job(job: wire.GithubJob, untrusted: dict, steps: str) -> dict:
+def _elapsed(start: Optional[datetime], end: Optional[datetime]) -> Optional[int]:
+    """Seconds from `start` to `end`, or to now while it has not ended."""
+    if start is None:
+        return None
+    return max(0, round(((end or datetime.now(timezone.utc)) - start).total_seconds()))
+
+
+def _times(created: Optional[datetime], started: Optional[datetime],
+           completed: Optional[datetime]) -> dict:
+    out = {"created_at": _iso(created), "started_at": _iso(started),
+           "completed_at": _iso(completed), "elapsed_sec": _elapsed(started, completed)}
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def _job(job: wire.GithubJob, untrusted: dict, steps: str, link: str) -> dict:
+    """A job as GitHub gave it: its state and times, its runner (`runner_id`
+    null until GitHub assigns one; its name, group and the labels it asked
+    for are other people's words) and how current this copy is: `seen`
+    (webhook, or refresh: read from GitHub's jobs list) and `as_of`, when
+    GitHub last said so."""
     failed = [s.number for s in job.steps
               if s.status == DONE and s.conclusion not in PASSED]
     out = {"job_id": job.job_id, "status": _word(job.status),
-           "conclusion": _word(job.conclusion)}
+           "conclusion": _word(job.conclusion), "attempt": job.run_attempt,
+           **_times(job.created_at, job.started_at, job.completed_at),
+           "runner_id": job.runner_id, "runner_assigned": job.runner_id is not None,
+           "seen": _word(job.seen), "as_of": _iso(job.as_of)}
     if failed:
         out["failed_steps"] = failed
-    name = job.untrusted.get("name")
-    if name:
-        untrusted[f"job {job.job_id} name"] = name
+    for key in ("name", "runner_name", "runner_group_name", "labels"):
+        if job.untrusted.get(key):
+            untrusted[f"job {job.job_id} {key}"] = job.untrusted[key]
+    if link:
+        untrusted[f"job {job.job_id} link"] = f"{link}/job/{job.job_id}"
     show = job.steps if steps == "all" else [s for s in job.steps if s.number in failed]
     if show:
         out["steps"] = []
         for s in show:
             out["steps"].append({"number": s.number, "status": _word(s.status),
-                                 "conclusion": _word(s.conclusion)})
+                                 "conclusion": _word(s.conclusion),
+                                 **_times(None, s.started_at, s.completed_at)})
             if s.untrusted.get("name"):
                 untrusted[f"job {job.job_id} step {s.number} name"] = s.untrusted["name"]
     return out
@@ -163,9 +188,16 @@ def _job(job: wire.GithubJob, untrusted: dict, steps: str) -> dict:
 
 def _run(run: wire.GithubRun, untrusted: dict, *, steps: str = "failed",
          jobs: bool = True) -> dict:
-    out = {"run_id": run.run_id, "attempt": run.run_attempt, "event": _word(run.event),
-           "head_sha": _sha(run.head_sha), "status": _word(run.status),
-           "conclusion": _word(run.conclusion), "updated_at": _iso(run.updated_at)}
+    out = {"run_id": run.run_id, "run_number": run.run_number, "attempt": run.run_attempt,
+           "event": _word(run.event), "head_sha": _sha(run.head_sha),
+           "status": _word(run.status), "conclusion": _word(run.conclusion),
+           **_times(run.created_at, run.run_started_at,
+                    run.updated_at if run.status == DONE else None),
+           "updated_at": _iso(run.updated_at)}
+    link = ""
+    if untrusted.get("repo"):
+        link = f"https://github.com/{untrusted['repo']}/actions/runs/{run.run_id}"
+        untrusted[f"run {run.run_id} link"] = link
     if run.pull_numbers:
         out["pulls"] = list(run.pull_numbers)
     for key in ("workflow_name", "head_branch", "display_title", "head_commit_message", "actor"):
@@ -177,7 +209,7 @@ def _run(run: wire.GithubRun, untrusted: dict, *, steps: str = "failed",
     if failed:
         out["jobs_failed"] = failed
     if jobs and run.jobs:
-        out["job_list"] = [_job(j, untrusted, steps) for j in shown]
+        out["job_list"] = [_job(j, untrusted, steps, link) for j in shown]
         if len(run.jobs) > len(shown):
             out["jobs_truncated"] = True
     return out

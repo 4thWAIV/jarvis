@@ -14,6 +14,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional
 
+from teamserver import clock
+
 MIN_TIME = datetime(1970, 1, 1, tzinfo=timezone.utc)
 TEXT_MAX = 2000                  # one free-text value, cut to this many characters
 # A job moves forward through these and never back.
@@ -113,7 +115,11 @@ def merge_run(old: Optional[dict], new: dict) -> Optional[dict]:
 
 # -- jobs -----------------------------------------------------------------------------
 
-def read_job(obj: dict) -> Optional[dict]:
+def read_job(obj: dict, *, seen: str = "webhook",
+             as_of: Optional[datetime] = None) -> Optional[dict]:
+    """A job as GitHub gives it, from `workflow_job` (`seen` webhook) or the
+    REST jobs list (`seen` refresh), stamped with when the team server heard
+    it (`as_of`)."""
     job_id = _int(obj.get("id"))
     if job_id is None:
         return None
@@ -125,22 +131,46 @@ def read_job(obj: dict) -> Optional[dict]:
                 "conclusion": s.get("conclusion") if isinstance(s.get("conclusion"), str) else None,
                 "started_at": ts(s.get("started_at")), "completed_at": ts(s.get("completed_at")),
                 "untrusted": untrusted(name=s.get("name"))})
+    labels = [x for x in obj.get("labels") or [] if isinstance(x, str)]
     return {"job_id": job_id, "run_attempt": _int(obj.get("run_attempt")) or 1,
             "status": str(obj.get("status") or "queued"),
             "conclusion": obj.get("conclusion") if isinstance(obj.get("conclusion"), str) else None,
+            "created_at": ts(obj.get("created_at")),
             "started_at": ts(obj.get("started_at")), "completed_at": ts(obj.get("completed_at")),
+            "runner_id": _int(obj.get("runner_id")),
+            "seen": seen, "as_of": as_of or clock.now(),
             "steps": steps,
-            "untrusted": untrusted(name=obj.get("name"), runner_name=obj.get("runner_name"))}
+            "untrusted": untrusted(name=obj.get("name"), runner_name=obj.get("runner_name"),
+                                   runner_group_name=obj.get("runner_group_name"),
+                                   labels=", ".join(labels) if labels else None)}
+
+
+def step_progress(job: dict) -> tuple[int, int]:
+    """How far a job's steps have gone: steps completed, then steps begun.
+    Steps only move forward, so a copy with less progress is an older one."""
+    done = sum(1 for s in job.get("steps") or [] if s["status"] == "completed")
+    begun = sum(1 for s in job.get("steps") or [] if s["status"] != "queued"
+                and s["status"] != "pending")
+    return done, begun
 
 
 def job_is_newer(old: dict, new: dict) -> bool:
-    """A job is replaced only by one with a later status, or the same status
-    and a later `completed_at` (a later start for one not yet complete)."""
+    """A job is replaced by one with a later status; with the same status, by
+    a later `completed_at` (a later start for one not yet complete); with
+    those the same, by one whose steps have gone further; with those the
+    same too, by a later read of it (`as_of`), so the stamp says when GitHub
+    last said so."""
     a, b = JOB_RANK.get(old["status"], -1), JOB_RANK.get(new["status"], -1)
     if b != a:
         return b > a
     key = "completed_at" if new["status"] == "completed" else "started_at"
-    return (new.get(key) or MIN_TIME) > (old.get(key) or MIN_TIME)
+    t_old, t_new = old.get(key) or MIN_TIME, new.get(key) or MIN_TIME
+    if t_new != t_old:
+        return t_new > t_old
+    p_old, p_new = step_progress(old), step_progress(new)
+    if p_new != p_old:
+        return p_new > p_old
+    return (new.get("as_of") or MIN_TIME) > (old.get("as_of") or MIN_TIME)
 
 
 def merge_job(run: dict, job: dict) -> bool:

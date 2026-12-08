@@ -188,10 +188,14 @@ class GithubJob(BaseModel):
     run_attempt: int
     status: str
     conclusion: Optional[str] = None
+    created_at: Optional[datetime] = None
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
+    runner_id: Optional[int] = None           # None until GitHub assigns a runner
+    seen: Optional[str] = None                # "webhook" or "refresh": how this copy came
+    as_of: Optional[datetime] = None          # when GitHub last told the team server of it
     steps: list[GithubStep] = []
-    untrusted: Untrusted = {}                 # name, runner_name
+    untrusted: Untrusted = {}                 # name, runner_name, runner_group_name, labels
 
 
 class GithubRun(BaseModel):

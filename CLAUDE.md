@@ -1151,7 +1151,17 @@ it loads `GET /api/v1/github/snapshot` and then holds `GET
 /api/v1/github/changes?since=&wait=25` (`team_client.call`'s `timeout`);
 410 `snapshot_required` loads the snapshot again; signed out or paired
 elsewhere forgets it. The feed unreached for `STALE_AFTER_SEC` (60 s) makes
-every answer `stale`. The team server's intake status is read every minute
+every answer `stale`. GitHub sends no event when a step moves, so the
+team server reads every run not complete again each 30-second pass
+(`github_reconcile.keep_current`: its job list with its ETag, one write a
+run, `github_store.apply_jobs`; a run whose jobs are all done read itself),
+and each job carries GitHub's own fields (created, started, completed,
+`runner_id`, its runner's name and group and the labels it asked for) and
+how current it is: `seen` (webhook or refresh) and `as_of`, when GitHub last
+said so; a copy is replaced only by one newer by status, time, step
+progress, then `as_of` (`github_reduce.job_is_newer`). `ci_run` gives them
+all, with the run's number and the run's and each job's link (in the
+untrusted part), and each step's times (issue #221). The team server's intake status is read every minute
 (`github_state.trouble`: a budget under the warning level, refused
 deliveries, a sweep older than 30 minutes, a repository not active).
 `github_read.py` is the one set of reads (the page's `/api/github/*` in

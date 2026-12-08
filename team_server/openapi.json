@@ -1684,6 +1684,18 @@
       },
       "GithubJob": {
         "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
           "completed_at": {
             "anyOf": [
               {
@@ -1707,6 +1719,18 @@
             ],
             "title": "Conclusion"
           },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
           "job_id": {
             "title": "Job Id",
             "type": "integer"
@@ -1714,6 +1738,28 @@
           "run_attempt": {
             "title": "Run Attempt",
             "type": "integer"
+          },
+          "runner_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runner Id"
+          },
+          "seen": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seen"
           },
           "started_at": {
             "anyOf": [

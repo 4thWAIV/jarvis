@@ -555,3 +555,109 @@ def test_removing_a_repository_ends_its_queue_and_reconciliation(hub, frozen):
     before = len(hub.api.requests)
     assert tick(hub).swept == []
     assert [r for r in hub.api.requests[before:] if "/repos/" in r.url.path] == []
+
+
+# -- runs going: kept current every pass ------------------------------------------------------
+
+def _steps(done: int, total: int = 4) -> list[dict]:
+    """`done` steps completed, the next one running, the rest pending."""
+    out = []
+    for n in range(1, total + 1):
+        status = "completed" if n <= done else "in_progress" if n == done + 1 else "pending"
+        out.append({"name": f"Step {n}", "number": n, "status": status,
+                    "conclusion": "success" if status == "completed" else None,
+                    "started_at": at(2 + n) if status != "pending" else None,
+                    "completed_at": at(3 + n) if status == "completed" else None})
+    return out
+
+
+def _running(job_id=3, done=1, **extra) -> dict:
+    return {**job(job_id, run_id=9, status="in_progress", steps=_steps(done)),
+            "labels": ["ubuntu-24.04"], "runner_id": 77, "runner_group_name": "GitHub Actions",
+            "created_at": at(1), **extra}
+
+
+def test_a_running_runs_steps_are_read_again_every_pass(hub, frozen):
+    """GitHub sends no event when a step moves: the webhook's copy stays at
+    its first step until the pass reads the job list again."""
+    event(hub.c, "workflow_run", {"workflow_run": run(9, status="in_progress", updated=0)})
+    event(hub.c, "workflow_job", {"workflow_job": _running(done=1)})
+    [r] = hub.feed.of("run")
+    assert r["jobs"][0]["seen"] == "webhook"
+    hub.api.on("GET", f"{BASE}/actions/runs/9/jobs", (200, {"jobs": [_running(done=3)]}, {}))
+    frozen.advance(seconds=30)
+    assert tick(hub).current == 1
+    [r] = hub.feed.of("run")
+    [j] = r["jobs"]
+    assert [s["status"] for s in j["steps"]] == ["completed"] * 3 + ["in_progress"]
+    assert j["seen"] == "refresh" and j["as_of"] is not None
+    assert j["runner_id"] == 77 and j["created_at"] is not None
+    assert j["untrusted"]["labels"] == "ubuntu-24.04"
+    assert j["untrusted"]["runner_group_name"] == "GitHub Actions"
+
+
+def test_an_older_webhook_after_a_refresh_does_not_take_the_steps_back(hub, frozen):
+    event(hub.c, "workflow_run", {"workflow_run": run(9, status="in_progress", updated=0)})
+    hub.api.on("GET", f"{BASE}/actions/runs/9/jobs", (200, {"jobs": [_running(done=3)]}, {}))
+    tick(hub)
+    event(hub.c, "workflow_job", {"workflow_job": _running(done=1)})
+    [r] = hub.feed.of("run")
+    assert r["jobs"][0]["seen"] == "refresh"
+    assert sum(s["status"] == "completed" for s in r["jobs"][0]["steps"]) == 3
+
+
+def test_a_run_that_has_not_moved_is_still_stamped_as_read_now(hub, frozen):
+    """The stamp says when GitHub last said so, moved or not; asked with
+    its ETag, an unchanged list costs no primary budget."""
+    event(hub.c, "workflow_run", {"workflow_run": run(9, status="in_progress", updated=0)})
+    hub.api.on("GET", f"{BASE}/actions/runs/9/jobs",
+               etagged({"jobs": [_running(done=2)]}, '"j1"'))
+    tick(hub)
+    first = hub.feed.of("run")[0]["jobs"][0]["as_of"]
+    frozen.advance(seconds=30)
+    tick(hub)
+    second = hub.feed.of("run")[0]["jobs"][0]["as_of"]
+    assert second > first
+    assert hub.api.calls("GET", f"{BASE}/actions/runs/9/jobs")[-1].headers.get(
+        "if-none-match") == '"j1"'
+
+
+def test_a_queued_job_with_no_runner_says_so(hub, frozen):
+    event(hub.c, "workflow_run", {"workflow_run": run(9, status="queued", updated=0)})
+    queued = {**job(5, run_id=9, status="queued", steps=[]), "started_at": None,
+              "labels": ["gpu-t4"], "runner_id": None, "runner_name": None}
+    hub.api.on("GET", f"{BASE}/actions/runs/9/jobs", (200, {"jobs": [queued]}, {}))
+    tick(hub)
+    [j] = hub.feed.of("run")[0]["jobs"]
+    assert j["status"] == "queued" and j["runner_id"] is None
+    assert j["untrusted"]["labels"] == "gpu-t4" and "runner_name" not in j["untrusted"]
+
+
+def test_a_run_whose_jobs_all_finished_is_read_itself_so_it_settles(hub, frozen):
+    event(hub.c, "workflow_run", {"workflow_run": run(9, status="in_progress", updated=0)})
+    hub.api.on("GET", f"{BASE}/actions/runs/9/jobs", (200, {"jobs": [job(3, run_id=9)]}, {}))
+    hub.api.on("GET", f"{BASE}/actions/runs/9", (200, run(
+        9, status="completed", conclusion="success", updated=60), {}))
+    tick(hub)
+    [r] = hub.feed.of("run")
+    assert r["status"] == "completed"
+    tick(hub)
+    assert len(hub.api.calls("GET", f"{BASE}/actions/runs/9/jobs")) == 1
+
+
+def test_a_finished_run_is_not_read_again(hub, frozen):
+    event(hub.c, "workflow_run", {"workflow_run": run(
+        9, status="completed", conclusion="success", updated=0)})
+    tick(hub)
+    assert hub.api.calls("GET", f"{BASE}/actions/runs/9/jobs") == []
+
+
+def test_keeping_runs_current_waits_with_the_rest_under_five_percent(hub, frozen):
+    event(hub.c, "workflow_run", {"workflow_run": run(9, status="in_progress", updated=0)})
+    hub.api.on("GET", f"{BASE}/actions/runs/9/jobs", (200, {"jobs": [_running()]},
+                                                      rate_headers(remaining=100)))
+    tick(hub)
+    before = len(hub.api.calls("GET", f"{BASE}/actions/runs/9/jobs"))
+    frozen.advance(seconds=30)
+    tick(hub)
+    assert len(hub.api.calls("GET", f"{BASE}/actions/runs/9/jobs")) == before

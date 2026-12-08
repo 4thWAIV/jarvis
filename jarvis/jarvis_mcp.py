@@ -1697,9 +1697,12 @@ TOOL_SPECS = [
         "name": "ci_run",
         "description": (
             "One CI run with its jobs and steps: by `run_id`; by `sha`, every run of that commit; "
-            "or by `branch`, every run of the branch's newest commit. Shows each job's conclusion "
-            "and the failed steps (`steps`: all for every step). From JARVIS's own copy, no GitHub "
-            "request: use it instead of `gh run view`."),
+            "or by `branch`, every run of the branch's newest commit. Shows the run's number and "
+            "link, and each job's state, times, runner (assigned or not, its name, group and the "
+            "labels it asked for), link and the failed steps (`steps`: all for every step, each with "
+            "its times). Each job says how current it is: `as_of`, when GitHub last said so, and "
+            "`seen` (refresh: read from GitHub's job list; a running run's jobs are read every 30 "
+            "seconds). From JARVIS's own copy, no GitHub request: use it instead of `gh run view`."),
         "inputSchema": {
             "type": "object",
             "properties": {
