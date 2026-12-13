@@ -311,6 +311,22 @@ def test_a_rename_to_another_agent_s_name_is_refused(wired):
     assert store.rename_agent("s1", "hammer")["name"] == "hammer", "its own name is fine"
 
 
+def test_a_rename_with_more_agents_kept_than_a_transaction_takes_goes_through(wired, monkeypatch):
+    """Every agent kept was a condition of the rename's write, so with more
+    agents kept than a transaction takes the rename was refused."""
+    _server, store = wired
+    from jarvis.knowledge import items
+    monkeypatch.setattr(items, "WRITES_MAX", 4)
+    store.sync_agents({"s1": ("hammer", "idle"), "s2": ("anvil", "idle")})
+    store.sync_agents({"s1": ("hammer", "idle"), "s3": ("tongs", "idle")})
+    store.sync_agents({"s1": ("hammer", "idle"), "s4": ("bellows", "idle")})
+    store.sync_agents({"s1": ("hammer", "idle"), "s5": ("forge", "idle")})
+    assert store.rename_agent("s1", "Open Token")["name"] == "Open Token"
+    store.sync_agents({"s1": ("hammer", "idle"), "s6": ("anvil", "idle")})
+    with pytest.raises(store.DuplicateAgentName):
+        store.rename_agent("s1", "ANVIL")
+
+
 def test_the_route_renames_and_refuses_duplicates_and_bad_names(wired):
     server, store = wired
     store.sync_agents({"s1": ("hammer", "idle"), "s2": ("anvil", "idle")})
