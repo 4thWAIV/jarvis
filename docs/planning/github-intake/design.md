@@ -274,5 +274,6 @@ All six were put to the owner and approved as recommended.
 - **`required-checks-permission`: omit Administration read for now.** The App has no Administration permission. Agents get every check's result and `mergeable_state`. The permission is added later only if `blocked` proves too coarse for agents.
 - **`who-can-read`: every member's JARVIS.** The CI state of every watched repository reaches every member's JARVIS and their agents.
 - **`log-storage`: cache failed-job logs only.** Seven days, at most 10 MiB each; other logs are passed through and not stored.
+  Amended by Tim on 2026-12-08 (issue #221): every finished job's log is read once (for its cache hits and misses, errors and failed steps), and the kept logs are evicted least recently used while their total is over the cap or the database's drive is short of space; seven days unused at most, the last 10 MiB of each.
 - **`artifact-bytes`: list, and download only when an agent need is shown.** Listing is in this issue. Download of artifacts up to 25 MiB is built only when an agent need is shown.
 - **`completion-notification`: not now.** No watch registration and no completion message; the wait is the one route.

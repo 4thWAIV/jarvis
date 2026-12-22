@@ -370,6 +370,14 @@ EXEMPT = {
         "facts as JSON and everything people wrote inside `_wrap_untrusted`"),
     "server.tool_ci_run": "the same as `tool_ci_runs`: only github_read's rendered page, the facts as JSON and every word people wrote inside the wall",
     "server.tool_ci_wait": "the same as `tool_ci_runs`: only github_read's rendered page, the facts as JSON and every word people wrote inside the wall",
+    "server.tool_ci_caches": "the same as `tool_ci_runs`: only github_read's rendered page, the facts as JSON and every word people wrote inside the wall",
+    "github_read._log": (
+        "every word in its facts passes `_word` (outcome, level) or is a number or a time; cache "
+        "keys, annotation paths and messages, error lines and the failed steps' lines go in the "
+        "answer's `untrusted` part only, inside the wall (tests/test_github_state.py drives it)"),
+    "github_read.ci_job_log": (
+        "the refusal code from the team server passes `_word`; every log line goes in the "
+        "answer's `untrusted` part only, inside the wall (tests/test_github_state.py drives it)"),
     "server.tool_pull_request_status": "the same as `tool_ci_runs`: only github_read's rendered page, the facts as JSON and every word people wrote inside the wall",
     "subsystem_diagnostics.github_checks": (
         "its details are fixed words, counts, an age and a codes-only error; the organization is "

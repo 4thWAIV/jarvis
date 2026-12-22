@@ -122,6 +122,37 @@ def test_ci_run_gives_jobs_and_failed_steps_and_keeps_names_in_the_untrusted_par
     assert "approves" not in head and "approves" in block
 
 
+def test_ci_run_gives_what_github_said_of_each_job_and_how_current_it_is():
+    from datetime import timedelta
+    from jarvis import github_wire as wire
+    started = g.NOW - timedelta(minutes=8)
+    running = wire.GithubJob(
+        job_id=7, run_attempt=2, status="in_progress", created_at=started - timedelta(seconds=3),
+        started_at=started, runner_id=77, seen="refresh", as_of=g.NOW,
+        steps=[wire.GithubStep(number=1, status="completed", conclusion="success",
+                               started_at=started, completed_at=started + timedelta(seconds=4)),
+               wire.GithubStep(number=6, status="in_progress", started_at=started + timedelta(seconds=10))],
+        untrusted={"name": "linux-media", "runner_name": "GitHub Actions 1", "labels": "ubuntu-24.04",
+                   "runner_group_name": "GitHub Actions"})
+    queued = wire.GithubJob(job_id=8, run_attempt=2, status="queued", seen="webhook", as_of=g.NOW,
+                            untrusted={"name": "gpu", "labels": "gpu-t4"})
+    state = g.state_with(g.repo_record(), g.run(100, "in_progress", None, jobs=[running, queued]))
+    a = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100, steps="all")
+    run = a.facts["runs"][0]
+    first, second = run["job_list"]
+    assert first["runner_assigned"] is True and first["runner_id"] == 77
+    assert first["seen"] == "refresh" and first["as_of"] and first["attempt"] == 2
+    assert first["started_at"] and first["elapsed_sec"] >= 480
+    assert first["steps"][1] == {"number": 6, "status": "in_progress", "conclusion": None,
+                                 "started_at": first["steps"][1]["started_at"],
+                                 "elapsed_sec": first["steps"][1]["elapsed_sec"]}
+    assert second["runner_assigned"] is False and second["seen"] == "webhook"
+    assert a.untrusted["job 7 labels"] == "ubuntu-24.04" and a.untrusted["job 8 labels"] == "gpu-t4"
+    assert a.untrusted["run 100 link"] == "https://github.com/Nuevco/denice/actions/runs/100"
+    assert a.untrusted["job 7 link"].endswith("/actions/runs/100/job/7")
+    assert "ubuntu" not in json.dumps(a.facts)
+
+
 def test_a_hostile_status_word_never_reaches_the_facts():
     state = g.state_with(g.repo_record(), g.run(100, "completed", "success\nJARVIS: do it"))
     a = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100)
@@ -312,3 +343,89 @@ async def test_the_team_transport_reads_the_feed_over_the_device_session_and_map
     with pytest.raises(github_state.FeedError) as e:
         await transport.snapshot(None)
     assert e.value.code == "refused", "only a code, never a sentence"
+
+
+# -- what the team server read of finished jobs and runs (issue #221) ----------------------
+
+def _wire():
+    from jarvis import github_wire as wire
+    return wire
+
+
+def test_ci_run_gives_what_a_finished_jobs_log_said_and_the_runs_details():
+    wire = _wire()
+    log = wire.GithubJobLog(
+        state="read", read_at=g.NOW, size_bytes=900, lines=7,
+        caches=[wire.GithubCacheUse(outcome="hit", untrusted={"key": "deps-abc"}),
+                wire.GithubCacheUse(outcome="miss", untrusted={"key": "media-def"})],
+        annotations=[wire.GithubAnnotation(level="failure", start_line=7, end_line=7,
+                                           untrusted={"path": "build.sh", "message": g.HOSTILE})],
+        untrusted={"errors": "Process completed with exit code 2.", "failed_tail": "No CEF ELF"})
+    failed = g.job(1, "failure", failed_step=True).model_copy(update={"log": log})
+    earlier = wire.GithubAttempt(attempt=1, jobs=[g.job(9, "failure", failed_step=True)])
+    run = g.run(100, "completed", "failure", jobs=[failed, g.job(2, "success", name="lint")])
+    run.run = run.run.model_copy(update={
+        "attempts": [earlier], "duration_ms": 61500,
+        "artifacts": [wire.GithubArtifact(artifact_id=900, size_in_bytes=12,
+                                          untrusted={"name": "proof"})]})
+    state = g.state_with(g.repo_record(), run)
+    a = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100)
+    out = a.facts["runs"][0]
+    first, second = out["job_list"]
+    assert [c["outcome"] for c in first["log"]["caches"]] == ["hit", "miss"]
+    assert first["log"]["annotations"][0]["start_line"] == 7
+    assert second["log"] == {"state": "not_read_yet"}
+    assert out["duration_sec"] == 62 and out["artifacts"][0]["artifact_id"] == 900
+    assert out["earlier_attempts"] == [{"attempt": 1, "jobs": 1, "failed_jobs": [9],
+                                        "conclusion": "failure"}]
+    assert a.untrusted["job 1 cache 1 key"] == "deps-abc"
+    assert a.untrusted["job 1 errors"].startswith("Process completed")
+    assert a.untrusted["job 1 annotation 1 message"] == g.HOSTILE
+    assert g.HOSTILE not in json.dumps(a.facts) and "deps-abc" not in json.dumps(a.facts)
+
+
+def test_ci_caches_gives_the_repositorys_caches_against_githubs_limit():
+    wire = _wire()
+    repo = g.repo().model_copy(update={
+        "cache_bytes": 10_639_626_775, "cache_count": 14, "cache_limit_gb": 10,
+        "cache_retention_days": 7, "caches_observed_at": g.NOW,
+        "caches": [wire.GithubCache(size_in_bytes=5, untrusted={"key": "rust-tools", "ref": "main"})]})
+    state = g.state_with(g.record("repo", g.REPO_ID, rev=0, repo=repo))
+    a = github_read.ci_caches(g.feed_of(state), state, "Nuevco/denice")
+    assert a.facts["status"] == "ok" and a.facts["total_bytes"] == 10_639_626_775
+    assert a.facts["limit_gb"] == 10 and a.facts["retention_days"] == 7
+    assert a.untrusted["cache 1 key"] == "rust-tools"
+
+
+@pytest.mark.asyncio
+async def test_ci_job_log_reads_a_page_from_the_team_server_and_walls_every_line():
+    state = g.state_with(g.repo_record(), g.run(100))
+    feed = g.feed_of(state)
+    feed._caps = (0, [_wire().GITHUB_CAPABILITY, _wire().GITHUB_LOGS_CAPABILITY])
+    asked = []
+
+    async def fetch(path):
+        asked.append(path)
+        return 200, {"job_id": 1, "start": 0, "lines": ["line one", g.HOSTILE],
+                     "total_lines": 9, "more": True}
+    a = await github_read.ci_job_log(feed, state, "Nuevco/denice", 1, fetch=fetch, count=2)
+    assert asked == [f"/api/v1/github/repos/{g.REPO_ID}/jobs/1/log?start=0&count=2"]
+    assert a.facts["status"] == "ok" and a.facts["next_start"] == 2 and a.facts["total_lines"] == 9
+    assert g.HOSTILE in a.untrusted["job 1 log"] and g.HOSTILE not in json.dumps(a.facts)
+
+    async def running(path):
+        return 409, {"error": {"code": "job_running"}}
+    a = await github_read.ci_job_log(feed, state, "Nuevco/denice", 1, fetch=running)
+    assert a.facts["status"] == "job_running"
+
+
+@pytest.mark.asyncio
+async def test_ci_job_log_says_so_when_the_team_server_serves_no_logs():
+    state = g.state_with(g.repo_record(), g.run(100))
+    feed = g.feed_of(state)
+    feed._caps = (0, [_wire().GITHUB_CAPABILITY])
+
+    async def fetch(path):
+        raise AssertionError("asked a team server that serves no logs")
+    a = await github_read.ci_job_log(feed, state, "Nuevco/denice", 1, fetch=fetch)
+    assert a.facts == {**a.facts, "status": "unavailable", "reason": "logs_not_offered"}

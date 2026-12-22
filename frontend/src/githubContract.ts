@@ -38,6 +38,14 @@ export const REPO_ERRORS: Record<RepoErrorCode, number> = {
   repo_not_watched: 404,
 };
 
+/** What GitHub reported against the job's check run (a failed job's). */
+export interface GithubAnnotation {
+  level: string;
+  start_line: number | null;
+  end_line: number | null;
+  untrusted: unknown;
+}
+
 export interface GithubAppView {
   app_id: number;
   slug: string | null;
@@ -49,6 +57,41 @@ export interface GithubAppView {
   source: "stored" | "environment";
   created_at: string | null;
   created_by: number | null;
+}
+
+/** A deployment the run waits on someone to approve. */
+export interface GithubApproval {
+  environment_id: number | null;
+  wait_timer: number | null;
+  wait_timer_started_at: string | null;
+  untrusted: unknown;
+}
+
+export interface GithubArtifact {
+  artifact_id: number;
+  size_in_bytes: number | null;
+  expired: boolean;
+  expires_at: string | null;
+  untrusted: unknown;
+}
+
+/** An earlier attempt of a run that was run again, with its jobs. */
+export interface GithubAttempt {
+  attempt: number;
+  jobs: GithubJob[];
+}
+
+export interface GithubCache {
+  size_in_bytes: number | null;
+  last_accessed_at: string | null;
+  created_at: string | null;
+  untrusted: unknown;
+}
+
+/** One actions/cache restore or save, as the job's log says it. */
+export interface GithubCacheUse {
+  outcome: string;
+  untrusted: unknown;
 }
 
 export interface GithubChange {
@@ -135,9 +178,25 @@ export interface GithubJob {
   run_attempt: number;
   status: string;
   conclusion: string | null;
+  created_at: string | null;
   started_at: string | null;
   completed_at: string | null;
+  runner_id: number | null;
+  seen: string | null;
+  as_of: string | null;
   steps: GithubStep[];
+  log: GithubJobLog | null;
+  untrusted: unknown;
+}
+
+/** What the team server read from a finished job's log, once. The log itself is served a page at a time by the log route. */
+export interface GithubJobLog {
+  state: string;
+  read_at: string;
+  size_bytes: number | null;
+  lines: number | null;
+  caches: GithubCacheUse[];
+  annotations: GithubAnnotation[];
   untrusted: unknown;
 }
 
@@ -211,6 +270,12 @@ export interface GithubRepo {
   last_delivery_at: string | null;
   last_reconciled_at: string | null;
   archived: boolean;
+  cache_bytes: number | null;
+  cache_count: number | null;
+  cache_limit_gb: number | null;
+  cache_retention_days: number | null;
+  caches: GithubCache[];
+  caches_observed_at: string | null;
 }
 
 export interface GithubRepoAdd {
@@ -242,6 +307,10 @@ export interface GithubRun {
   run_started_at: string | null;
   pull_numbers: number[];
   jobs: GithubJob[];
+  attempts: GithubAttempt[];
+  artifacts: GithubArtifact[] | null;
+  approvals: GithubApproval[];
+  duration_ms: number | null;
   stub: boolean;
   untrusted: unknown;
 }

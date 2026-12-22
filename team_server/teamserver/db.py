@@ -34,6 +34,8 @@ Collections
   github_redeliveries    deliveries GitHub was asked to send again (TTL 7 days)
   github_mergeable       pull requests waiting for GitHub's mergeable answer
   github_worker          the reconciliation worker's lease
+  github_logs            each finished job's kept log: size, when last used (github_details.py)
+  github_logs.*          the logs' bytes (GridFS), evicted least recently used
 
 TTL indexes only clean up. Every reader compares expiry timestamps itself,
 because TTL deletion runs about once a minute.
@@ -101,6 +103,8 @@ async def init(db: AsyncDatabase) -> str:
     await db.github_checks.create_index([("repo_id", ASCENDING)], name="by_repo")
     await db.github_releases.create_index([("repo_id", ASCENDING)], name="by_repo")
     await db.github_mergeable.create_index([("next_at", ASCENDING)], name="by_due")
+    await db.github_logs.create_index([("last_used_at", ASCENDING)], name="by_last_used")
+    await db.github_logs.create_index([("repo_id", ASCENDING)], name="by_repo")
     await db.github_changes.create_index([("at", ASCENDING)],
                                          expireAfterSeconds=CHANGES_KEEP_SEC,
                                          name="ttl_changes")

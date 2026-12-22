@@ -49,7 +49,11 @@ def view(doc: dict) -> GithubRepo:
         status=doc["status"], added_by=doc["added_by"], added_at=doc["added_at"],
         last_delivery_at=doc.get("last_delivery_at"),
         last_reconciled_at=doc.get("last_reconciled_at"),
-        archived=bool(doc.get("archived", False)))
+        archived=bool(doc.get("archived", False)),
+        cache_bytes=doc.get("cache_bytes"), cache_count=doc.get("cache_count"),
+        cache_limit_gb=doc.get("cache_limit_gb"),
+        cache_retention_days=doc.get("cache_retention_days"),
+        caches=doc.get("caches") or [], caches_observed_at=doc.get("caches_observed_at"))
 
 
 async def listing(db: AsyncDatabase) -> GithubRepoList:

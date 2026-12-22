@@ -30,6 +30,7 @@ ROUTES = {
     ("delete", "/api/v1/github/repos/{repo_id}"),
     ("post", "/api/v1/github/webhook"), ("get", "/api/v1/github/snapshot"),
     ("get", "/api/v1/github/changes"),
+    ("get", "/api/v1/github/repos/{repo_id}/jobs/{job_id}/log"),
 }
 
 

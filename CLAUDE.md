@@ -1151,7 +1151,34 @@ it loads `GET /api/v1/github/snapshot` and then holds `GET
 /api/v1/github/changes?since=&wait=25` (`team_client.call`'s `timeout`);
 410 `snapshot_required` loads the snapshot again; signed out or paired
 elsewhere forgets it. The feed unreached for `STALE_AFTER_SEC` (60 s) makes
-every answer `stale`. The team server's intake status is read every minute
+every answer `stale`. GitHub sends no event when a step moves, so the
+team server reads every run not complete again each 30-second pass
+(`github_reconcile.keep_current`: its job list with its ETag, one write a
+run, `github_store.apply_jobs`; a run whose jobs are all done read itself),
+and each job carries GitHub's own fields (created, started, completed,
+`runner_id`, its runner's name and group and the labels it asked for) and
+how current it is: `seen` (webhook or refresh) and `as_of`, when GitHub last
+said so; a copy is replaced only by one newer by status, time, step
+progress, then `as_of` (`github_reduce.job_is_newer`). `ci_run` gives them
+all, with the run's number and the run's and each job's link (in the
+untrusted part), and each step's times (issue #221). What GitHub keeps
+about finished work is read once by the team server too
+(`github_details.py`, each pass, purpose `details`, paused with the rest of
+the background work): each finished job's log (redacted, its last 10 MiB
+kept in GridFS, evicted least recently used while the kept logs pass
+`LOG_CACHE_MAX_BYTES` or the database's drive has less than
+`FS_FREE_FLOOR` free, and after 7 days unused; Tim 2026-12-08, amending
+decision `log-storage`), and on the job (`log`) its actions/cache hits,
+misses and saves with their keys, its error lines, each failed step's last
+lines and a failed job's annotations; a finished run's artifacts and run
+time; a waiting run's approvals; earlier attempts' jobs (`attempts`); each
+sweep the repository's caches, their total and GitHub's limit and retention
+(on the repo record). `ci_run` gives them; `ci_job_log` reads a finished
+job's log a page at a time from the team server (`GET
+/api/v1/github/repos/{repo_id}/jobs/{job_id}/log`, capability
+`github.logs.v1`, read from GitHub again when evicted; a running job is
+`job_running`); `ci_caches` gives the caches; the page's
+`/api/github/jobs/{id}/log` and `/api/github/caches` call the same. The team server's intake status is read every minute
 (`github_state.trouble`: a budget under the warning level, refused
 deliveries, a sweep older than 30 minutes, a repository not active).
 `github_read.py` is the one set of reads (the page's `/api/github/*` in

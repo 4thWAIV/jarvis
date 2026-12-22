@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import subprocess
 
 import httpx
@@ -65,6 +66,17 @@ def _facts(reply: dict) -> dict:
     return json.loads(reply["text"].split("\n")[1])
 
 
+async def _all_facts(w, auth, tool: str, reply: dict, **arguments) -> dict:
+    """The facts of every page of a reply, joined (later pages read at once)."""
+    assert reply["ok"], reply
+    head, piece = reply["text"].split("\n")[:2]
+    total = int(re.search(r"page 1 of (\d+)", head).group(1))
+    for n in range(2, total + 1):
+        more = await _ask(w, auth, tool, page=n, **arguments)
+        piece += more["text"].split("\n")[1]
+    return json.loads(piece)
+
+
 @pytest.mark.asyncio
 async def test_an_agent_waits_for_a_run_and_reads_its_conclusion_with_no_github_call(
         wired, feed, monkeypatch):
@@ -87,7 +99,7 @@ async def test_an_agent_waits_for_a_run_and_reads_its_conclusion_with_no_github_
                     jobs=[g.job(1, "failure", failed_step=True), g.job(2, "success", name="lint")]))
     reply = await asyncio.wait_for(waiting, 10)
 
-    facts = _facts(reply)
+    facts = await _all_facts(wired, auth, "ci_wait", reply, repo="Nuevco/denice", sha=g.SHA)
     assert facts["status"] == "settled" and facts["runs"][0]["conclusion"] == "failure"
     jobs = {j["job_id"]: j for j in facts["runs"][0]["job_list"]}
     assert jobs[1]["conclusion"] == "failure" and jobs[1]["failed_steps"] == [2]

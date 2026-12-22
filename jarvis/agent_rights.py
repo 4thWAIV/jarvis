@@ -121,7 +121,8 @@ TOOLS: dict[str, tuple[str, ...]] = {
         "search_history", "read_history",
         # CI and pull request state, from JARVIS's copy of the team server's
         # GitHub feed: no request to GitHub (docs/planning/github-intake).
-        "github_repos", "ci_runs", "ci_run", "ci_wait", "pull_request_status"),
+        "github_repos", "ci_runs", "ci_run", "ci_wait", "ci_job_log", "ci_caches",
+        "pull_request_status"),
 }
 
 # The rights file shipped beside this module: the standard rights (Tim's

@@ -1129,14 +1129,21 @@ def rename_agent(session_id: str, new_name: str) -> dict | None:
         if doc is None or doc.get("agent") is None:
             return None
         wanted = _nocase(new_name)
-        for rec in w.scan(agent_record.AGENTS, parent=agent_record.AGENTS, types=["agent"]):
+        # Not every agent read is a condition of the write: a transaction
+        # takes at most the engine's WRITES_MAX writes and checks, and the
+        # agents kept (ended ones for 30 days) pass that. Only a running
+        # agent holds its name, so only the running ones are conditions.
+        for rec in w.scan(agent_record.AGENTS, parent=agent_record.AGENTS, types=["agent"],
+                          watch=False):
             other = rec.data.get("agent")
             # Only a running agent holds its name: an ended one is not on
             # the list and no lookup finds it (agent_directory), so it never
             # blocks a name; resumed, it shares the name and is asked about.
-            if rec.data.get("session_id") != session_id and other is not None \
-                    and other.get("ended_at") is None \
-                    and _nocase(other.get("name") or "") == wanted:
+            if rec.data.get("session_id") == session_id or other is None \
+                    or other.get("ended_at") is not None:
+                continue
+            w.unit.watch(rec.path)
+            if _nocase(other.get("name") or "") == wanted:
                 raise DuplicateAgentName(new_name)
         doc["agent"].update(custom_name=new_name, name=new_name)
         w.changed(agent_record.agent_path(session_id), "agent_renamed")

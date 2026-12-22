@@ -390,6 +390,11 @@ class GithubFeed:
             self._caps = (now, caps)
         return wire.GITHUB_CAPABILITY in self._caps[1]
 
+    def logs_offered(self) -> bool:
+        """Whether the team server in use, as last read, serves job logs
+        (github.logs.v1)."""
+        return self._caps is not None and wire.GITHUB_LOGS_CAPABILITY in self._caps[1]
+
     def running(self) -> bool:
         return self._task is not None and not self._task.done()
 

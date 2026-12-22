@@ -1,7 +1,7 @@
 """Reconciliation: the state repaired when a webhook was missed, and what a
 webhook cannot carry.
 
-Four jobs, all through the App and never the administrator's own GitHub
+Six jobs, all through the App and never the administrator's own GitHub
 account, all counted against the installation's own budget:
 
 1. Redelivery. At start and every five minutes, the App's recent deliveries
@@ -20,6 +20,14 @@ account, all counted against the installation's own budget:
 4. The mergeable queue. GitHub works out a pull request's mergeable state after
    the event, so the webhook only queues the pull request; this drains the
    queue with a growing wait until GitHub answers.
+5. Runs going. Every pass (30 s), each run not complete has its jobs read
+   again (`keep_current`), since GitHub sends no event when a step moves;
+   the copy says when it was read (`as_of`, `seen` refresh). A list read
+   before is asked for with its ETag, so a run that has not moved costs no
+   primary budget.
+6. What GitHub keeps about finished jobs and runs (`github_details`): each
+   finished job's log once, a finished run's artifacts and run time, a
+   waiting run's approvals, and each sweep the repository's caches.
 
 Under 20 percent of an installation's budget the status says so; under 5
 percent its background work (sweep, backfill, mergeable) waits for the reset,
@@ -40,6 +48,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from teamserver import clock, github_reduce as reduce
+from teamserver.github_details import Details
 from teamserver.errors import Problem
 from teamserver.github_app import Answer
 from teamserver.github_intake import GithubIntake
@@ -63,6 +72,7 @@ BACKFILL_REQUESTS = 40                    # at most, for one repository
 BACKFILL_JOB_RUNS = 10
 BACKFILL_HEADS = 10
 SWEEP_JOB_RUNS = 20
+ACTIVE_RUNS_MAX = 20                      # runs kept current each pass, per repository
 STRAY_PULLS = 10                          # open here, missing from GitHub's open list
 MERGEABLE_BATCH = 20
 MERGEABLE_TRIES = 8
@@ -79,6 +89,8 @@ class Pass:
     backfilled: list[int] = field(default_factory=list)
     mergeable: int = 0
     paused: list[int] = field(default_factory=list)      # installations skipped for their budget
+    current: int = 0                                     # runs going whose jobs were read again
+    details: int = 0                                     # finished jobs and runs read (github_details)
 
 
 class Budget:
@@ -111,6 +123,7 @@ class Reconciler:
         self.intake = intake
         self.app = intake.app
         self._pruned_at: Optional[datetime] = None
+        self.details = Details(intake)
 
     @property
     def db(self):
@@ -128,11 +141,30 @@ class Reconciler:
 
     # -- shared readers ------------------------------------------------------------------
 
-    async def _jobs(self, repo: dict, run_id: int, purpose: str) -> None:
+    async def _jobs(self, repo: dict, run_id: int, purpose: str) -> list[dict]:
+        """A run's latest jobs read now and kept in one write; returns them."""
         a = await self._get(repo, f"/actions/runs/{run_id}/jobs", purpose,
                             {"per_page": 100, "filter": "latest"})
-        for job in _items(a, "jobs"):
-            await self.state.apply_job(repo["_id"], job)
+        jobs = _items(a, "jobs")
+        await self.state.apply_jobs(repo["_id"], run_id, jobs)
+        return jobs
+
+    async def keep_current(self, repo: dict) -> int:
+        """Every run not complete has its jobs read again, so its steps are as
+        GitHub has them now (GitHub sends no event when a step moves). A run
+        whose jobs are all complete is read itself too, so its own status
+        settles. Returns how many runs were read."""
+        runs = await self.state.active_runs(repo["_id"], ACTIVE_RUNS_MAX + 1)
+        if len(runs) > ACTIVE_RUNS_MAX:
+            log.warning("repository %s has more than %d runs going; the newest %d are "
+                        "kept current", repo["_id"], ACTIVE_RUNS_MAX, ACTIVE_RUNS_MAX)
+        for run in runs[:ACTIVE_RUNS_MAX]:
+            jobs = await self._jobs(repo, run["_id"], "reconcile")
+            if jobs and all(j.get("status") == "completed" for j in jobs):
+                a = await self._get(repo, f"/actions/runs/{run['_id']}", "reconcile")
+                if isinstance(a.data, dict):
+                    await self.state.apply_run(repo["_id"], a.data)
+        return min(len(runs), ACTIVE_RUNS_MAX)
 
     async def _checks_for(self, repo: dict, sha: str, purpose: str,
                           budget: Optional[Budget] = None) -> None:
@@ -225,6 +257,7 @@ class Reconciler:
             for p in strays:
                 await self._fetch_pull(repo, p["number"], purpose)
         await self.refetch_stuck(repo)
+        await self.details.read_caches(repo)
         await self._mark(repo, backfilled=False)
         return True
 
@@ -387,6 +420,18 @@ class Reconciler:
                 None, paused=out.paused, installation=repo["installation_id"])
             if ok is not None:
                 (out.backfilled if need == "backfill" else out.swept).append(repo["_id"])
+        for repo in await self.db.github_repos.find({"status": "active"}).sort(
+                "_id", 1).to_list(None):
+            if repo["installation_id"] in out.paused:
+                continue
+            out.current += await self._guarded(
+                self.keep_current(repo), 0, paused=out.paused,
+                installation=repo["installation_id"])
+            if repo["installation_id"] not in out.paused:
+                out.details += await self._guarded(
+                    self.details.pass_for(repo), 0, paused=out.paused,
+                    installation=repo["installation_id"])
+        await self._guarded(self.details.logs.evict(), 0)
         out.mergeable, paused = await self._guarded(self.drain_mergeable(set(out.paused)),
                                                     (0, set()))
         out.paused = sorted(set(out.paused) | paused)

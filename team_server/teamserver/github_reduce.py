@@ -14,9 +14,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional
 
+from teamserver import clock
+
 MIN_TIME = datetime(1970, 1, 1, tzinfo=timezone.utc)
 TEXT_MAX = 2000                  # one free-text value, cut to this many characters
 # A job moves forward through these and never back.
+# What github_details reads of a run, kept across its deliveries.
+RUN_READ = ("artifacts", "approvals", "duration_ms")
 JOB_RANK = {"queued": 0, "waiting": 1, "pending": 1, "in_progress": 2, "completed": 3}
 SUMMARY = {"changes_requested": 3, "approved": 2, "commented": 1}
 
@@ -99,8 +103,9 @@ def run_stub(repo_id: int, job: dict) -> Optional[dict]:
 def merge_run(old: Optional[dict], new: dict) -> Optional[dict]:
     """The run after `new`, or None when `new` is not newer: a run is replaced
     only by a delivery with a later attempt or a later `updated_at`, and a stub
-    by anything real. The jobs stay, but only those of the attempt now
-    current."""
+    by anything real. The jobs of the attempt now current stay; an earlier
+    attempt's move to `attempts`. What was read of the finished run
+    (`RUN_READ`) stays for the same attempt."""
     if old is not None:
         if new["stub"]:
             return None                       # a stub never replaces anything
@@ -108,12 +113,24 @@ def merge_run(old: Optional[dict], new: dict) -> Optional[dict]:
             return None
     jobs = list((old or {}).get("jobs") or [])
     keep = [j for j in jobs if j["run_attempt"] >= new["run_attempt"]]
-    return {**new, "jobs": keep}
+    attempts = list((old or {}).get("attempts") or [])
+    earlier = [j for j in jobs if j["run_attempt"] < new["run_attempt"]]
+    for n in sorted({j["run_attempt"] for j in earlier}):
+        if not any(a["attempt"] == n for a in attempts):
+            attempts.append({"attempt": n, "jobs": [j for j in earlier if j["run_attempt"] == n]})
+    kept = {k: old[k] for k in RUN_READ if old and k in old}
+    if old is not None and old.get("run_attempt") != new["run_attempt"]:
+        kept = {}                             # a new attempt's own are read again
+    return {**new, **kept, "jobs": keep, "attempts": sorted(attempts, key=lambda a: a["attempt"])}
 
 
 # -- jobs -----------------------------------------------------------------------------
 
-def read_job(obj: dict) -> Optional[dict]:
+def read_job(obj: dict, *, seen: str = "webhook",
+             as_of: Optional[datetime] = None) -> Optional[dict]:
+    """A job as GitHub gives it, from `workflow_job` (`seen` webhook) or the
+    REST jobs list (`seen` refresh), stamped with when the team server heard
+    it (`as_of`)."""
     job_id = _int(obj.get("id"))
     if job_id is None:
         return None
@@ -125,22 +142,46 @@ def read_job(obj: dict) -> Optional[dict]:
                 "conclusion": s.get("conclusion") if isinstance(s.get("conclusion"), str) else None,
                 "started_at": ts(s.get("started_at")), "completed_at": ts(s.get("completed_at")),
                 "untrusted": untrusted(name=s.get("name"))})
+    labels = [x for x in obj.get("labels") or [] if isinstance(x, str)]
     return {"job_id": job_id, "run_attempt": _int(obj.get("run_attempt")) or 1,
             "status": str(obj.get("status") or "queued"),
             "conclusion": obj.get("conclusion") if isinstance(obj.get("conclusion"), str) else None,
+            "created_at": ts(obj.get("created_at")),
             "started_at": ts(obj.get("started_at")), "completed_at": ts(obj.get("completed_at")),
+            "runner_id": _int(obj.get("runner_id")),
+            "seen": seen, "as_of": as_of or clock.now(),
             "steps": steps,
-            "untrusted": untrusted(name=obj.get("name"), runner_name=obj.get("runner_name"))}
+            "untrusted": untrusted(name=obj.get("name"), runner_name=obj.get("runner_name"),
+                                   runner_group_name=obj.get("runner_group_name"),
+                                   labels=", ".join(labels) if labels else None)}
+
+
+def step_progress(job: dict) -> tuple[int, int]:
+    """How far a job's steps have gone: steps completed, then steps begun.
+    Steps only move forward, so a copy with less progress is an older one."""
+    done = sum(1 for s in job.get("steps") or [] if s["status"] == "completed")
+    begun = sum(1 for s in job.get("steps") or [] if s["status"] != "queued"
+                and s["status"] != "pending")
+    return done, begun
 
 
 def job_is_newer(old: dict, new: dict) -> bool:
-    """A job is replaced only by one with a later status, or the same status
-    and a later `completed_at` (a later start for one not yet complete)."""
+    """A job is replaced by one with a later status; with the same status, by
+    a later `completed_at` (a later start for one not yet complete); with
+    those the same, by one whose steps have gone further; with those the
+    same too, by a later read of it (`as_of`), so the stamp says when GitHub
+    last said so."""
     a, b = JOB_RANK.get(old["status"], -1), JOB_RANK.get(new["status"], -1)
     if b != a:
         return b > a
     key = "completed_at" if new["status"] == "completed" else "started_at"
-    return (new.get(key) or MIN_TIME) > (old.get(key) or MIN_TIME)
+    t_old, t_new = old.get(key) or MIN_TIME, new.get(key) or MIN_TIME
+    if t_new != t_old:
+        return t_new > t_old
+    p_old, p_new = step_progress(old), step_progress(new)
+    if p_new != p_old:
+        return p_new > p_old
+    return (new.get("as_of") or MIN_TIME) > (old.get("as_of") or MIN_TIME)
 
 
 def merge_job(run: dict, job: dict) -> bool:
@@ -154,6 +195,8 @@ def merge_job(run: dict, job: dict) -> bool:
         if held["job_id"] == job["job_id"]:
             if not job_is_newer(held, job):
                 return False
+            if held.get("log") and not job.get("log"):
+                job = {**job, "log": held["log"]}      # read once, kept
             jobs[i] = job
             return True
     jobs.append(job)

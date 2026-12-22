@@ -28,7 +28,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from jarvis import github_state
@@ -140,22 +140,79 @@ def scope(feed: github_state.GithubFeed, state: github_state.GithubState, repo: 
 
 # -- one run ---------------------------------------------------------------------------
 
-def _job(job: wire.GithubJob, untrusted: dict, steps: str) -> dict:
+def _elapsed(start: Optional[datetime], end: Optional[datetime]) -> Optional[int]:
+    """Seconds from `start` to `end`, or to now while it has not ended."""
+    if start is None:
+        return None
+    return max(0, round(((end or datetime.now(timezone.utc)) - start).total_seconds()))
+
+
+def _times(created: Optional[datetime], started: Optional[datetime],
+           completed: Optional[datetime]) -> dict:
+    out = {"created_at": _iso(created), "started_at": _iso(started),
+           "completed_at": _iso(completed), "elapsed_sec": _elapsed(started, completed)}
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def _log(job: wire.GithubJob, untrusted: dict) -> dict:
+    """What the team server read from the finished job's log, once: each
+    actions/cache use (hit, miss, saved; the keys are other people's words),
+    a failed job's annotations, and in the untrusted part its error lines and
+    the last lines of each failed step. `ci_job_log` reads the log itself."""
+    log = job.log
+    out = {"state": _word(log.state), "read_at": _iso(log.read_at), "lines": log.lines,
+           "size_bytes": log.size_bytes}
+    if log.caches:
+        out["caches"] = []
+        for i, c in enumerate(log.caches, 1):
+            out["caches"].append({"n": i, "outcome": _word(c.outcome)})
+            if c.untrusted.get("key"):
+                untrusted[f"job {job.job_id} cache {i} key"] = c.untrusted["key"]
+    if log.annotations:
+        out["annotations"] = []
+        for i, a in enumerate(log.annotations, 1):
+            out["annotations"].append({"n": i, "level": _word(a.level),
+                                       "start_line": a.start_line, "end_line": a.end_line})
+            for key in ("path", "title", "message"):
+                if a.untrusted.get(key):
+                    untrusted[f"job {job.job_id} annotation {i} {key}"] = a.untrusted[key]
+    for key in ("errors", "failed_tail"):
+        if log.untrusted.get(key):
+            untrusted[f"job {job.job_id} {key}"] = log.untrusted[key]
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def _job(job: wire.GithubJob, untrusted: dict, steps: str, link: str) -> dict:
+    """A job as GitHub gave it: its state and times, its runner (`runner_id`
+    null until GitHub assigns one; its name, group and the labels it asked
+    for are other people's words) and how current this copy is: `seen`
+    (webhook, or refresh: read from GitHub's jobs list) and `as_of`, when
+    GitHub last said so."""
     failed = [s.number for s in job.steps
               if s.status == DONE and s.conclusion not in PASSED]
     out = {"job_id": job.job_id, "status": _word(job.status),
-           "conclusion": _word(job.conclusion)}
+           "conclusion": _word(job.conclusion), "attempt": job.run_attempt,
+           **_times(job.created_at, job.started_at, job.completed_at),
+           "runner_id": job.runner_id, "runner_assigned": job.runner_id is not None,
+           "seen": _word(job.seen), "as_of": _iso(job.as_of)}
     if failed:
         out["failed_steps"] = failed
-    name = job.untrusted.get("name")
-    if name:
-        untrusted[f"job {job.job_id} name"] = name
+    for key in ("name", "runner_name", "runner_group_name", "labels"):
+        if job.untrusted.get(key):
+            untrusted[f"job {job.job_id} {key}"] = job.untrusted[key]
+    if link:
+        untrusted[f"job {job.job_id} link"] = f"{link}/job/{job.job_id}"
+    if job.log is not None:
+        out["log"] = _log(job, untrusted)
+    elif job.status == DONE and job.conclusion != "skipped":
+        out["log"] = {"state": "not_read_yet"}
     show = job.steps if steps == "all" else [s for s in job.steps if s.number in failed]
     if show:
         out["steps"] = []
         for s in show:
             out["steps"].append({"number": s.number, "status": _word(s.status),
-                                 "conclusion": _word(s.conclusion)})
+                                 "conclusion": _word(s.conclusion),
+                                 **_times(None, s.started_at, s.completed_at)})
             if s.untrusted.get("name"):
                 untrusted[f"job {job.job_id} step {s.number} name"] = s.untrusted["name"]
     return out
@@ -163,24 +220,59 @@ def _job(job: wire.GithubJob, untrusted: dict, steps: str) -> dict:
 
 def _run(run: wire.GithubRun, untrusted: dict, *, steps: str = "failed",
          jobs: bool = True) -> dict:
-    out = {"run_id": run.run_id, "attempt": run.run_attempt, "event": _word(run.event),
-           "head_sha": _sha(run.head_sha), "status": _word(run.status),
-           "conclusion": _word(run.conclusion), "updated_at": _iso(run.updated_at)}
+    out = {"run_id": run.run_id, "run_number": run.run_number, "attempt": run.run_attempt,
+           "event": _word(run.event), "head_sha": _sha(run.head_sha),
+           "status": _word(run.status), "conclusion": _word(run.conclusion),
+           **_times(run.created_at, run.run_started_at,
+                    run.updated_at if run.status == DONE else None),
+           "updated_at": _iso(run.updated_at)}
+    link = ""
+    if untrusted.get("repo"):
+        link = f"https://github.com/{untrusted['repo']}/actions/runs/{run.run_id}"
+        untrusted[f"run {run.run_id} link"] = link
     if run.pull_numbers:
         out["pulls"] = list(run.pull_numbers)
     for key in ("workflow_name", "head_branch", "display_title", "head_commit_message", "actor"):
         if run.untrusted.get(key):
             untrusted[f"run {run.run_id} {key}"] = run.untrusted[key]
+    if run.duration_ms is not None:
+        out["duration_sec"] = round(run.duration_ms / 1000)
+    if run.attempts:
+        out["earlier_attempts"] = [_attempt(a) for a in run.attempts]
+    if run.approvals:
+        out["waiting_on_approval"] = []
+        for i, a in enumerate(run.approvals, 1):
+            out["waiting_on_approval"].append({
+                "n": i, "environment_id": a.environment_id, "wait_timer_min": a.wait_timer,
+                "wait_timer_started_at": _iso(a.wait_timer_started_at)})
+            if a.untrusted.get("environment"):
+                untrusted[f"run {run.run_id} approval {i} environment"] = a.untrusted["environment"]
+    if run.artifacts is not None:
+        out["artifacts"] = []
+        for a in run.artifacts:
+            out["artifacts"].append({"artifact_id": a.artifact_id, "size_bytes": a.size_in_bytes,
+                                     "expired": a.expired, "expires_at": _iso(a.expires_at)})
+            if a.untrusted.get("name"):
+                untrusted[f"artifact {a.artifact_id} name"] = a.untrusted["name"]
     shown = run.jobs[:JOBS_MAX]
     failed = sum(1 for j in run.jobs if j.status == DONE and j.conclusion not in PASSED)
     out["jobs"] = len(run.jobs)
     if failed:
         out["jobs_failed"] = failed
     if jobs and run.jobs:
-        out["job_list"] = [_job(j, untrusted, steps) for j in shown]
+        out["job_list"] = [_job(j, untrusted, steps, link) for j in shown]
         if len(run.jobs) > len(shown):
             out["jobs_truncated"] = True
     return out
+
+
+def _attempt(a: wire.GithubAttempt) -> dict:
+    """An earlier attempt: how its jobs ended, the failed ones by id (read
+    with `ci_job_log`)."""
+    failed = [j.job_id for j in a.jobs if j.status == DONE and j.conclusion not in PASSED]
+    return {"attempt": a.attempt, "jobs": len(a.jobs), "failed_jobs": failed,
+            "conclusion": "failure" if failed else
+            ("success" if a.jobs and all(j.status == DONE for j in a.jobs) else "unknown")}
 
 
 def _branch_of(run: wire.GithubRun) -> str:
@@ -487,6 +579,67 @@ def pages(answer: Answer) -> list[tuple[str, str]]:
     count = max(len(facts), len(words))
     return [(facts[i] if i < len(facts) else "", words[i] if i < len(words) else "")
             for i in range(count)]
+
+
+# -- caches and job logs -----------------------------------------------------------------
+
+def ci_caches(feed, state, repo, *, signed_in: bool = True) -> Answer:
+    """A watched repository's Actions caches as GitHub last said (each
+    sweep): their total size and count, GitHub's limit and retention for
+    them, and the newest used, each with its size and times (keys and refs
+    in the untrusted part). Whether a job's cache hit is on the job, in
+    `ci_run`'s `log`."""
+    found, refused = scope(feed, state, repo, signed_in)
+    if refused is not None:
+        return refused
+    untrusted: dict[str, str] = {"repo": found.full_name}
+    caches = []
+    for i, c in enumerate(found.caches, 1):
+        caches.append({"n": i, "size_bytes": c.size_in_bytes,
+                       "last_accessed_at": _iso(c.last_accessed_at),
+                       "created_at": _iso(c.created_at)})
+        for key in ("key", "ref"):
+            if c.untrusted.get(key):
+                untrusted[f"cache {i} {key}"] = c.untrusted[key]
+    return Answer({"status": "ok" if found.caches_observed_at else "not_read_yet",
+                   "repo_id": found.repo_id, "total_bytes": found.cache_bytes,
+                   "count": found.cache_count, "limit_gb": found.cache_limit_gb,
+                   "retention_days": found.cache_retention_days,
+                   "observed_at": _iso(found.caches_observed_at), "caches": caches,
+                   **_freshness(state, found)}, untrusted)
+
+
+LOG_PAGE_LINES = 200
+
+
+async def ci_job_log(feed, state, repo, job_id: object, *, fetch, start: object = 0,
+                     count: object = LOG_PAGE_LINES, signed_in: bool = True) -> Answer:
+    """Lines of a finished job's log, from the team server (which keeps it,
+    or reads it from GitHub through the App): never a request to GitHub from
+    here. Every line is other people's words. GitHub gives no log for a job
+    still running (`job_running`). `fetch(path)` is the team server call:
+    (status, body)."""
+    found, refused = scope(feed, state, repo, signed_in)
+    if refused is not None:
+        return refused
+    if not feed.logs_offered():
+        return _refuse("unavailable", reason="logs_not_offered", **_freshness(state, found))
+    try:
+        job, first = int(job_id), max(0, int(start or 0))
+        many = max(1, min(500, int(count or LOG_PAGE_LINES)))
+    except (TypeError, ValueError):
+        return _refuse("invalid_job_id", **_freshness(state, found))
+    status, body = await fetch(f"/api/v1/github/repos/{found.repo_id}/jobs/{job}/log"
+                               f"?start={first}&count={many}")
+    if status != 200 or not isinstance(body, dict):
+        code = ((body or {}).get("error") or {}).get("code") if isinstance(body, dict) else None
+        return _refuse(_word(code) or "unavailable", job_id=job, **_freshness(state, found))
+    lines = [str(x) for x in body.get("lines") or []]
+    return Answer({"status": "ok", "repo_id": found.repo_id, "job_id": job,
+                   "start": body.get("start"), "count": len(lines),
+                   "total_lines": body.get("total_lines"), "more": bool(body.get("more")),
+                   "next_start": first + len(lines) if body.get("more") else None},
+                  {"repo": found.full_name, f"job {job} log": "\n".join(lines)})
 
 
 def render(answer: Answer, wrap: Callable[[str], str], tool: str, page: object = 1) -> str:

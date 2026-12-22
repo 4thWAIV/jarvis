@@ -5,11 +5,13 @@ functions the brain's and agents' tools use (github_read.py).
 Read-only: the watched list is changed through `/api/team/github/repos`
 (team_api.py). Every answer is `github_read.Answer.to_json()`: JARVIS's own
 `facts`, and `untrusted`, what people wrote on GitHub, which the page draws
-as text and never as markup. Nothing here asks GitHub or the team server.
+as text and never as markup. Nothing here asks GitHub; a job's log is the
+one read from the team server (`job_log`, which keeps it).
 """
 from __future__ import annotations
 
-from typing import Optional
+import logging
+from typing import Any, Optional
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -17,6 +19,7 @@ from fastapi.responses import JSONResponse
 from jarvis import github_read, github_state, team_client
 
 PREFIX = "/api/github"
+log = logging.getLogger("jarvis.github_api")
 
 
 def _signed_in() -> bool:
@@ -61,9 +64,39 @@ async def get_pull(number: int, repo: str):
                                                    number, signed_in=_signed_in()))
 
 
+async def _team_server_get(path: str) -> tuple[int, Any]:
+    """One read from the team server over this JARVIS's own session."""
+    try:
+        return await team_client.connection.call("GET", path)
+    except Exception as e:
+        log.warning("team server read failed: %s", type(e).__name__)
+        return 503, {"error": {"code": "unavailable"}}
+
+
+async def job_log(repo: Any, job_id: Any, start: Any = 0, count: Any = None
+                  ) -> github_read.Answer:
+    """A finished job's log, a page of lines, through the team server: the
+    page's and the tools' one call."""
+    return await github_read.ci_job_log(
+        github_state.feed, github_state.state, repo, job_id, fetch=_team_server_get,
+        start=start, count=count or github_read.LOG_PAGE_LINES, signed_in=_signed_in())
+
+
+async def get_job_log(job_id: int, repo: str, start: int = 0,
+                      count: int = github_read.LOG_PAGE_LINES):
+    return _answer(await job_log(repo, job_id, start, count))
+
+
+async def get_caches(repo: str):
+    return _answer(github_read.ci_caches(github_state.feed, github_state.state, repo,
+                                         signed_in=_signed_in()))
+
+
 def mount(app: FastAPI) -> None:
     app.add_api_route(PREFIX + "/state", get_state, methods=["GET"])
     app.add_api_route(PREFIX + "/repos", get_repos, methods=["GET"])
     app.add_api_route(PREFIX + "/runs", get_runs, methods=["GET"])
     app.add_api_route(PREFIX + "/runs/{run_id}", get_run, methods=["GET"])
     app.add_api_route(PREFIX + "/pulls/{number}", get_pull, methods=["GET"])
+    app.add_api_route(PREFIX + "/jobs/{job_id}/log", get_job_log, methods=["GET"])
+    app.add_api_route(PREFIX + "/caches", get_caches, methods=["GET"])
