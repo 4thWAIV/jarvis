@@ -12,7 +12,7 @@ import pytest
 from github_hooks import REPO_ID, event, job, run
 from github_hooks import at
 from teamserver import github_details as details
-from test_github_reconcile import BASE, hub, bare, repo_routes, tick  # noqa: F401
+from test_github_reconcile import BASE, bare, counts, hub, repo_doc, repo_routes, tick  # noqa: F401
 from test_github_app_flow import api, open_app  # noqa: F401
 from test_github_repos import add, covered, installation, ready  # noqa: F401
 
@@ -151,6 +151,28 @@ def test_the_sweep_reads_the_repositorys_caches(hub, frozen):
     frozen.advance(minutes=11)
     tick(hub)
     assert [c for c in hub.feed.changes(head).json()["changes"] if c["kind"] == "repo"] == []
+
+
+def test_a_refused_cache_read_still_leaves_the_repository_swept(hub, frozen):
+    """The App may not hold what the cache limits need: a refusal there left
+    the sweep unfinished, so the repository was swept again every pass and
+    nothing marked it swept."""
+    hub.api.on("GET", f"{BASE}/actions/cache/usage", (200, {
+        "active_caches_size_in_bytes": 5, "active_caches_count": 1}, {}))
+    hub.api.on("GET", f"{BASE}/actions/caches", (200, {"actions_caches": []}, {}))
+    hub.api.on("GET", f"{BASE}/actions/cache/storage-limit",
+               (403, {"message": "Resource not accessible by integration"}, {}))
+    hub.api.on("GET", f"{BASE}/actions/cache/retention-limit",
+               (403, {"message": "Resource not accessible by integration"}, {}))
+    frozen.advance(minutes=11)
+    before = repo_doc(hub)["last_reconciled_at"]
+    tick(hub)
+    repo = repo_doc(hub)
+    assert repo["last_reconciled_at"] > before
+    assert repo["cache_bytes"] == 5 and repo["cache_limit_gb"] is None
+    swept = counts(hub).get("reconcile", 0)
+    tick(hub)
+    assert counts(hub).get("reconcile", 0) == swept, "not swept again at once"
 
 
 def test_a_new_attempt_keeps_the_earlier_attempts_jobs(hub, frozen):

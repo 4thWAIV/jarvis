@@ -36,6 +36,7 @@ from gridfs import AsyncGridFSBucket
 from pymongo.asynchronous.database import AsyncDatabase
 
 from teamserver import clock, github_reduce as reduce
+from teamserver.errors import Problem
 from teamserver.github_app import GitHubAppClient
 
 log = logging.getLogger("teamserver.github_details")
@@ -329,17 +330,27 @@ class Details:
             n += 1
         return n
 
+    async def _read(self, repo: dict, path: str, params: Optional[dict] = None) -> dict:
+        """One of the caches' reads, its JSON or {} when GitHub refuses it
+        (the App may not hold what a repository's cache limits need); a
+        rate limit is still waited out by the caller."""
+        try:
+            a = await self._get(repo, path, params=params)
+        except Problem as e:
+            if e.code == "github_rate_limited":
+                raise
+            log.info("github caches: %s refused (%s)", path, e.code)
+            return {}
+        return a.data if isinstance(a.data, dict) else {}
+
     async def read_caches(self, repo: dict) -> None:
-        u = await self._get(repo, "/actions/cache/usage")
-        c = await self._get(repo, "/actions/caches",
-                            params={"per_page": CACHES_MAX, "sort": "last_accessed_at",
-                                    "direction": "desc"})
-        lim = await self._get(repo, "/actions/cache/storage-limit")
-        keep = await self._get(repo, "/actions/cache/retention-limit")
-        usage = u.data if isinstance(u.data, dict) else {}
-        limit = lim.data if isinstance(lim.data, dict) else {}
-        retention = keep.data if isinstance(keep.data, dict) else {}
-        listed = (c.data or {}).get("actions_caches") if isinstance(c.data, dict) else None
+        usage = await self._read(repo, "/actions/cache/usage")
+        c = await self._read(repo, "/actions/caches",
+                             {"per_page": CACHES_MAX, "sort": "last_accessed_at",
+                              "direction": "desc"})
+        limit = await self._read(repo, "/actions/cache/storage-limit")
+        retention = await self._read(repo, "/actions/cache/retention-limit")
+        listed = c.get("actions_caches")
         caches = [{"size_in_bytes": reduce._int(x.get("size_in_bytes")),
                    "last_accessed_at": reduce.ts(x.get("last_accessed_at")),
                    "created_at": reduce.ts(x.get("created_at")),

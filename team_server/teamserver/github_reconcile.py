@@ -257,8 +257,11 @@ class Reconciler:
             for p in strays:
                 await self._fetch_pull(repo, p["number"], purpose)
         await self.refetch_stuck(repo)
-        await self.details.read_caches(repo)
+        # Marked before the caches are read: they are extra, and a refusal
+        # there must never leave the repository unswept (swept again on
+        # every pass).
         await self._mark(repo, backfilled=False)
+        await self.details.read_caches(repo)
         return True
 
     async def _fetch_pull(self, repo: dict, number: int, purpose: str) -> Optional[dict]:
