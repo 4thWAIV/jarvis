@@ -88,6 +88,7 @@ def test_command_has_exact_flags(tmp_path):
         "mcp__jarvis__github_repos,mcp__jarvis__start_github_app,"
         "mcp__jarvis__change_github_repo,mcp__jarvis__ci_runs,"
         "mcp__jarvis__ci_run,mcp__jarvis__ci_wait,"
+        "mcp__jarvis__ci_job_log,mcp__jarvis__ci_caches,"
         "mcp__jarvis__pull_request_status,mcp__jarvis__team_network,"
         "mcp__jarvis__people,mcp__jarvis__people_messages,"
         "mcp__jarvis__read_people_thread,mcp__jarvis__mark_people_message_read,"
