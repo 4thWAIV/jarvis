@@ -566,6 +566,17 @@ def _line(words: str) -> str:
     return one[:WORDS_MAX] + "…" if len(one) > WORDS_MAX else one
 
 
+def _entry(label: str, text: str) -> str:
+    """One untrusted entry: a name or title on one bounded line; lines read
+    from a log (a log's page, its error lines, a failed step's last lines)
+    as a block, every line whole, since they are what the reader came for.
+    Their length is bounded where they were read, and the pages carry them."""
+    text = str(text)
+    if "\n" in text:
+        return f"{label}:\n{text}"
+    return f"{label}: {_line(text)}"
+
+
 def _cut(text: str, size: int) -> list[str]:
     return [text[i:i + size] for i in range(0, len(text), size)] or [""]
 
@@ -574,7 +585,7 @@ def pages(answer: Answer) -> list[tuple[str, str]]:
     """The answer's pages: (a piece of the facts' JSON, a piece of the
     untrusted lines), as many as the longer of the two needs."""
     facts = _cut(json.dumps(_compact(answer.facts), separators=(",", ":")), FACTS_PAGE)
-    words = _cut("\n".join(f"{label}: {_line(text)}"
+    words = _cut("\n".join(_entry(label, text)
                            for label, text in answer.untrusted.items()), UNTRUSTED_PAGE)
     count = max(len(facts), len(words))
     return [(facts[i] if i < len(facts) else "", words[i] if i < len(words) else "")
