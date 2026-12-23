@@ -12,7 +12,7 @@ import pytest
 from github_hooks import REPO_ID, event, job, run
 from github_hooks import at
 from teamserver import github_details as details
-from test_github_reconcile import BASE, hub, bare, repo_routes, tick  # noqa: F401
+from test_github_reconcile import BASE, bare, counts, hub, repo_doc, repo_routes, tick  # noqa: F401
 from test_github_app_flow import api, open_app  # noqa: F401
 from test_github_repos import add, covered, installation, ready  # noqa: F401
 
@@ -153,6 +153,28 @@ def test_the_sweep_reads_the_repositorys_caches(hub, frozen):
     assert [c for c in hub.feed.changes(head).json()["changes"] if c["kind"] == "repo"] == []
 
 
+def test_a_refused_cache_read_still_leaves_the_repository_swept(hub, frozen):
+    """The App may not hold what the cache limits need: a refusal there left
+    the sweep unfinished, so the repository was swept again every pass and
+    nothing marked it swept."""
+    hub.api.on("GET", f"{BASE}/actions/cache/usage", (200, {
+        "active_caches_size_in_bytes": 5, "active_caches_count": 1}, {}))
+    hub.api.on("GET", f"{BASE}/actions/caches", (200, {"actions_caches": []}, {}))
+    hub.api.on("GET", f"{BASE}/actions/cache/storage-limit",
+               (403, {"message": "Resource not accessible by integration"}, {}))
+    hub.api.on("GET", f"{BASE}/actions/cache/retention-limit",
+               (403, {"message": "Resource not accessible by integration"}, {}))
+    frozen.advance(minutes=11)
+    before = repo_doc(hub)["last_reconciled_at"]
+    tick(hub)
+    repo = repo_doc(hub)
+    assert repo["last_reconciled_at"] > before
+    assert repo["cache_bytes"] == 5 and repo["cache_limit_gb"] is None
+    swept = counts(hub).get("reconcile", 0)
+    tick(hub)
+    assert counts(hub).get("reconcile", 0) == swept, "not swept again at once"
+
+
 def test_a_new_attempt_keeps_the_earlier_attempts_jobs(hub, frozen):
     event(hub.c, "workflow_run", {"workflow_run": run(3, status="completed",
                                                        conclusion="failure", updated=1)})
@@ -249,3 +271,28 @@ def test_logs_give_way_least_recently_used_while_the_drive_is_short(hub, frozen,
     assert hub.c.portal.call(hub.c.app.state.github_reconciler.details.logs.evict) == 1
     ids = [d["_id"] for d in hub.db(lambda db: db.github_logs.find({}).to_list(None))]
     assert ids == [50]
+
+
+def test_find_gives_the_lines_holding_the_words_with_the_lines_around_them():
+    lines = [f"line {i}" for i in range(100)]
+    lines[40] = "##[error]No CEF ELF found"
+    lines[44] = "another ERROR here"
+    out = details.found(lines, "error", start=0, count=200)
+    assert out["matches"] == 2 and out["more"] is False
+    assert out["numbers"] == list(range(35, 50)), "windows joined where they touch"
+    assert out["lines"][5] == "##[error]No CEF ELF found"
+    small = details.found(lines, "error", start=0, count=11)
+    assert small["numbers"] == list(range(35, 46)) and small["more"] is True
+    assert small["next_start"] == 44
+    assert details.found(lines, "error", start=45, count=200)["matches"] == 0
+
+
+def test_the_log_route_finds_lines(hub, frozen):
+    _finished(hub, [_failed_job()])
+    _log_routes(hub.api)
+    tick(hub)
+    r = _log_page(hub, 10, find="no cef elf")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["matches"] == 1 and len(body["numbers"]) == len(body["lines"])
+    assert any("No CEF ELF" in line for line in body["lines"])

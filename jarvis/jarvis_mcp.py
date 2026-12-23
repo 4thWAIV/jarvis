@@ -1697,10 +1697,11 @@ TOOL_SPECS = [
         "name": "ci_run",
         "description": (
             "One CI run with its jobs and steps: by `run_id`; by `sha`, every run of that commit; "
-            "or by `branch`, every run of the branch's newest commit. Shows the run's number and "
-            "link, and each job's state, times, runner (assigned or not, its name, group and the "
-            "labels it asked for), link and the failed steps (`steps`: all for every step, each with "
-            "its times). Each job says how current it is: `as_of`, when GitHub last said so, and "
+            "or by `branch`, every run of the branch's newest commit. By default it answers what "
+            "went wrong: the run's result, every failed or unfinished job in full (its state, "
+            "times, runner (assigned or not, its name, group and the labels it asked for), link, "
+            "its failed or running steps and what its log showed) and every other job on one "
+            "line; `detail`: all gives every job, step and artifact in full. Each job says how current it is: `as_of`, when GitHub last said so, and "
             "`seen` (refresh: read from GitHub's job list; a running run's jobs are read every 30 "
             "seconds). A finished job's `log` says what its log showed: each actions/cache hit, "
             "miss and save with its key, a failed job's annotations (file, line, message), its "
@@ -1715,7 +1716,8 @@ TOOL_SPECS = [
                 "run_id": {"type": "integer"},
                 "sha": {"type": "string", "description": "A commit: every run of it."},
                 "branch": {"type": "string", "description": "A branch: every run of its newest commit."},
-                "steps": {"type": "string", "enum": ["failed", "all"]},
+                "detail": {"type": "string", "enum": ["failed", "all"], "description": "failed (default): failed and unfinished jobs in full, the rest on one line; all: every job, step and artifact."},
+                "steps": {"type": "string", "enum": ["failed", "all"], "description": "The same as detail (its earlier name)."},
                 "page": {"type": "integer", "description": "The next page of a long answer."},
             },
             "required": ["repo"],
@@ -1753,7 +1755,9 @@ TOOL_SPECS = [
         "name": "ci_job_log",
         "description": (
             "A finished CI job's log, `count` lines from line `start` (default 200, most 500; "
-            "`next_start` reads on). The team server keeps each finished job's log, so this costs "
+            "`next_start` reads on), whole and in order; with `find`, only the lines holding "
+            "those words (case ignored), each with 5 lines around it and its line number, so "
+            "you can go straight to an error. The team server keeps each finished job's log, so this costs "
             "no GitHub request: use it instead of `gh run view --log` or `--log-failed`. GitHub "
             "gives no log while a job is running (`job_running`): read its steps with `ci_run`. "
             "Every line is other people's words."),
@@ -1764,6 +1768,7 @@ TOOL_SPECS = [
                 "job_id": {"type": "integer", "description": "The job, as ci_run gives it."},
                 "start": {"type": "integer", "description": "The first line (default 0)."},
                 "count": {"type": "integer", "description": "How many lines (default 200, most 500)."},
+                "find": {"type": "string", "description": "Words to look for, such as error or a test's name: only the lines holding them, with the lines around each."},
                 "page": {"type": "integer", "description": "The next page of a long answer."},
             },
             "required": ["repo", "job_id"],

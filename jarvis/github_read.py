@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import urllib.parse
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -193,7 +194,8 @@ def _job(job: wire.GithubJob, untrusted: dict, steps: str, link: str) -> dict:
     out = {"job_id": job.job_id, "status": _word(job.status),
            "conclusion": _word(job.conclusion), "attempt": job.run_attempt,
            **_times(job.created_at, job.started_at, job.completed_at),
-           "runner_id": job.runner_id, "runner_assigned": job.runner_id is not None,
+           "runner_id": job.runner_id,
+           "runner_assigned": job.runner_id is not None or bool(job.untrusted.get("runner_name")),
            "seen": _word(job.seen), "as_of": _iso(job.as_of)}
     if failed:
         out["failed_steps"] = failed
@@ -206,7 +208,8 @@ def _job(job: wire.GithubJob, untrusted: dict, steps: str, link: str) -> dict:
         out["log"] = _log(job, untrusted)
     elif job.status == DONE and job.conclusion != "skipped":
         out["log"] = {"state": "not_read_yet"}
-    show = job.steps if steps == "all" else [s for s in job.steps if s.number in failed]
+    show = job.steps if steps == "all" else [
+        s for s in job.steps if s.number in failed or s.status == "in_progress"]
     if show:
         out["steps"] = []
         for s in show:
@@ -218,8 +221,27 @@ def _job(job: wire.GithubJob, untrusted: dict, steps: str, link: str) -> dict:
     return out
 
 
+def _brief(job: wire.GithubJob, untrusted: dict) -> dict:
+    """A job that needs no reading, on one line: it passed, or was skipped."""
+    out = {"job_id": job.job_id, "status": _word(job.status),
+           "conclusion": _word(job.conclusion),
+           "elapsed_sec": _elapsed(job.started_at, job.completed_at)}
+    if job.untrusted.get("name"):
+        untrusted[f"job {job.job_id} name"] = job.untrusted["name"]
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def _needs_reading(job: wire.GithubJob) -> bool:
+    """A job the reader came for: failed, or not finished."""
+    return job.status != DONE or job.conclusion not in PASSED
+
+
 def _run(run: wire.GithubRun, untrusted: dict, *, steps: str = "failed",
          jobs: bool = True) -> dict:
+    """A run. With `steps` "failed" (the default) its failed and unfinished
+    jobs are given in full, with their failed or running steps and what
+    their logs showed, every other job on one line, and its artifacts
+    counted; with "all", every job, step and artifact in full."""
     out = {"run_id": run.run_id, "run_number": run.run_number, "attempt": run.run_attempt,
            "event": _word(run.event), "head_sha": _sha(run.head_sha),
            "status": _word(run.status), "conclusion": _word(run.conclusion),
@@ -247,7 +269,9 @@ def _run(run: wire.GithubRun, untrusted: dict, *, steps: str = "failed",
                 "wait_timer_started_at": _iso(a.wait_timer_started_at)})
             if a.untrusted.get("environment"):
                 untrusted[f"run {run.run_id} approval {i} environment"] = a.untrusted["environment"]
-    if run.artifacts is not None:
+    if run.artifacts is not None and steps != "all":
+        out["artifacts"] = len(run.artifacts)
+    elif run.artifacts is not None:
         out["artifacts"] = []
         for a in run.artifacts:
             out["artifacts"].append({"artifact_id": a.artifact_id, "size_bytes": a.size_in_bytes,
@@ -260,7 +284,9 @@ def _run(run: wire.GithubRun, untrusted: dict, *, steps: str = "failed",
     if failed:
         out["jobs_failed"] = failed
     if jobs and run.jobs:
-        out["job_list"] = [_job(j, untrusted, steps, link) for j in shown]
+        out["job_list"] = [_job(j, untrusted, steps, link)
+                           if steps == "all" or _needs_reading(j) else _brief(j, untrusted)
+                           for j in shown]
         if len(run.jobs) > len(shown):
             out["jobs_truncated"] = True
     return out
@@ -566,16 +592,54 @@ def _line(words: str) -> str:
     return one[:WORDS_MAX] + "…" if len(one) > WORDS_MAX else one
 
 
+def _entry(label: str, text: str) -> str:
+    """One untrusted entry: a name or title on one bounded line; lines read
+    from a log (a log's page, its error lines, a failed step's last lines)
+    as a block, every line whole, since they are what the reader came for.
+    Their length is bounded where they were read, and the pages carry them."""
+    text = str(text)
+    if "\n" in text:
+        return f"{label}:\n{text}"
+    return f"{label}: {_line(text)}"
+
+
 def _cut(text: str, size: int) -> list[str]:
     return [text[i:i + size] for i in range(0, len(text), size)] or [""]
 
 
-def pages(answer: Answer) -> list[tuple[str, str]]:
+def _cut_lines(text: str, size: int) -> list[str]:
+    """`text` in pieces of at most `size`, each ending at a line's end where
+    one falls in its second half, so a page never splits a log line the
+    reader has to put back together; the pieces still join back exactly."""
+    out, i = [], 0
+    while i < len(text):
+        end = min(len(text), i + size)
+        if end < len(text):
+            nl = text.rfind("\n", i + size // 2, end)
+            if nl != -1:
+                end = nl + 1
+        out.append(text[i:end])
+        i = end
+    return out or [""]
+
+
+def page_sizes(room: Optional[int]) -> tuple[int, int]:
+    """How much of the facts and of the untrusted words fit a page of
+    `room` characters: the brain's pages (1,500) as above, an agent's in
+    proportion, leaving the header and the wall's tags their room."""
+    if room is None or room <= 1500:
+        return FACTS_PAGE, UNTRUSTED_PAGE
+    usable = room - 2000 + FACTS_PAGE + UNTRUSTED_PAGE
+    return usable * 2 // 5, usable * 3 // 5
+
+
+def pages(answer: Answer, room: Optional[int] = None) -> list[tuple[str, str]]:
     """The answer's pages: (a piece of the facts' JSON, a piece of the
     untrusted lines), as many as the longer of the two needs."""
-    facts = _cut(json.dumps(_compact(answer.facts), separators=(",", ":")), FACTS_PAGE)
-    words = _cut("\n".join(f"{label}: {_line(text)}"
-                           for label, text in answer.untrusted.items()), UNTRUSTED_PAGE)
+    facts_size, words_size = page_sizes(room)
+    facts = _cut(json.dumps(_compact(answer.facts), separators=(",", ":")), facts_size)
+    words = _cut_lines("\n".join(_entry(label, text)
+                                 for label, text in answer.untrusted.items()), words_size)
     count = max(len(facts), len(words))
     return [(facts[i] if i < len(facts) else "", words[i] if i < len(words) else "")
             for i in range(count)]
@@ -612,8 +676,12 @@ def ci_caches(feed, state, repo, *, signed_in: bool = True) -> Answer:
 LOG_PAGE_LINES = 200
 
 
+FIND_MAX = 200
+
+
 async def ci_job_log(feed, state, repo, job_id: object, *, fetch, start: object = 0,
-                     count: object = LOG_PAGE_LINES, signed_in: bool = True) -> Answer:
+                     count: object = LOG_PAGE_LINES, find: object = "",
+                     signed_in: bool = True) -> Answer:
     """Lines of a finished job's log, from the team server (which keeps it,
     or reads it from GitHub through the App): never a request to GitHub from
     here. Every line is other people's words. GitHub gives no log for a job
@@ -629,25 +697,38 @@ async def ci_job_log(feed, state, repo, job_id: object, *, fetch, start: object 
         many = max(1, min(500, int(count or LOG_PAGE_LINES)))
     except (TypeError, ValueError):
         return _refuse("invalid_job_id", **_freshness(state, found))
-    status, body = await fetch(f"/api/v1/github/repos/{found.repo_id}/jobs/{job}/log"
-                               f"?start={first}&count={many}")
+    words = " ".join(str(find or "").split())[:FIND_MAX]
+    query = f"?start={first}&count={many}"
+    if words:
+        query += "&find=" + urllib.parse.quote(words)
+    status, body = await fetch(f"/api/v1/github/repos/{found.repo_id}/jobs/{job}/log{query}")
     if status != 200 or not isinstance(body, dict):
         code = ((body or {}).get("error") or {}).get("code") if isinstance(body, dict) else None
         return _refuse(_word(code) or "unavailable", job_id=job, **_freshness(state, found))
     lines = [str(x) for x in body.get("lines") or []]
+    if words:
+        numbers = [int(n) for n in body.get("numbers") or []]
+        shown = [f"{n}: {line}" for n, line in zip(numbers, lines)]
+        return Answer({"status": "ok", "repo_id": found.repo_id, "job_id": job,
+                       "matches": body.get("matches"), "count": len(lines),
+                       "total_lines": body.get("total_lines"), "more": bool(body.get("more")),
+                       "next_start": body.get("next_start")},
+                      {"repo": found.full_name, "find": words,
+                       f"job {job} lines found (number: line)": "\n".join(shown) + "\n"})
     return Answer({"status": "ok", "repo_id": found.repo_id, "job_id": job,
                    "start": body.get("start"), "count": len(lines),
                    "total_lines": body.get("total_lines"), "more": bool(body.get("more")),
                    "next_start": first + len(lines) if body.get("more") else None},
-                  {"repo": found.full_name, f"job {job} log": "\n".join(lines)})
+                  {"repo": found.full_name, f"job {job} log": "\n".join(lines) + "\n"})
 
 
-def render(answer: Answer, wrap: Callable[[str], str], tool: str, page: object = 1) -> str:
+def render(answer: Answer, wrap: Callable[[str], str], tool: str, page: object = 1,
+           room: Optional[int] = None) -> str:
     """One page of the answer as the brain and agents read it: JARVIS's own
     facts as JSON, then what people wrote inside the untrusted block
     (`wrap`: server._wrap_untrusted with the github name). A reply of more
     than one page says to call `tool` again with the next."""
-    parts = pages(answer)
+    parts = pages(answer, room)
     n = _int(page, 1, 1, len(parts)) if str(page).isdigit() else 1
     if str(page).isdigit() and int(page) > len(parts):
         return f"This answer has {len(parts)} page(s); there is no page {int(page)}."

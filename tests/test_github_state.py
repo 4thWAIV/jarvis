@@ -369,7 +369,12 @@ def test_ci_run_gives_what_a_finished_jobs_log_said_and_the_runs_details():
         "artifacts": [wire.GithubArtifact(artifact_id=900, size_in_bytes=12,
                                           untrusted={"name": "proof"})]})
     state = g.state_with(g.repo_record(), run)
-    a = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100)
+    summary = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100)
+    brief = summary.facts["runs"][0]
+    assert "log" in brief["job_list"][0] and "log" not in brief["job_list"][1], \
+        "by default a job that passed is one line"
+    assert brief["artifacts"] == 1, "counted"
+    a = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100, steps="all")
     out = a.facts["runs"][0]
     first, second = out["job_list"]
     assert [c["outcome"] for c in first["log"]["caches"]] == ["hit", "miss"]
@@ -420,6 +425,23 @@ async def test_ci_job_log_reads_a_page_from_the_team_server_and_walls_every_line
 
 
 @pytest.mark.asyncio
+async def test_a_log_page_reaches_the_reader_line_by_line_and_whole():
+    """The log's lines were joined into one line and cut at a hundred
+    characters, so an agent read a hundred characters of the log."""
+    state = g.state_with(g.repo_record(), g.run(100))
+    feed = g.feed_of(state)
+    feed._caps = (0, [_wire().GITHUB_CAPABILITY, _wire().GITHUB_LOGS_CAPABILITY])
+    lines = [f"2026-12-22T15:52:{i:02d}Z step {i} " + "x" * 150 for i in range(12)]
+
+    async def fetch(path):
+        return 200, {"job_id": 1, "start": 0, "lines": lines, "total_lines": 12, "more": False}
+    a = await github_read.ci_job_log(feed, state, "Nuevco/denice", 1, fetch=fetch)
+    words = "".join(w for _f, w in github_read.pages(a))
+    for line in lines:
+        assert f"\n{line}\n" in words + "\n"
+
+
+@pytest.mark.asyncio
 async def test_ci_job_log_says_so_when_the_team_server_serves_no_logs():
     state = g.state_with(g.repo_record(), g.run(100))
     feed = g.feed_of(state)
@@ -429,3 +451,12 @@ async def test_ci_job_log_says_so_when_the_team_server_serves_no_logs():
         raise AssertionError("asked a team server that serves no logs")
     a = await github_read.ci_job_log(feed, state, "Nuevco/denice", 1, fetch=fetch)
     assert a.facts == {**a.facts, "status": "unavailable", "reason": "logs_not_offered"}
+
+
+def test_a_job_with_a_runner_name_but_no_id_reads_as_assigned():
+    """A job read before the runner's id was kept still names its runner."""
+    j = g.job(5, "failure").model_copy(update={"untrusted": {"name": "x", "runner_name": "gpu"}})
+    state = g.state_with(g.repo_record(), g.run(100, jobs=[j]))
+    a = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100)
+    assert a.facts["runs"][0]["job_list"][0]["runner_assigned"] is True
+

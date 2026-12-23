@@ -253,6 +253,14 @@ class GithubLogPage(BaseModel):
     lines: list[str]
     total_lines: int
     more: bool
+    # With `find`: the lines holding the words (case ignored), each with the
+    # lines around it, and each line's number in the log (from 0); `matches`
+    # counts every line holding them from `start`, and `next_start` goes on
+    # from where this page stopped.
+    find: Optional[str] = None
+    numbers: list[int] = []
+    matches: Optional[int] = None
+    next_start: Optional[int] = None
 
 
 class GithubAttempt(BaseModel):

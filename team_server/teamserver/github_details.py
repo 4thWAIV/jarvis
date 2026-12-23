@@ -36,6 +36,7 @@ from gridfs import AsyncGridFSBucket
 from pymongo.asynchronous.database import AsyncDatabase
 
 from teamserver import clock, github_reduce as reduce
+from teamserver.errors import Problem
 from teamserver.github_app import GitHubAppClient
 
 log = logging.getLogger("teamserver.github_details")
@@ -329,17 +330,27 @@ class Details:
             n += 1
         return n
 
+    async def _read(self, repo: dict, path: str, params: Optional[dict] = None) -> dict:
+        """One of the caches' reads, its JSON or {} when GitHub refuses it
+        (the App may not hold what a repository's cache limits need); a
+        rate limit is still waited out by the caller."""
+        try:
+            a = await self._get(repo, path, params=params)
+        except Problem as e:
+            if e.code == "github_rate_limited":
+                raise
+            log.info("github caches: %s refused (%s)", path, e.code)
+            return {}
+        return a.data if isinstance(a.data, dict) else {}
+
     async def read_caches(self, repo: dict) -> None:
-        u = await self._get(repo, "/actions/cache/usage")
-        c = await self._get(repo, "/actions/caches",
-                            params={"per_page": CACHES_MAX, "sort": "last_accessed_at",
-                                    "direction": "desc"})
-        lim = await self._get(repo, "/actions/cache/storage-limit")
-        keep = await self._get(repo, "/actions/cache/retention-limit")
-        usage = u.data if isinstance(u.data, dict) else {}
-        limit = lim.data if isinstance(lim.data, dict) else {}
-        retention = keep.data if isinstance(keep.data, dict) else {}
-        listed = (c.data or {}).get("actions_caches") if isinstance(c.data, dict) else None
+        usage = await self._read(repo, "/actions/cache/usage")
+        c = await self._read(repo, "/actions/caches",
+                             {"per_page": CACHES_MAX, "sort": "last_accessed_at",
+                              "direction": "desc"})
+        limit = await self._read(repo, "/actions/cache/storage-limit")
+        retention = await self._read(repo, "/actions/cache/retention-limit")
+        listed = c.get("actions_caches")
         caches = [{"size_in_bytes": reduce._int(x.get("size_in_bytes")),
                    "last_accessed_at": reduce.ts(x.get("last_accessed_at")),
                    "created_at": reduce.ts(x.get("created_at")),
@@ -352,10 +363,12 @@ class Details:
             "cache_retention_days": reduce._int(retention.get("max_cache_retention_days")),
             "caches": caches, "caches_observed_at": clock.now()})
 
-    async def page(self, repo: dict, job_id: int, *, start: int, count: int
-                   ) -> Optional[dict]:
+    async def page(self, repo: dict, job_id: int, *, start: int, count: int,
+                   find: str = "") -> Optional[dict]:
         """Lines `start` to `start + count` of a finished job's log, read
-        from GitHub again when it is not kept; None when GitHub has none."""
+        from GitHub again when it is not kept; None when GitHub has none.
+        With `find`, the lines from `start` holding those words instead,
+        each with the lines around it (`found`)."""
         data = await self.logs.get(job_id)
         text = data.decode("utf-8", errors="replace") if data is not None else \
             await self.fetch_log(repo, job_id, "log")
@@ -364,5 +377,31 @@ class Details:
         lines = text.splitlines()
         count = max(1, min(PAGE_LINES_MAX, count))
         start = max(0, start)
+        if find.strip():
+            return {"job_id": job_id, "start": start, "total_lines": len(lines),
+                    **found(lines, find, start=start, count=count)}
         return {"job_id": job_id, "start": start, "lines": lines[start:start + count],
                 "total_lines": len(lines), "more": start + count < len(lines)}
+
+
+AROUND = 5
+
+
+def found(lines: list[str], words: str, *, start: int, count: int) -> dict:
+    """The lines from `start` holding `words` (case ignored), each with
+    `AROUND` lines before and after, joined where they touch; at most
+    `count` lines, `next_start` going on from the first match left out."""
+    want = words.strip().casefold()
+    hits = [i for i in range(start, len(lines)) if want in lines[i].casefold()]
+    numbers: list[int] = []
+    next_start = None
+    for i in hits:
+        window = [n for n in range(max(start, i - AROUND), min(len(lines), i + AROUND + 1))
+                  if not numbers or n > numbers[-1]]
+        if numbers and len(numbers) + len(window) > count:
+            next_start = i
+            break
+        numbers.extend(window[:count - len(numbers)])
+    return {"find": words.strip(), "matches": len(hits), "numbers": numbers,
+            "lines": [lines[n] for n in numbers], "more": next_start is not None,
+            "next_start": next_start}
