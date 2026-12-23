@@ -369,7 +369,12 @@ def test_ci_run_gives_what_a_finished_jobs_log_said_and_the_runs_details():
         "artifacts": [wire.GithubArtifact(artifact_id=900, size_in_bytes=12,
                                           untrusted={"name": "proof"})]})
     state = g.state_with(g.repo_record(), run)
-    a = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100)
+    summary = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100)
+    brief = summary.facts["runs"][0]
+    assert "log" in brief["job_list"][0] and "log" not in brief["job_list"][1], \
+        "by default a job that passed is one line"
+    assert brief["artifacts"] == 1, "counted"
+    a = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100, steps="all")
     out = a.facts["runs"][0]
     first, second = out["job_list"]
     assert [c["outcome"] for c in first["log"]["caches"]] == ["hit", "miss"]

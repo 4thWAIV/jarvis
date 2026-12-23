@@ -2116,6 +2116,17 @@
       "GithubLogPage": {
         "description": "Lines of a finished job's log, as GitHub wrote them with secrets\nmasked: other people's words, every line.",
         "properties": {
+          "find": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Find"
+          },
           "job_id": {
             "title": "Job Id",
             "type": "integer"
@@ -2127,9 +2138,39 @@
             "title": "Lines",
             "type": "array"
           },
+          "matches": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matches"
+          },
           "more": {
             "title": "More",
             "type": "boolean"
+          },
+          "next_start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Start"
+          },
+          "numbers": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "title": "Numbers",
+            "type": "array"
           },
           "start": {
             "title": "Start",
@@ -6160,7 +6201,7 @@
     },
     "/api/v1/github/repos/{repo_id}/jobs/{job_id}/log": {
       "get": {
-        "description": "A finished job's log, a page of lines at a time: kept by the team\nserver, else read from GitHub through the App.",
+        "description": "A finished job's log, a page of lines at a time: kept by the team\nserver, else read from GitHub through the App. With `find`, only the\nlines holding those words, each with the lines around it.",
         "operationId": "github_job_log_api_v1_github_repos__repo_id__jobs__job_id__log_get",
         "parameters": [
           {
@@ -6199,6 +6240,17 @@
               "default": 200,
               "title": "Count",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "find",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Find",
+              "type": "string"
             }
           }
         ],

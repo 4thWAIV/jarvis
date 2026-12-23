@@ -73,18 +73,19 @@ async def _team_server_get(path: str) -> tuple[int, Any]:
         return 503, {"error": {"code": "unavailable"}}
 
 
-async def job_log(repo: Any, job_id: Any, start: Any = 0, count: Any = None
-                  ) -> github_read.Answer:
-    """A finished job's log, a page of lines, through the team server: the
-    page's and the tools' one call."""
+async def job_log(repo: Any, job_id: Any, start: Any = 0, count: Any = None,
+                  find: Any = "") -> github_read.Answer:
+    """A finished job's log, a page of lines (or the lines holding `find`),
+    through the team server: the page's and the tools' one call."""
     return await github_read.ci_job_log(
         github_state.feed, github_state.state, repo, job_id, fetch=_team_server_get,
-        start=start, count=count or github_read.LOG_PAGE_LINES, signed_in=_signed_in())
+        start=start, count=count or github_read.LOG_PAGE_LINES, find=find,
+        signed_in=_signed_in())
 
 
 async def get_job_log(job_id: int, repo: str, start: int = 0,
-                      count: int = github_read.LOG_PAGE_LINES):
-    return _answer(await job_log(repo, job_id, start, count))
+                      count: int = github_read.LOG_PAGE_LINES, find: str = ""):
+    return _answer(await job_log(repo, job_id, start, count, find))
 
 
 async def get_caches(repo: str):

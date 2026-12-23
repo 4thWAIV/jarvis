@@ -363,10 +363,12 @@ class Details:
             "cache_retention_days": reduce._int(retention.get("max_cache_retention_days")),
             "caches": caches, "caches_observed_at": clock.now()})
 
-    async def page(self, repo: dict, job_id: int, *, start: int, count: int
-                   ) -> Optional[dict]:
+    async def page(self, repo: dict, job_id: int, *, start: int, count: int,
+                   find: str = "") -> Optional[dict]:
         """Lines `start` to `start + count` of a finished job's log, read
-        from GitHub again when it is not kept; None when GitHub has none."""
+        from GitHub again when it is not kept; None when GitHub has none.
+        With `find`, the lines from `start` holding those words instead,
+        each with the lines around it (`found`)."""
         data = await self.logs.get(job_id)
         text = data.decode("utf-8", errors="replace") if data is not None else \
             await self.fetch_log(repo, job_id, "log")
@@ -375,5 +377,31 @@ class Details:
         lines = text.splitlines()
         count = max(1, min(PAGE_LINES_MAX, count))
         start = max(0, start)
+        if find.strip():
+            return {"job_id": job_id, "start": start, "total_lines": len(lines),
+                    **found(lines, find, start=start, count=count)}
         return {"job_id": job_id, "start": start, "lines": lines[start:start + count],
                 "total_lines": len(lines), "more": start + count < len(lines)}
+
+
+AROUND = 5
+
+
+def found(lines: list[str], words: str, *, start: int, count: int) -> dict:
+    """The lines from `start` holding `words` (case ignored), each with
+    `AROUND` lines before and after, joined where they touch; at most
+    `count` lines, `next_start` going on from the first match left out."""
+    want = words.strip().casefold()
+    hits = [i for i in range(start, len(lines)) if want in lines[i].casefold()]
+    numbers: list[int] = []
+    next_start = None
+    for i in hits:
+        window = [n for n in range(max(start, i - AROUND), min(len(lines), i + AROUND + 1))
+                  if not numbers or n > numbers[-1]]
+        if numbers and len(numbers) + len(window) > count:
+            next_start = i
+            break
+        numbers.extend(window[:count - len(numbers)])
+    return {"find": words.strip(), "matches": len(hits), "numbers": numbers,
+            "lines": [lines[n] for n in numbers], "more": next_start is not None,
+            "next_start": next_start}

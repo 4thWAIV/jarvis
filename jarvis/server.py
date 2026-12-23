@@ -4850,12 +4850,25 @@ async def api_revoke_agent_key(fingerprint: str):
 
 # The tool result cap is what keeps the brain's context under budget.
 TOOL_RESULT_CAP = 1500
+# An onboarded agent's call (`api_agent_tool`) is not the brain's turn and
+# has its own context: its answers come in pages this size, so a log or a
+# run is read in a few calls, not dozens.
+AGENT_RESULT_CAP = 20000
+
+
+def _result_cap() -> int:
+    """The cap on the tool answer being made now: an agent's, else the
+    brain's."""
+    caller = _tool_caller.get()
+    return AGENT_RESULT_CAP if caller and caller.startswith(reporters.AGENT_PREFIX) \
+        else TOOL_RESULT_CAP
 
 
 def _cap_tool_result(text: str) -> str:
-    if len(text) <= TOOL_RESULT_CAP:
+    cap = _result_cap()
+    if len(text) <= cap:
         return text
-    return text[: TOOL_RESULT_CAP - 40].rstrip() + "\n… (truncated — ask for more)"
+    return text[: cap - 40].rstrip() + "\n… (truncated — ask for more)"
 
 
 class ToolImage:
@@ -5530,8 +5543,9 @@ def _wrap_untrusted(name: str, text: str) -> str:
     other partial `</session-output` attempt.
     """
     text = text or ""
-    if len(text) > _WRAP_CONTENT_CAP:
-        text = text[:_WRAP_CONTENT_CAP].rstrip() + "\n… (truncated)"
+    cap = _result_cap() - (TOOL_RESULT_CAP - _WRAP_CONTENT_CAP)
+    if len(text) > cap:
+        text = text[:cap].rstrip() + "\n… (truncated)"
     if not _WRAP_NAME_SHAPE.fullmatch(name or ""):
         log.warning("wrapper name %r is not a literal; using the fallback", name)
         name = _WRAP_NAME_FALLBACK
@@ -8951,7 +8965,8 @@ def _github_words(words: str) -> str:
 
 
 def _github_reply(answer: "github_read.Answer", tool: str, args: dict) -> str:
-    return github_read.render(answer, _github_words, tool, args.get("page", 1))
+    return github_read.render(answer, _github_words, tool, args.get("page", 1),
+                              room=_result_cap())
 
 
 def _github_signed_in() -> bool:
@@ -8974,7 +8989,8 @@ async def tool_ci_run(args: dict) -> str:
     answer = github_read.ci_run(
         github_state.feed, github_state.state, args.get("repo"), run_id=args.get("run_id"),
         sha=args.get("sha") or "", branch=args.get("branch") or "",
-        steps=str(args.get("steps") or "failed"), signed_in=_github_signed_in())
+        steps=str(args.get("detail") or args.get("steps") or "failed"),
+        signed_in=_github_signed_in())
     return _github_reply(answer, "ci_run", args)
 
 
@@ -9003,7 +9019,8 @@ async def tool_pull_request_status(args: dict) -> str:
 async def tool_ci_job_log(args: dict) -> str:
     """Lines of a finished job's log (from the team server, never GitHub)."""
     answer = await github_api.job_log(args.get("repo"), args.get("job_id"),
-                                      args.get("start", 0), args.get("count"))
+                                      args.get("start", 0), args.get("count"),
+                                      find=args.get("find") or "")
     return _github_reply(answer, "ci_job_log", args)
 
 

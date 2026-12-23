@@ -19,7 +19,7 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pymongo.errors import PyMongoError
@@ -626,10 +626,11 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
              responses={**ERRORS, 404: {"model": ErrorBody}, 409: {"model": ErrorBody},
                         503: LOOKUP_ERRORS[503]})
     async def github_job_log(request: Request, repo_id: int, job_id: int, start: int = 0,
-                             count: int = 200,
+                             count: int = 200, find: str = Query("", max_length=200),
                              p: sessions.Principal = Depends(github_device)):
         """A finished job's log, a page of lines at a time: kept by the team
-        server, else read from GitHub through the App."""
+        server, else read from GitHub through the App. With `find`, only the
+        lines holding those words, each with the lines around it."""
         db = database(request)
         repo = await db.github_repos.find_one({"_id": repo_id, "status": "active"})
         run = await db.github_runs.find_one({"repo_id": repo_id, "jobs.job_id": job_id},
@@ -640,7 +641,7 @@ def create_app(config: Optional[Config] = None, github: Optional[GitHub] = None,
             raise Problem(409, "job_running",
                           "GitHub gives no log for a job until it finishes.")
         page = await request.app.state.github_reconciler.details.page(
-            repo, job_id, start=start, count=count)
+            repo, job_id, start=start, count=count, find=find)
         if page is None:
             raise Problem(404, "log_unavailable", "GitHub no longer has this job's log.")
         return GithubLogPage(**page)

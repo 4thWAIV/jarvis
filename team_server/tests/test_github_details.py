@@ -271,3 +271,28 @@ def test_logs_give_way_least_recently_used_while_the_drive_is_short(hub, frozen,
     assert hub.c.portal.call(hub.c.app.state.github_reconciler.details.logs.evict) == 1
     ids = [d["_id"] for d in hub.db(lambda db: db.github_logs.find({}).to_list(None))]
     assert ids == [50]
+
+
+def test_find_gives_the_lines_holding_the_words_with_the_lines_around_them():
+    lines = [f"line {i}" for i in range(100)]
+    lines[40] = "##[error]No CEF ELF found"
+    lines[44] = "another ERROR here"
+    out = details.found(lines, "error", start=0, count=200)
+    assert out["matches"] == 2 and out["more"] is False
+    assert out["numbers"] == list(range(35, 50)), "windows joined where they touch"
+    assert out["lines"][5] == "##[error]No CEF ELF found"
+    small = details.found(lines, "error", start=0, count=11)
+    assert small["numbers"] == list(range(35, 46)) and small["more"] is True
+    assert small["next_start"] == 44
+    assert details.found(lines, "error", start=45, count=200)["matches"] == 0
+
+
+def test_the_log_route_finds_lines(hub, frozen):
+    _finished(hub, [_failed_job()])
+    _log_routes(hub.api)
+    tick(hub)
+    r = _log_page(hub, 10, find="no cef elf")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["matches"] == 1 and len(body["numbers"]) == len(body["lines"])
+    assert any("No CEF ELF" in line for line in body["lines"])
