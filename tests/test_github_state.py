@@ -451,3 +451,12 @@ async def test_ci_job_log_says_so_when_the_team_server_serves_no_logs():
         raise AssertionError("asked a team server that serves no logs")
     a = await github_read.ci_job_log(feed, state, "Nuevco/denice", 1, fetch=fetch)
     assert a.facts == {**a.facts, "status": "unavailable", "reason": "logs_not_offered"}
+
+
+def test_a_job_with_a_runner_name_but_no_id_reads_as_assigned():
+    """A job read before the runner's id was kept still names its runner."""
+    j = g.job(5, "failure").model_copy(update={"untrusted": {"name": "x", "runner_name": "gpu"}})
+    state = g.state_with(g.repo_record(), g.run(100, jobs=[j]))
+    a = github_read.ci_run(g.feed_of(state), state, "Nuevco/denice", run_id=100)
+    assert a.facts["runs"][0]["job_list"][0]["runner_assigned"] is True
+

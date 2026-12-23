@@ -194,7 +194,8 @@ def _job(job: wire.GithubJob, untrusted: dict, steps: str, link: str) -> dict:
     out = {"job_id": job.job_id, "status": _word(job.status),
            "conclusion": _word(job.conclusion), "attempt": job.run_attempt,
            **_times(job.created_at, job.started_at, job.completed_at),
-           "runner_id": job.runner_id, "runner_assigned": job.runner_id is not None,
+           "runner_id": job.runner_id,
+           "runner_assigned": job.runner_id is not None or bool(job.untrusted.get("runner_name")),
            "seen": _word(job.seen), "as_of": _iso(job.as_of)}
     if failed:
         out["failed_steps"] = failed
